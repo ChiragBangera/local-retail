@@ -1,0 +1,282 @@
+// Tag design (PRD §7.3, switch-over module §3a): how price tags print on the shop's label
+// printer, opened from Settings → Printers by the owner. The picture is laid out by the same
+// template that prints, so it shows what the printer gets. A test tag and a scan box check
+// that the scanner reads it.
+
+import { Theme } from "../theme.slint";
+import { TextBox, Button, Field, FieldLabel, Banner, Muted, Dialog, Segmented, Check, Icons, Th, Td, Divider } from "../components.slint";
+import { LineEdit, ListView } from "std-widgets.slint";
+
+// A product detail that can print on tags besides the name (section, category, the shop's
+// own details), and whether it does.
+export struct TagChoice {
+    key: string,
+    label: string,
+    on: bool,
+}
+
+// One size and colour on the Print tags window: how many of its tags to print.
+export struct TagLine {
+    name: string,
+    detail: string,
+    count: string,
+}
+
+// Print tags (the user, 2026-11-24): every way of printing tags first shows what will print,
+// one line per size and colour with how many, so the owner prints one tag or a whole bill's.
+export global TagPrint {
+    in-out property <bool> open;
+    in property <string> title;
+    in property <string> note;
+    in property <[TagLine]> lines;
+    in property <string> total;
+    in property <string> error;
+    callback count(int, string);
+    callback all(string);
+    callback print();
+}
+
+export component TagPrintDialog inherits Dialog {
+    title: TagPrint.title;
+    dialog-width: 640px;
+    close => { TagPrint.open = false; }
+    if TagPrint.note != "": Muted { text: TagPrint.note; wrap: word-wrap; }
+    VerticalLayout {
+        // Room on the right for the list's scroll bar, clear of the number boxes.
+        HorizontalLayout {
+            height: 32px;
+            spacing: Theme.s2;
+            padding-right: Theme.s4;
+            Th { text: "Item"; horizontal-stretch: 1; }
+            Th { text: "Tags"; width: 90px; horizontal-alignment: right; }
+        }
+        Divider { }
+        // Only the lines on screen are made (2026-11-28): at the switch-over every size in
+        // the shop can wait for its tag.
+        ListView {
+            height: min(TagPrint.lines.length * 48px, 6 * 48px);
+            for l[i] in TagPrint.lines: HorizontalLayout {
+                height: 48px;
+                spacing: Theme.s2;
+                padding-right: Theme.s4;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Td { text: l.name; font-weight: 600; }
+                    if l.detail != "": Text { text: l.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                }
+                TextBox {
+                    text: l.count;
+                    width: 90px;
+                    height: 36px;
+                    y: 6px;
+                    input-type: InputType.number;
+                    horizontal-alignment: right;
+                    a11y-label: "How many tags for " + l.name + " " + l.detail;
+                    edited(t) => { TagPrint.count(i, t); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        Text { text: "Set every line to"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs-small; }
+        Button { text: "1"; kind: "subtle"; clicked => { TagPrint.all("1"); } }
+        Button { text: "0"; kind: "subtle"; clicked => { TagPrint.all("0"); } }
+        Rectangle { horizontal-stretch: 1; }
+        Text { text: TagPrint.total; vertical-alignment: center; font-weight: 600; color: Theme.text-primary; }
+    }
+    if TagPrint.error != "": Banner { kind: "danger"; text: TagPrint.error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Not now"; kind: "subtle"; clicked => { TagPrint.open = false; } }
+        Button { text: "Print"; kind: "primary"; has-icon: true; icon: Icons.printer; clicked => { TagPrint.print(); } }
+    }
+}
+
+export global Tags {
+    // Shown on the Printers panel.
+    in property <string> summary;
+
+    in-out property <bool> open;
+    in-out property <string> width;
+    in-out property <string> height;
+    // 0, 1, 2 for one, two, or three labels across.
+    in-out property <int> across;
+    in-out property <string> gap;
+    // Down the roll to the next sticker (a TSPL printer steps the sticker and this gap).
+    in-out property <string> gap-down;
+    // 0 QR code, 1 barcode.
+    in-out property <int> code;
+    in-out property <string> qr;
+    in property <string> qr-help;
+    in-out property <bool> show-shop;
+    in-out property <bool> show-brand;
+    in-out property <bool> show-name;
+    in-out property <bool> show-detail;
+    in-out property <bool> show-price;
+    in-out property <bool> show-mrp;
+    in-out property <bool> show-code;
+    // Other details printed on one line under size and colour (the user, 2026-11-26).
+    in property <[TagChoice]> extras;
+    callback toggle-extra(int, bool);
+    in-out property <bool> upside-down;
+    in-out property <string> nudge-x;
+    in-out property <string> nudge-y;
+
+    in property <image> picture;
+    in property <length> picture-width: 1px;
+    in property <length> picture-height: 1px;
+    in property <string> picture-note;
+    in property <string> error;
+
+    in-out property <string> scan;
+    in property <string> scan-result;
+    in property <string> scan-kind;
+
+    callback open-design();
+    callback changed();
+    callback preset(int);
+    callback save();
+    callback test-print();
+    callback scan-done(string);
+}
+
+component Preset inherits Button {
+    kind: "subtle";
+}
+
+export component TagDesignDialog inherits Dialog {
+    title: "Tag design";
+    dialog-width: 900px * Theme.scale;
+    close => { Tags.open = false; }
+
+    Muted {
+        text: "How price tags print on your label printer. Change it when you change the printer or the label roll, then print a test tag.";
+    }
+
+    HorizontalLayout {
+        spacing: Theme.s6;
+
+        // What to print and how.
+        VerticalLayout {
+            spacing: Theme.s3;
+            horizontal-stretch: 1;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: Theme.s3;
+                alignment: start;
+                Field { label: "Label width (mm)"; input-type: InputType.decimal; text <=> Tags.width; width: 160px * Theme.scale; edited => { Tags.changed(); } }
+                Field { label: "Label height (mm)"; input-type: InputType.decimal; text <=> Tags.height; width: 160px * Theme.scale; edited => { Tags.changed(); } }
+                Segmented { label: "Labels across"; options: ["1", "2", "3"]; current <=> Tags.across; changed => { Tags.changed(); } }
+            }
+            HorizontalLayout {
+                spacing: Theme.s1;
+                alignment: start;
+                accessible-role: list;
+                accessible-label: "Common label sizes";
+                Muted { text: "Common sizes:"; vertical-alignment: center; }
+                Preset { text: "50.8 × 24"; clicked => { Tags.preset(0); } }
+                Preset { text: "50 × 25"; clicked => { Tags.preset(1); } }
+                Preset { text: "38 × 25"; clicked => { Tags.preset(2); } }
+                Preset { text: "60 × 40"; clicked => { Tags.preset(3); } }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                alignment: start;
+                Segmented { label: "Code on the tag"; options: ["QR code", "Barcode"]; current <=> Tags.code; changed => { Tags.changed(); } }
+                if Tags.code == 0: Field { label: "QR size (mm)"; input-type: InputType.decimal; text <=> Tags.qr; help: Tags.qr-help; width: 160px * Theme.scale; edited => { Tags.changed(); } }
+                if Tags.across > 0: Field { label: "Gap between (mm)"; input-type: InputType.decimal; text <=> Tags.gap; width: 160px * Theme.scale; edited => { Tags.changed(); } }
+                Field { label: "Gap down the roll (mm)"; input-type: InputType.decimal; text <=> Tags.gap-down; help: "From one sticker to the next"; width: 180px * Theme.scale; edited => { Tags.changed(); } }
+            }
+            FieldLabel { text: "Print on each tag"; }
+            HorizontalLayout {
+                spacing: Theme.s5;
+                alignment: start;
+                VerticalLayout {
+                    Check { text: "Shop name"; checked <=> Tags.show-shop; toggled => { Tags.changed(); } }
+                    Check { text: "Brand"; checked <=> Tags.show-brand; toggled => { Tags.changed(); } }
+                    Check { text: "Name"; checked <=> Tags.show-name; toggled => { Tags.changed(); } }
+                }
+                VerticalLayout {
+                    Check { text: "Size and colour"; checked <=> Tags.show-detail; toggled => { Tags.changed(); } }
+                    Check { text: "Price"; checked <=> Tags.show-price; toggled => { Tags.changed(); } }
+                }
+                VerticalLayout {
+                    Check { text: "MRP, if different"; checked <=> Tags.show-mrp; toggled => { Tags.changed(); } }
+                    Check { text: "Code as text"; checked <=> Tags.show-code; toggled => { Tags.changed(); } }
+                }
+            }
+            if Tags.extras.length > 0: VerticalLayout {
+                spacing: Theme.s1;
+                Muted { text: "Other details, on one line under size and colour (the name already has the item, sub-item, and model):"; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: Theme.s5;
+                    alignment: start;
+                    for c[i] in Tags.extras: Check { text: c.label; checked: c.on; toggled(on) => { Tags.toggle-extra(i, on); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                alignment: start;
+                VerticalLayout {
+                    alignment: end;
+                    padding-bottom: Theme.s2;
+                    Check { text: "Print upside down"; checked <=> Tags.upside-down; toggled => { Tags.changed(); } }
+                }
+                Field { label: "Move right (mm)"; input-type: InputType.decimal; text <=> Tags.nudge-x; help: "Only if tags print off centre"; width: 160px * Theme.scale; edited => { Tags.changed(); } }
+                Field { label: "Move down (mm)"; input-type: InputType.decimal; text <=> Tags.nudge-y; help: "A minus moves left or up"; width: 160px * Theme.scale; edited => { Tags.changed(); } }
+            }
+        }
+
+        // The picture and the scanner check.
+        VerticalLayout {
+            spacing: Theme.s3;
+            width: 320px * Theme.scale;
+            alignment: start;
+            FieldLabel { text: "Preview"; }
+            Rectangle {
+                height: 180px * Theme.scale;
+                background: Theme.surface-sunken;
+                border-radius: Theme.radius;
+                Rectangle {
+                    // The picture at its proportions, as big as fits, on a white label.
+                    property <float> fit: min((parent.width - 24px) / Tags.picture-width, (parent.height - 24px) / Tags.picture-height);
+                    width: Tags.picture-width * self.fit;
+                    height: Tags.picture-height * self.fit;
+                    background: white;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    Image {
+                        source: Tags.picture;
+                        width: parent.width;
+                        height: parent.height;
+                        image-fit: fill;
+                        accessible-role: image;
+                        accessible-label: "Preview of one row of tags";
+                    }
+                }
+            }
+            Muted { text: Tags.picture-note; }
+            if Tags.error != "": Banner { kind: "danger"; text: Tags.error; }
+            FieldLabel { text: "Check the scanner"; }
+            Muted {
+                text: Tags.code == 0
+                    ? "Print a test tag, then scan it here. QR tags need a scanner that reads QR codes."
+                    : "Print a test tag, then scan it here to check the printer and the scanner together.";
+            }
+            Field { label: "Scan the test tag"; text <=> Tags.scan; accepted(t) => { Tags.scan-done(t); } }
+            if Tags.scan-result != "": Banner { kind: Tags.scan-kind; text: Tags.scan-result; }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { Tags.open = false; } }
+        Button { text: "Print a test tag"; has-icon: true; icon: Icons.printer; clicked => { Tags.test-print(); } }
+        Button { text: "Save"; kind: "primary"; clicked => { Tags.save(); } }
+    }
+}

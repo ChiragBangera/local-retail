@@ -1,0 +1,80 @@
+[package]
+name = "retail_app"
+description = "Desktop app for billing, stock, tailoring, and accounts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "local-retail"
+path = "src/main.rs"
+
+[dependencies]
+retail_domain.workspace = true
+retail_store.workspace = true
+retail_docs.workspace = true
+# The winit window events tell the app it is in use, for auto-lock (Users and Access PRD §8).
+slint = { workspace = true, features = ["unstable-winit-030"] }
+time.workspace = true
+rfd.workspace = true
+image.workspace = true
+
+# Updates (PRD §24 Updates): checks the signed release feed and installs the new version.
+# On Windows it connects with Windows' own TLS (schannel), like the browser: shop PCs often
+# run antivirus that inspects secure connections with its own certificate, which rustls
+# refused (the shop PC could not reach the updates site, 2026-11-24).
+# Fetching the update ourselves (update.rs): read the release file, check the signature.
+serde_json.workspace = true
+minisign-verify = "0.2"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+cargo-packager-updater = { version = "0.2.3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(not(windows))'.dependencies]
+cargo-packager-updater = "0.2.3"
+
+[dev-dependencies]
+# Signs test updates the way `cargo packager signer` does (update.rs tests).
+minisign = "0.7"
+# Stages an update that stopped or harmed the data (startup.rs tests).
+rusqlite.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+# The Windows .exe's icon; also used when a Mac builds for Windows (build.rs).
+winresource = "0.1"
+
+# Installers, built by CI with `cargo packager --release -p retail_app -f <formats>`.
+# Paths are relative to this crate. The shop's data lives in the user's app-data folder
+# (see src/paths.rs), never in the install folder, so installing, upgrading, or
+# uninstalling never touches bills, stock, or backups. No `appdata-paths` are listed,
+# so the Windows uninstaller offers no "delete data" option.
+[package.metadata.packager]
+product-name = "Local Retail"
+# Keep this stable: Windows and macOS use it to recognise upgrades of the same app.
+identifier = "in.localretail.desktop"
+publisher = "Local Retail"
+category = "Business"
+before-packaging-command = "cargo build --release -p retail_app"
+icons = [
+    "../../packaging/icons/32x32.png",
+    "../../packaging/icons/128x128.png",
+    "../../packaging/icons/128x128@2x.png",
+    "../../packaging/icons/icon.png",
+    "../../packaging/icons/icon.icns",
+    "../../packaging/icons/icon.ico",
+]
+
+[package.metadata.packager.nsis]
+# Installs for the signed-in Windows user without asking for an administrator password.
+installer-mode = "currentUser"
+installer-icon = "../../packaging/icons/icon.ico"
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+
+[package.metadata.packager.deb]
+depends = ["libfontconfig1", "libxkbcommon0", "libxkbcommon-x11-0", "libegl1", "libgl1"]
+section = "misc"

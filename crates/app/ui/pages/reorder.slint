@@ -1,0 +1,164 @@
+// What should I order? (Stock and Vendor Intelligence PRD, Stage A): items out of stock,
+// running low, or selling fast, with a suggested quantity and what vendors charged, turned
+// into a vendor bill draft the owner checks before anything changes.
+
+import { ListView, LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { TextBox, Button, IconButton, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Check, ListCheck, PageTitle } from "../components.slint";
+import { App, ListRow } from "../state.slint";
+import { ListTable } from "people.slint";
+
+export struct ReorderRow {
+    // Index into the list; -1 for a heading.
+    index: int,
+    group: bool,
+    title: string,
+    sub: string,
+    left: string,
+    sold: string,
+    order: string,
+    price: string,
+    price-sub: string,
+    warn: string,
+    selected: bool,
+}
+
+export global Reorder {
+    in property <[ReorderRow]> rows;
+    in property <string> summary;
+    in-out property <int> lookback: 1;
+    in-out property <int> cover: 1;
+    in property <[string]> vendors;
+    in-out property <int> vendor: 0;
+    in property <int> chosen;
+    in property <string> error;
+    callback changed();
+    callback set-order(int, string);
+    callback toggle(int, bool);
+    callback make-draft();
+    // Earlier orders made from these suggestions, and how they turned out.
+    in-out property <int> view: 0;
+    in property <[ListRow]> earlier;
+    in property <string> earlier-summary;
+}
+
+export component ReorderPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            IconButton { icon: Icons.arrow-left; label: "Back to Add stock"; clicked => { App.navigate("stock"); } }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PageTitle { text: "What should I order?"; }
+                Muted { text: "From recent sales and the reorder levels you set. Items you stopped selling are left out. Nothing changes until a vendor bill is checked and added to stock."; }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            if Reorder.view == 0: Select { label: "Based on sales in the last"; width: 220px * Theme.scale; options: ["15 days", "30 days", "60 days", "90 days"]; current-index <=> Reorder.lookback; selected => { Reorder.changed(); } }
+            if Reorder.view == 0: Select { label: "Order enough for"; width: 220px * Theme.scale; options: ["15 days", "30 days", "45 days", "60 days"]; current-index <=> Reorder.cover; selected => { Reorder.changed(); } }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout { alignment: end; Segmented { options: ["What to order", "Earlier orders"]; current <=> Reorder.view; changed => { Reorder.changed(); } } }
+        }
+        if Reorder.view == 1: Muted { text: Reorder.earlier-summary; }
+        if Reorder.view == 1: ListTable {
+            vertical-stretch: 1;
+            rows: Reorder.earlier;
+            h-title: "Item";
+            h-a: "Ordered";
+            h-b: "Sold since";
+            h-c: "Left now";
+            h-tag: "Now";
+            empty-icon: Icons.truck;
+            empty-title: "No orders from suggestions yet";
+            empty-text: "Each vendor bill draft made here is listed, with what was suggested and how the item sold since.";
+        }
+        if Reorder.view == 0: Muted { text: Reorder.summary; }
+        if Reorder.view == 0: Panel {
+            vertical-stretch: 1;
+            if Reorder.rows.length == 0: EmptyState { icon: Icons.circle-check; title: "Nothing to order now"; text: "No item is out of stock, below its reorder level, or about to run out at the recent rate."; }
+            if Reorder.rows.length > 0: VerticalLayout {
+                HorizontalLayout {
+                    padding-left: Theme.s4;
+                    padding-right: Theme.s4;
+                    height: 36px;
+                    spacing: Theme.s3;
+                    Rectangle { width: 24px; }
+                    Th { text: "Item"; horizontal-stretch: 1; }
+                    Th { text: "Left"; width: 70px; horizontal-alignment: right; }
+                    Th { text: "Sold"; width: 70px; horizontal-alignment: right; }
+                    Th { text: "Order"; width: 90px; horizontal-alignment: center; }
+                    Th { text: "Last bought at"; width: 300px; }
+                }
+                Divider { }
+                // Only the rows on screen are made (2026-11-28): a big shop can have hundreds of
+                // sizes to order. A row made again shows its tick and amount from the list.
+                ListView {
+                    for r in Reorder.rows: Rectangle {
+                        height: r.group ? 36px : 64px;
+                        background: r.group ? Theme.surface-sunken : transparent;
+                        if r.group: HorizontalLayout {
+                            padding-left: Theme.s4;
+                            Text { text: r.title; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; }
+                        }
+                        if !r.group: HorizontalLayout {
+                            padding-left: Theme.s4;
+                            padding-right: Theme.s4;
+                            spacing: Theme.s3;
+                            VerticalLayout {
+                                width: 24px;
+                                alignment: center;
+                                ListCheck { checked: r.selected; a11y-label: "Order " + r.title; toggled(v) => { Reorder.toggle(r.index, v); } }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                spacing: 1px;
+                                Td { text: r.title; font-weight: 600; overflow: elide; }
+                                Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                                if r.warn != "": Text { text: r.warn; font-size: Theme.fs-caption; color: Theme.warning; overflow: elide; }
+                            }
+                            Td { text: r.left; width: 70px; horizontal-alignment: right; vertical-alignment: center; }
+                            Td { text: r.sold; width: 70px; horizontal-alignment: right; vertical-alignment: center; }
+                            TextBox {
+                                width: 90px;
+                                height: 34px;
+                                y: (parent.height - self.height) / 2;
+                                text: r.order;
+                                horizontal-alignment: center;
+                                input-type: InputType.decimal;
+                                a11y-label: "How many to order of " + r.title;
+                                edited(t) => { Reorder.set-order(r.index, t); }
+                            }
+                            VerticalLayout {
+                                width: 300px;
+                                alignment: center;
+                                Td { text: r.price; overflow: elide; }
+                                if r.price-sub != "": Text { text: r.price-sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    }
+                }
+            }
+        }
+        if Reorder.error != "": Banner { kind: "danger"; text: Reorder.error; }
+        if Reorder.view == 0: HorizontalLayout {
+            spacing: Theme.s3;
+            alignment: end;
+            Text { text: "From vendor"; vertical-alignment: center; color: Theme.text-secondary; }
+            Select { a11y-label: "Vendor for the draft"; width: 240px * Theme.scale; options: Reorder.vendors; current-index <=> Reorder.vendor; }
+            Button {
+                text: Reorder.chosen > 0 ? "Make a vendor bill draft (" + Reorder.chosen + ")" : "Make a vendor bill draft";
+                kind: "primary";
+                has-icon: true;
+                icon: Icons.truck;
+                enabled: Reorder.chosen > 0;
+                clicked => { Reorder.make-draft(); }
+            }
+        }
+    }
+}

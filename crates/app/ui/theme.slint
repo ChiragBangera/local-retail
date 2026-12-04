@@ -1,0 +1,93 @@
+// Semantic design tokens (docs/product/design/ui-ux-foundation.md §7).
+// Feature screens use these names only; no raw colours or pixel values.
+
+// The colours come from one family (2026-12-03): OKLCH tones around the accent's blue-indigo
+// hue 262–266, with neutrals leaning faintly toward it, even steps of lightness, and the
+// semantic colours at matched lightness. Every text colour meets 4.5:1 on the surfaces it is
+// used on: `python3 scripts/palette.py` makes them and checks both (UI/UX foundation §7.5).
+export global Theme {
+    // System high-contrast preference, or the owner's "high contrast" setting.
+    in-out property <bool> high-contrast: false;
+    // "Bigger text" for older eyes: scales text and control sizes together.
+    in-out property <float> scale: 1.0;
+
+    out property <color> canvas: high-contrast ? #FFFFFF : #EDF0F6;
+    out property <color> surface: #FFFFFF;
+    out property <color> surface-sunken: high-contrast ? #FFFFFF : #F2F4F8;
+    out property <color> surface-hover: high-contrast ? #E8E8E8 : #F3F6FB;
+    out property <color> text-primary: high-contrast ? #000000 : #191E27;
+    out property <color> text-secondary: high-contrast ? #000000 : #4A505B;
+    out property <color> text-muted: high-contrast ? #1A1A1A : #5C626C;
+    out property <color> border: high-contrast ? #000000 : #D5D9E0;
+    out property <color> border-strong: high-contrast ? #000000 : #8B919B;
+    out property <color> accent: high-contrast ? #0000C8 : #385CC1;
+    out property <color> accent-hover: high-contrast ? #00008C : #2B4BA8;
+    out property <color> accent-pressed: high-contrast ? #000064 : #223D8C;
+    out property <color> accent-soft: high-contrast ? #FFFFFF : #E7EFFF;
+    out property <color> on-accent: #FFFFFF;
+    out property <color> success: high-contrast ? #005A00 : #1D6839;
+    out property <color> success-soft: high-contrast ? #FFFFFF : #E4F9E9;
+    out property <color> warning: high-contrast ? #5A3A00 : #7C500F;
+    out property <color> warning-soft: high-contrast ? #FFFFFF : #FFF3D3;
+    out property <color> danger: high-contrast ? #8C0000 : #B02B27;
+    out property <color> danger-hover: #951F1D;
+    out property <color> danger-soft: high-contrast ? #FFFFFF : #FFE9E8;
+    out property <color> info: high-contrast ? #003A5A : #0B6677;
+    out property <color> info-soft: high-contrast ? #FFFFFF : #E1F7FD;
+    out property <color> focus: high-contrast ? #000000 : #385CC1;
+    out property <color> scrim: #191E2780;
+    out property <color> nav: high-contrast ? #FFFFFF : #1B2330;
+    // On the dark sidebar (2026-12-03, the user: the look of SolidCraft): its words, its
+    // group names and icons, the page open now, a row under the pointer, and the open page's
+    // mark. High contrast keeps a white sidebar with black words.
+    out property <color> nav-text: high-contrast ? #000000 : #E7EAEF;
+    out property <color> nav-muted: high-contrast ? #000000 : #AAB1BE;
+    out property <color> nav-active: high-contrast ? #E8E8E8 : #2C3856;
+    out property <color> nav-hover: high-contrast ? #E8E8E8 : #242E40;
+    out property <color> nav-accent: high-contrast ? #0000C8 : #A0BDFF;
+    out property <color> nav-border: high-contrast ? #000000 : #1B2330;
+    out property <color> flash: high-contrast ? #FFFF00 : #FFF7CE;
+
+    // Movement (UI/UX foundation §7.8; the user, 2026-12-03): a colour on hover, focus, or press
+    // changes over 120 ms; a dialog, list, or message comes in over 180 ms; a page fades in
+    // over 160 ms from most of the way there, so it is readable at once. None at all with Less
+    // movement (Settings → Easier to see) or the computer's own setting to reduce motion.
+    // Totals, scans, and saving are never waited on.
+    in-out property <bool> less-motion: false;
+    in-out property <bool> os-less-motion: false;
+    out property <bool> still: root.less-motion || root.os-less-motion;
+    out property <duration> t-fast: root.still ? 0ms : 120ms;
+    out property <duration> t-med: root.still ? 0ms : 180ms;
+    out property <duration> t-page: root.still ? 0ms : 160ms;
+    out property <duration> t-flash: root.still ? 0ms : 600ms;
+
+    // 4 px spacing scale.
+    out property <length> s1: 4px;
+    out property <length> s2: 8px;
+    out property <length> s3: 12px;
+    out property <length> s4: 16px;
+    out property <length> s5: 20px;
+    out property <length> s6: 24px;
+    out property <length> s8: 32px;
+    out property <length> s10: 40px;
+
+    out property <length> radius: 4px;
+    out property <length> radius-lg: 8px;
+    out property <length> border-width: high-contrast ? 2px : 1px;
+
+    out property <length> control: 40px * root.scale;
+    out property <length> control-lg: 44px * root.scale;
+    out property <length> row: 44px * root.scale;
+    out property <length> bill-row: 52px * root.scale;
+    out property <length> icon: 18px * root.scale;
+
+    // Type roles.
+    out property <length> fs-caption: 12px * root.scale;
+    out property <length> fs-small: 13px * root.scale;
+    out property <length> fs-table: 14px * root.scale;
+    out property <length> fs-body: 15px * root.scale;
+    out property <length> fs-sub: 16px * root.scale;
+    out property <length> fs-section: 18px * root.scale;
+    out property <length> fs-title: 24px * root.scale;
+    out property <length> fs-total: 28px * root.scale;
+}

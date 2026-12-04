@@ -1,0 +1,160 @@
+// The old program's records (switch-over module §4): Settings → Old program's records, the
+// preview before a records file is brought in, and one old bill from Bills → Old program.
+// The dialogs sit outside their page's scroll area so they stay in view.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Button, HelpTip, Banner, Muted, Divider, Panel, Dialog, SectionTitle, Td, Th, Icons } from "../components.slint";
+import { ListRow } from "../state.slint";
+
+export global OldRecordsUi {
+    // Settings: whether records were brought in, what they hold, and each year.
+    in property <bool> has;
+    in property <string> status;
+    in property <[ListRow]> years;
+    in property <string> left-out;
+    in property <string> error;
+    callback choose();
+    callback save-vendors();
+    // The preview of a chosen records file.
+    in-out property <bool> pv-open;
+    in property <string> pv-title;
+    in property <string> pv-text;
+    in property <[ListRow]> pv-years;
+    in property <string> pv-left-out;
+    in property <string> pv-warning;
+    callback bring-in();
+    callback cancel();
+    // One old bill: its day and customer, its lines, and its totals.
+    in-out property <bool> ob-open;
+    in property <string> ob-title;
+    in property <string> ob-info;
+    in property <[ListRow]> ob-lines;
+    in property <string> ob-total;
+}
+
+// Each financial year of old records: the year, the days its bills cover, bills, sales, and
+// vendor bills (how many, and what they came to).
+component YearTable inherits VerticalLayout {
+    in property <[ListRow]> rows;
+    accessible-role: table;
+    accessible-label: "Old records by financial year";
+    HorizontalLayout {
+        height: 28px * Theme.scale;
+        spacing: Theme.s3;
+        Th { text: "Year"; width: 70px * Theme.scale; }
+        Th { text: "Days"; horizontal-stretch: 1; }
+        Th { text: "Bills"; width: 60px * Theme.scale; horizontal-alignment: right; }
+        Th { text: "Sales"; width: 130px * Theme.scale; horizontal-alignment: right; }
+        Th { text: "Vendor bills"; width: 160px * Theme.scale; horizontal-alignment: right; }
+    }
+    Divider { }
+    for r in root.rows: HorizontalLayout {
+        min-height: 30px * Theme.scale;
+        spacing: Theme.s3;
+        accessible-role: list-item;
+        accessible-label: r.title + ", " + r.sub + ": " + r.a + " bills, " + r.c + ". Vendor bills " + r.b;
+        Td { text: r.title; width: 70px * Theme.scale; font-weight: 600; }
+        Td { text: r.sub; horizontal-stretch: 1; color: Theme.text-secondary; }
+        Td { text: r.a; width: 60px * Theme.scale; horizontal-alignment: right; }
+        Td { text: r.c; width: 130px * Theme.scale; horizontal-alignment: right; }
+        Td { text: r.b; width: 160px * Theme.scale; horizontal-alignment: right; color: Theme.text-secondary; }
+    }
+}
+
+export component OldRecordsPanel inherits Panel {
+    VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s3;
+        HorizontalLayout {
+            spacing: Theme.s2;
+            SectionTitle { text: "Old program's records"; vertical-alignment: center; }
+            VerticalLayout { alignment: center; HelpTip { label: "Old program's records"; text: "The bills and vendor bills from the shop's old billing program, to look back on: find an old bill under Bills → Old program, and see past years in Sales by day, by month, and by year, and in Purchases by vendor. They stay apart from the books, so stock, dues, GST, and the accounts never change. The records file is made from the old program's year files on the computer that has them."; } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Text { text: OldRecordsUi.status; wrap: word-wrap; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; }
+        if OldRecordsUi.has: YearTable { rows: OldRecordsUi.years; }
+        if OldRecordsUi.left-out != "": Muted { text: OldRecordsUi.left-out; }
+        if OldRecordsUi.error != "": Banner { kind: "danger"; text: OldRecordsUi.error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: start;
+            Button { text: OldRecordsUi.has ? "Bring in a newer file…" : "Choose the records file…"; kind: OldRecordsUi.has ? "secondary" : "primary"; has-icon: true; icon: Icons.file; clicked => { OldRecordsUi.choose(); } }
+            if OldRecordsUi.has: Button { text: "Save old vendors for the vendor import…"; kind: "subtle"; has-icon: true; icon: Icons.save; clicked => { OldRecordsUi.save-vendors(); } }
+        }
+    }
+}
+
+export component OldRecordsDialog inherits Dialog {
+    title: OldRecordsUi.pv-title;
+    dialog-width: 720px * Theme.scale;
+    close => { OldRecordsUi.cancel(); }
+    Text { text: OldRecordsUi.pv-text; wrap: word-wrap; color: Theme.text-primary; font-size: Theme.fs-body; }
+    ScrollView {
+        // Grows with what it holds, up to what fits on a 1366 × 768 screen with bigger text.
+        preferred-height: pv-body.preferred-height;
+        max-height: 280px * Theme.scale;
+        pv-body := VerticalLayout {
+            padding-right: Theme.s3;
+            YearTable { rows: OldRecordsUi.pv-years; }
+        }
+    }
+    if OldRecordsUi.pv-left-out != "": Muted { text: OldRecordsUi.pv-left-out; }
+    Muted { text: "They are kept to look back on, apart from the books: stock, dues, GST, and the accounts do not change. Bringing in a newer file later replaces them."; }
+    if OldRecordsUi.pv-warning != "": Banner { kind: "warning"; text: OldRecordsUi.pv-warning; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { OldRecordsUi.cancel(); } }
+        Button { text: "Bring them in"; kind: "primary"; has-icon: true; icon: Icons.check; clicked => { OldRecordsUi.bring-in(); } }
+    }
+}
+
+export component OldBillDialog inherits Dialog {
+    title: OldRecordsUi.ob-title;
+    dialog-width: 720px * Theme.scale;
+    close => { OldRecordsUi.ob-open = false; }
+    Muted { text: OldRecordsUi.ob-info; }
+    VerticalLayout {
+        accessible-role: table;
+        accessible-label: "Items on the bill";
+        HorizontalLayout {
+            height: 28px * Theme.scale;
+            spacing: Theme.s3;
+            Th { text: "Item, as typed in the old program"; horizontal-stretch: 1; }
+            Th { text: "Quantity × price"; width: 150px * Theme.scale; horizontal-alignment: right; }
+            Th { text: "Discount"; width: 90px * Theme.scale; horizontal-alignment: right; }
+            Th { text: "Amount"; width: 110px * Theme.scale; horizontal-alignment: right; }
+        }
+        Divider { }
+        ScrollView {
+            preferred-height: ob-body.preferred-height;
+            max-height: 260px * Theme.scale;
+            ob-body := VerticalLayout {
+                padding-right: Theme.s3;
+                for l in OldRecordsUi.ob-lines: HorizontalLayout {
+                    min-height: 48px * Theme.scale;
+                    spacing: Theme.s3;
+                    accessible-role: list-item;
+                    accessible-label: l.title + ", " + l.a + ", discount " + l.b + ", " + l.c;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Td { text: l.title; font-weight: 600; }
+                        if l.sub != "": Text { text: l.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                    }
+                    Td { text: l.a; width: 150px * Theme.scale; horizontal-alignment: right; }
+                    Td { text: l.b; width: 90px * Theme.scale; horizontal-alignment: right; }
+                    Td { text: l.c; width: 110px * Theme.scale; horizontal-alignment: right; font-weight: 600; }
+                }
+            }
+        }
+        Divider { }
+    }
+    Text { text: OldRecordsUi.ob-total; wrap: word-wrap; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; }
+    Banner { kind: "info"; text: "From the old program, kept to look back on. It is not in this app's books, so it cannot be printed again or returned against. An item from it comes back as a return without a bill, when Settings allows those."; }
+    HorizontalLayout {
+        alignment: end;
+        Button { text: "Close"; kind: "primary"; clicked => { OldRecordsUi.ob-open = false; } }
+    }
+}

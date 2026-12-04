@@ -1,0 +1,90 @@
+name: CI
+
+# Runs only when started by hand, so GitHub's free monthly minutes are kept for building
+# the Windows setup .exe when it is needed (the owner does not pay for Actions; decided
+# 2026-11-19): Actions → CI → Run workflow, or `gh workflow run CI` (Windows), or
+# `gh workflow run CI -f systems=linux` (or macos, "linux and macos", all). Pushing a
+# release tag (v1.0.0 and so on), also done by hand, builds all three. On a private
+# repository GitHub counts a Windows minute as 2 and a macOS minute as 10.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: Which systems to build and test
+        type: choice
+        options: [windows, linux, macos, 'linux and macos', all]
+        default: windows
+
+# A newer run on the same branch cancels the older one still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows unless another choice was made when starting the run.
+        include: >-
+          ${{ fromJSON(
+          (startsWith(github.ref, 'refs/tags/v') || inputs.systems == 'all') && '[{"os": "windows-latest", "formats": "nsis"}, {"os": "macos-latest", "formats": "app,dmg"}, {"os": "ubuntu-latest", "formats": "deb,appimage"}]'
+          || inputs.systems == 'linux and macos' && '[{"os": "macos-latest", "formats": "app,dmg"}, {"os": "ubuntu-latest", "formats": "deb,appimage"}]'
+          || inputs.systems == 'linux' && '[{"os": "ubuntu-latest", "formats": "deb,appimage"}]'
+          || inputs.systems == 'macos' && '[{"os": "macos-latest", "formats": "app,dmg"}]'
+          || '[{"os": "windows-latest", "formats": "nsis"}]'
+          ) }}
+    runs-on: ${{ matrix.os }}
+    # Release tags (v1.0.0 and so on) build with full link-time optimisation: 55 MB
+    # instead of 65 MB, but about three times slower, so runs started by hand keep thin LTO.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/v') && 'fat' || 'thin' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '4' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Reuses compiled dependencies (Slint, Skia, Typst) between runs.
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries for the Slint window
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libfontconfig1-dev libwayland-dev libxcursor-dev libxrandr-dev libxi-dev libx11-xcb-dev xvfb
+      - name: Tests
+        run: cargo test --workspace
+      - name: Release build
+        run: cargo build --release -p retail_app
+      # Drives the real screens on a throwaway database. CI machines have no GPU, so the
+      # window uses Slint's software renderer (Linux also needs a virtual display).
+      - name: Self-test of the release build
+        timeout-minutes: 5
+        shell: bash
+        env:
+          SLINT_BACKEND: winit-software
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a cargo run --release -p retail_app -- --selftest
+          else
+            cargo run --release -p retail_app -- --selftest
+          fi
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked --version 0.11.8
+      - name: Make installers (${{ matrix.formats }})
+        run: cargo packager --release -p retail_app -f ${{ matrix.formats }}
+      # The updater on macOS replaces the app from a .tar.gz of it (PRD §24 Updates);
+      # scripts/publish-update.sh signs it with the rest.
+      - name: The macOS app as an update file
+        if: runner.os == 'macOS'
+        shell: bash
+        run: cd target/release && tar -czf local-retail.app.tar.gz *.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-retail-${{ matrix.os }}
+          path: |
+            target/release/*-setup.exe
+            target/release/*.app.tar.gz
+            target/release/*.dmg
+            target/release/*.deb
+            target/release/*.AppImage
+          if-no-files-found: error

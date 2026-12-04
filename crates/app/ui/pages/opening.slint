@@ -1,0 +1,133 @@
+// Opening balances (PRD §16.3, §20.1): Settings → Opening balances, what the shop had and
+// owed on the day it started with the app. The confirmation sits outside the page's scroll
+// area so it stays in view.
+
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { TextBox, DateField, Button, HelpTip, Field, Banner, Muted, Divider, Panel, Dialog, SectionTitle, Td, Th } from "../components.slint";
+import { ListRow } from "../state.slint";
+
+export struct OpeningRow {
+    code: string,
+    label: string,
+    help: string,
+    amount: string,
+}
+
+export global Opening {
+    in-out property <string> date;
+    in property <bool> date-fixed;
+    in property <string> date-help;
+    in property <[OpeningRow]> rows;
+    // Opening stock and old dues, entered elsewhere.
+    in property <string> elsewhere;
+    in property <string> share;
+    in property <string> saved;
+    in property <string> error;
+    callback set-amount(string, string);
+    callback review();
+
+    in-out property <bool> confirm-open;
+    in property <[ListRow]> changes;
+    in property <string> confirm-note;
+    in property <string> confirm-error;
+    in-out property <string> note;
+    callback save();
+}
+
+export component OpeningPanel inherits Panel {
+    VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s3;
+        HorizontalLayout {
+            spacing: Theme.s2;
+            SectionTitle { text: "Opening balances"; vertical-alignment: center; }
+            VerticalLayout { alignment: center; HelpTip { label: "Opening balances"; text: "What the shop had and owed on the day it started with the app, so the cash book, the bank books, the day's closing, and the balance sheet start from the right figures. Opening stock is added under Add stock, and old dues on each customer's or vendor's page; they are counted here too."; } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            DateField {
+                label: "Started with the app on";
+                text <=> Opening.date;
+                read-only: Opening.date-fixed;
+                help: Opening.date-help;
+                width: 260px * Theme.scale;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            height: 28px * Theme.scale;
+            spacing: Theme.s3;
+            Th { text: "On that day"; horizontal-stretch: 1; }
+            Th { text: "Amount ₹"; width: 200px * Theme.scale; horizontal-alignment: right; }
+        }
+        Divider { }
+        for r in Opening.rows: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: 48px * Theme.scale;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Td { text: r.label; font-weight: 600; }
+                if r.help != "": Text { text: r.help; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+            }
+            VerticalLayout {
+                alignment: center;
+                TextBox {
+                    text: r.amount;
+                    width: 200px * Theme.scale;
+                    height: Theme.control;
+                    horizontal-alignment: right;
+                    input-type: InputType.decimal;
+                    placeholder-text: "0";
+                    a11y-label: r.label + ", amount in rupees";
+                    edited(t) => { Opening.set-amount(r.code, t); }
+                }
+            }
+        }
+        Divider { }
+        Muted { text: Opening.elsewhere; }
+        Text { text: Opening.share; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; wrap: word-wrap; }
+        if Opening.error != "": Banner { kind: "danger"; text: Opening.error; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            alignment: start;
+            Button { text: "Check and save…"; kind: "primary"; clicked => { Opening.review(); } }
+            if Opening.saved != "": VerticalLayout { alignment: center; Muted { text: Opening.saved; } }
+        }
+    }
+}
+
+export component OpeningDialog inherits Dialog {
+    title: "Save these opening balances?";
+    dialog-width: 620px;
+    close => { Opening.confirm-open = false; }
+    HorizontalLayout {
+        height: 28px;
+        spacing: Theme.s3;
+        Th { text: "Account"; horizontal-stretch: 1; }
+        Th { text: "Was"; width: 140px; horizontal-alignment: right; }
+        Th { text: "Becomes"; width: 140px; horizontal-alignment: right; }
+    }
+    Divider { }
+    for c in Opening.changes: HorizontalLayout {
+        height: 36px;
+        spacing: Theme.s3;
+        Td { text: c.title; horizontal-stretch: 1; }
+        Td { text: c.a; width: 140px; horizontal-alignment: right; }
+        Td { text: c.c; width: 140px; horizontal-alignment: right; font-weight: 600; }
+    }
+    Divider { }
+    Muted { text: "Each change is saved as an opening balances entry dated on the start day, set against the Opening balance account. Earlier entries are kept, so the books show how the figures came to be."; }
+    if Opening.confirm-note != "": Banner { kind: "warning"; text: Opening.confirm-note; }
+    Field { label: "Note (optional)"; placeholder: "e.g. From the old cash book"; text <=> Opening.note; }
+    if Opening.confirm-error != "": Banner { kind: "danger"; text: Opening.confirm-error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Go back"; kind: "subtle"; clicked => { Opening.confirm-open = false; } }
+        Button { text: "Save opening balances"; kind: "primary"; clicked => { Opening.save(); } }
+    }
+}

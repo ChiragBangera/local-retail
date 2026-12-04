@@ -1,0 +1,398 @@
+// Application window and shell (UI foundation §4.1).
+
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Dates, Ymd, Nav, Casing, Pick, NavItem, PageIn, Toast, Dialog, PinPad, Field, Button, IconButton, Icons, Icon, Divider, Muted, Suggestion, Banner, Segmented, SectionTitle } from "components.slint";
+import { App, Onboard, SignIn, Home, Choice, WorkItem, ListRow } from "state.slint";
+import { OnboardingPage } from "pages/onboarding.slint";
+import { SignInPage } from "pages/signin.slint";
+import { HomePage } from "pages/home.slint";
+import { BillPage, Bill, BillRow, SearchRow } from "pages/bill.slint";
+import { StockListPage, StockEditPage, StockReturnPage, Stock, PurchaseRow, StockLine, BillFileRow } from "pages/stock.slint";
+import { TailoringPage, TailoringNewPage, TailoringDetailPage, Tailor, OrderRow, Measure, JobForm, JobView, EventRow, StitchBill } from "pages/tailoring.slint";
+import { BillsPage, CustomersPage, CustomerDetailPage, VendorsPage, People, ListTable, BillLineView, SumRow } from "pages/people.slint";
+import { MoneyPage, ReportsPage, BackupPage, SettingsPage, OwnUsePage, OffersPage, Admin, KeptFilter } from "pages/admin.slint";
+import { ReturnsPage, Returns, ReturnLine } from "pages/returns.slint";
+import { StockCountPage, Count, CountRow, FullRow } from "pages/count.slint";
+import { ProductsPage, ProductNewPage, ProductDetailPage, ItemSettingsDialog, Products, ProductRow, VariantDraft, VariantRow, Attr } from "pages/products.slint";
+import { UpiDialogs, Upi, BankUpiRow } from "pages/upi.slint";
+import { CrmDialogs, Crm } from "pages/crm.slint";
+import { ReorderPage, Reorder, ReorderRow } from "pages/reorder.slint";
+import { Opening, OpeningRow } from "pages/opening.slint";
+import { Tags, TagPrint, TagLine, TagChoice, TagPrintDialog } from "pages/tags.slint";
+import { Promo, SaleRow, ClearRow, ComboPartRow, CalMonth, CalRow } from "pages/campaigns.slint";
+import { OldRecordsUi } from "pages/old.slint";
+
+export { App, Onboard, SignIn, Home, Choice, WorkItem, Theme, Dates, Ymd, Nav, Casing, Pick, TagPrint, TagLine, TagChoice }
+export { ProblemWindow } from "pages/problem.slint";
+export { Bill, BillRow, SearchRow }
+export { Products, ProductRow, VariantDraft, VariantRow, Attr, Suggestion }
+export { Stock, PurchaseRow, StockLine, BillFileRow }
+export { Tailor, OrderRow, Measure, JobForm, JobView, EventRow, StitchBill }
+export { People, Admin, KeptFilter, ListRow, BillLineView, SumRow }
+export { Returns, ReturnLine }
+export { Count, CountRow, FullRow }
+export { Upi, BankUpiRow }
+export { Crm }
+export { Reorder, ReorderRow }
+export { Opening, OpeningRow }
+export { Tags }
+export { Promo, SaleRow, ClearRow, ComboPartRow, CalMonth, CalRow }
+export { OldRecordsUi }
+// @exports
+
+component NavGroup inherits Text {
+    font-size: Theme.fs-caption;
+    font-weight: 600;
+    color: Theme.nav-muted;
+    height: 20px;
+    vertical-alignment: bottom;
+}
+
+component Shell inherits Rectangle {
+    background: Theme.nav;
+    width: 216px;
+    VerticalLayout {
+        padding: Theme.s3;
+        padding-top: Theme.s2;
+        padding-bottom: Theme.s2;
+        spacing: 2px;
+        // The shop's name has the full width; who is signed in sits beside the PIN and lock
+        // buttons.
+        HorizontalLayout { padding-left: Theme.s2; padding-top: Theme.s1; Text { text: App.company-name; font-size: Theme.fs-body; font-weight: 600; color: Theme.nav-text; overflow: elide; } }
+        HorizontalLayout {
+            padding-left: Theme.s2;
+            padding-bottom: Theme.s1;
+            // Name and role stacked: two small lines fit in the buttons' height.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: App.user-name; font-size: Theme.fs-small; color: Theme.nav-text; overflow: elide; }
+                Text { text: App.is-owner ? "Owner" : App.is-accountant ? "Accountant" : "Counter"; font-size: Theme.fs-small; color: Theme.nav-muted; overflow: elide; }
+            }
+            IconButton { icon: Icons.key; on-dark: true; label: "Change my PIN"; size: 36px; clicked => { App.change-my-pin(); } }
+            IconButton { icon: Icons.lock; on-dark: true; label: "Lock the app (sign in again with a PIN)"; size: 36px; clicked => { App.sign-out(); } }
+        }
+        // The middle scrolls when the window is short (or text is bigger); Backup and Settings
+        // stay at the bottom.
+        Flickable {
+            vertical-stretch: 1;
+            content-height: nav.preferred-height;
+            nav := VerticalLayout {
+            spacing: 0px;
+            alignment: start;
+        NavItem { on-dark: true; icon: Icons.house; text: "Home"; active: App.page == "home"; clicked => { App.navigate("home"); } }
+        NavGroup { text: "SELL"; }
+        if !App.is-accountant: NavItem { on-dark: true; icon: Icons.receipt; text: "New bill"; active: App.page == "bill"; clicked => { App.navigate("bill"); } }
+        NavItem { on-dark: true; icon: Icons.file; text: "Bills"; active: App.page == "bills"; clicked => { App.navigate("bills"); } }
+        if !App.is-accountant: NavItem { on-dark: true; icon: Icons.rotate; text: "Returns & exchanges"; active: App.page == "returns"; clicked => { App.navigate("returns"); } }
+        if !App.is-accountant && App.can-stitch: NavItem { on-dark: true;
+            icon: Icons.scissors;
+            text: "Tailoring";
+            active: App.page == "tailoring" || App.page == "tailoring-new" || App.page == "tailoring-detail";
+            badge: App.tailoring-attention > 0 ? "\{App.tailoring-attention}" : "";
+            clicked => { App.navigate("tailoring"); }
+        }
+        if App.is-owner: NavItem { on-dark: true; icon: Icons.tag; text: "Offers"; active: App.page == "offers"; clicked => { App.navigate("offers"); } }
+        if App.is-owner: NavGroup { text: "STOCK"; }
+        if App.is-owner: NavItem { on-dark: true; icon: Icons.package; text: "Products"; active: App.page == "products" || App.page == "product-new" || App.page == "product-detail"; clicked => { App.navigate("products"); } }
+        if App.is-owner: NavItem { on-dark: true;
+            icon: Icons.truck;
+            text: "Add stock";
+            active: App.page == "stock" || App.page == "stock-new" || App.page == "stock-return" || App.page == "reorder";
+            badge: App.drafts-attention > 0 ? "\{App.drafts-attention}" : "";
+            clicked => { App.navigate("stock"); }
+        }
+        if App.is-owner: NavItem { on-dark: true; icon: Icons.clipboard-check; text: "Stock count"; active: App.page == "stock-count"; clicked => { App.navigate("stock-count"); } }
+        if App.is-owner: NavItem { on-dark: true; icon: Icons.gift; text: "Own use & gifts"; active: App.page == "own-use"; clicked => { App.navigate("own-use"); } }
+        if !App.is-employee: NavGroup { text: "PEOPLE & MONEY"; }
+        if !App.is-employee: NavItem { on-dark: true; icon: Icons.users; text: "Customers"; active: App.page == "customers" || App.page == "customer-detail"; clicked => { App.navigate("customers"); } }
+        if !App.is-employee: NavItem { on-dark: true; icon: Icons.bag; text: "Vendors"; active: App.page == "vendors"; clicked => { App.navigate("vendors"); } }
+        if App.is-owner: NavItem { on-dark: true; icon: Icons.wallet; text: "Money"; active: App.page == "money"; clicked => { App.navigate("money"); } }
+        if !App.is-employee: NavItem { on-dark: true; icon: Icons.chart; text: "Reports"; active: App.page == "reports"; clicked => { App.navigate("reports"); } }
+            }
+        }
+        if App.is-owner: NavItem { on-dark: true;
+            icon: Icons.save;
+            text: "Backup";
+            active: App.page == "backup";
+            badge: App.backup-attention ? "!" : "";
+            clicked => { App.navigate("backup"); }
+        }
+        if App.is-owner: NavItem { on-dark: true; icon: Icons.settings; text: "Settings"; active: App.page == "settings"; clicked => { App.navigate("settings"); } }
+    }
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.nav-border;
+    }
+}
+
+// After an update (the user, 2026-11-27): whether it went in, what is new, and that the shop's
+// data was checked. Shown once, on the first start of the new version.
+component UpdateResultCard inherits Rectangle {
+    width: 380px * Theme.scale;
+    height: col.preferred-height;
+    background: Theme.surface;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: App.update-result == "done" ? Theme.border : Theme.danger;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000030;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: App.update-result-title;
+    col := VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s2;
+        HorizontalLayout {
+            spacing: Theme.s2;
+            Icon { source: App.update-result == "done" ? Icons.check : Icons.alert; colorize: App.update-result == "done" ? Theme.success : Theme.danger; y: 2px; }
+            Text { text: App.update-result-title; font-weight: 600; color: Theme.text-primary; horizontal-stretch: 1; overflow: elide; }
+        }
+        if App.update-result-notes != "": VerticalLayout {
+            spacing: Theme.s1;
+            Text { text: "What is new"; font-weight: 600; color: Theme.text-primary; }
+            Muted { text: App.update-result-notes; wrap: word-wrap; max-height: 80px * Theme.scale; overflow: elide; }
+        }
+        Muted { text: App.update-result-text; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            Button { text: "OK"; kind: "primary"; clicked => { App.update-result = ""; } }
+        }
+    }
+}
+
+// The update card (PRD §24 Updates).
+component UpdateCard inherits Rectangle {
+    width: 380px * Theme.scale;
+    height: col.preferred-height;
+    background: Theme.surface;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000030;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "A new version of Local Retail";
+    col := VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s2;
+        HorizontalLayout {
+            spacing: Theme.s2;
+            Icon { source: Icons.info; colorize: Theme.accent; y: 2px; }
+            Text { text: App.update-state == "downloading" ? "Getting version " + App.update-version + "…" : "Version " + App.update-version + " is ready"; font-weight: 600; color: Theme.text-primary; horizontal-stretch: 1; overflow: elide; }
+        }
+        if App.update-state == "downloading": Muted {
+            text: App.update-progress == "" ? "Starting the download. Keep the app open." : App.update-progress + (App.update-progress.character-count <= 4 ? " downloaded. Keep the app open." : "");
+            wrap: word-wrap;
+        }
+        if App.update-state == "failed": Muted { text: App.update-progress; wrap: word-wrap; color: Theme.danger; }
+        if App.update-state == "" && App.is-owner: Muted {
+            text: App.update-notes != "" ? App.update-notes : "You have version " + App.version + ".";
+            wrap: word-wrap;
+            max-height: 60px * Theme.scale;
+            overflow: elide;
+        }
+        if App.update-state == "" && !App.is-owner: Muted { text: "Ask the owner to update. It takes about a minute."; wrap: word-wrap; }
+        if App.update-state != "downloading": HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: App.is-owner ? "Later" : "OK"; kind: "subtle"; clicked => { App.update-later(); } }
+            if App.is-owner: Button { text: App.update-state == "failed" ? "Try again" : "Update now"; kind: "primary"; clicked => { App.update-ask(); } }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: App.company-name == "" ? "Local Retail" : App.company-name + " – Local Retail";
+    preferred-width: 1366px;
+    preferred-height: 768px;
+    min-width: 1024px;
+    min-height: 640px;
+    background: Theme.canvas;
+    default-font-size: Theme.fs-body;
+    icon: @image-url("icons/app.svg");
+    // The product is light-only on every OS (PRD rev 0.11); stock widgets must not follow
+    // the system dark mode.
+    init => {
+        Palette.color-scheme = ColorScheme.light;
+    }
+
+    // Global shortcuts (shown on the controls they trigger).
+    shortcuts := FocusScope {
+        key-pressed(e) => {
+            if (App.page == "loading" || App.page == "onboarding" || App.page == "signin") {
+                return reject;
+            }
+            if (e.text == Key.F2) {
+                App.navigate("bill");
+                return accept;
+            }
+            if (e.text == Key.F3) {
+                App.navigate("tailoring-new");
+                return accept;
+            }
+            return reject;
+        }
+
+        HorizontalLayout {
+            if App.page != "loading" && App.page != "onboarding" && App.page != "signin": Shell { }
+            Rectangle {
+                horizontal-stretch: 1;
+                if App.page == "onboarding": PageIn { OnboardingPage { } }
+                if App.page == "signin": PageIn { SignInPage { } }
+                if App.page == "home": PageIn { HomePage { } }
+                if App.page == "bill": PageIn { BillPage { } }
+                if App.page == "products": PageIn { ProductsPage { } }
+                if App.page == "bills": PageIn { BillsPage { } }
+                if App.page == "returns": PageIn { ReturnsPage { } }
+                if App.page == "customers": PageIn { CustomersPage { } }
+                if App.page == "customer-detail": PageIn { CustomerDetailPage { } }
+                if App.page == "vendors": PageIn { VendorsPage { } }
+                if App.page == "money": PageIn { MoneyPage { } }
+                if App.page == "reports": PageIn { ReportsPage { } }
+                if App.page == "backup": PageIn { BackupPage { } }
+                if App.page == "settings": PageIn { SettingsPage { } }
+                if App.page == "offers": PageIn { OffersPage { } }
+                if App.page == "own-use": PageIn { OwnUsePage { } }
+                if App.page == "stock-count": PageIn { StockCountPage { } }
+                if App.page == "tailoring": PageIn { TailoringPage { } }
+                if App.page == "tailoring-new": PageIn { TailoringNewPage { } }
+                if App.page == "tailoring-detail": PageIn { TailoringDetailPage { } }
+                if App.page == "stock": PageIn { StockListPage { } }
+                if App.page == "stock-new": PageIn { StockEditPage { } }
+                if App.page == "stock-return": PageIn { StockReturnPage { } }
+                if App.page == "reorder": PageIn { ReorderPage { } }
+                if App.page == "product-new": PageIn { ProductNewPage { } }
+                if App.page == "product-detail": PageIn { ProductDetailPage { } }
+                if App.page == "loading": Text { text: "Opening…"; color: Theme.text-secondary; }
+            }
+        }
+    }
+
+    if App.page != "loading" && App.page != "onboarding" && App.page != "signin": UpiDialogs { }
+    if App.page != "loading" && App.page != "onboarding" && App.page != "signin": CrmDialogs { }
+
+    if App.pin-open: Dialog {
+        title: App.pin-title;
+        dialog-width: 400px;
+        close => { App.pin-cancelled(); }
+        // With a reason to write, it takes the keyboard first and Enter moves on to the PIN,
+        // so typed digits never land in the page behind the dialog.
+        if App.pin-reason-label != "": Field {
+            label: App.pin-reason-label;
+            text <=> App.pin-reason;
+            error: App.pin-reason-error;
+            init => { self.focus-input(); }
+            edited => { App.pin-reason-error = ""; App.pin-error = ""; }
+            accepted => { pp.focus(); }
+        }
+        pp := PinPad {
+            title: "Owner PIN";
+            error: App.pin-error;
+            pin <=> App.pin-entry;
+            submit(p) => { App.pin-submitted(p); }
+            init => { if (App.pin-reason-label == "") { self.focus(); } }
+        }
+    }
+
+    // Dues collected at the counter, from the bill's customer card (Users and Access PRD §6.1).
+    if App.page == "bill" && People.collect-open: Dialog {
+        title: People.collect-title;
+        close => { People.collect-open = false; }
+        Field { label: "Amount received ₹"; input-type: InputType.decimal; text <=> People.collect-amount; init => { self.focus-input(); } }
+        Segmented { label: "Paid by"; options: ["Cash", "UPI", "Card", "Bank"]; current <=> People.collect-mode; }
+        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { People.collect-open = false; } }
+            Button { text: "Save payment"; kind: "primary"; clicked => { People.save-collect(); } }
+        }
+    }
+
+    // Choosing a PIN (Users and Access PRD §8).
+    if App.cp-open: Dialog {
+        title: App.cp-mode == 1 ? "Choose your own PIN" : App.cp-mode == 2 ? "A new PIN for " + App.cp-who : "Change my PIN";
+        dialog-width: 460px;
+        close => { App.cp-cancel(); }
+        Muted {
+            text: App.cp-mode == 1 ? "You signed in with a PIN the owner gave you. Choose your own, 4 to 6 digits, that nobody else knows. Not one digit repeated, digits in a row, or the end of the shop's phone number."
+                : App.cp-mode == 2 ? "Give them a first PIN of 4 to 6 digits. They choose their own the next time they sign in."
+                : "4 to 6 digits that nobody else knows. Not one digit repeated, digits in a row, or the end of the shop's phone number.";
+        }
+        if App.cp-mode == 0: Field { label: "Your PIN now"; input-type: InputType.password; text <=> App.cp-current; init => { self.focus-input(); } }
+        Field { label: App.cp-mode == 2 ? "Their first PIN" : "New PIN"; input-type: InputType.password; text <=> App.cp-new; }
+        if App.cp-mode != 2: Field { label: "The new PIN again"; input-type: InputType.password; text <=> App.cp-again; accepted => { App.cp-save(); } }
+        if App.cp-error != "": Banner { kind: "danger"; text: App.cp-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: App.cp-mode == 1 ? "Lock again" : "Cancel"; kind: "subtle"; clicked => { App.cp-cancel(); } }
+            Button { text: App.cp-mode == 2 ? "Give this PIN" : "Save my PIN"; kind: "primary"; clicked => { App.cp-save(); } }
+        }
+    }
+
+    // An owner's recovery code, shown once (Users and Access PRD §15 Q7).
+    if App.rc-open: Dialog {
+        title: "Your recovery code";
+        dialog-width: 520px;
+        close => { App.rc-open = false; }
+        Muted { text: App.rc-who + ", if you forget your PIN, this code lets you choose a new one: on the sign-in screen, choose Forgot your PIN? and type it. Print it or write it down now and keep it at home, away from the shop. The app cannot show it again."; wrap: word-wrap; }
+        Rectangle {
+            height: 72px;
+            background: Theme.surface-sunken;
+            border-radius: Theme.radius;
+            border-width: Theme.border-width;
+            border-color: Theme.border;
+            Text { text: App.rc-code; font-size: 30px; font-weight: 700; letter-spacing: 3px; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; accessible-role: text; accessible-label: "Recovery code " + App.rc-code; }
+        }
+        Muted { text: "It works once. After using it, the app gives a new one. Making a new code in Settings stops the old one working."; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Print on the bill printer"; has-icon: true; icon: Icons.printer; kind: "secondary"; clicked => { App.rc-print(); } }
+            Button { text: "I have kept it safe"; kind: "primary"; clicked => { App.rc-open = false; } }
+        }
+    }
+
+    // A newer version (PRD §24 Updates): a card in the bottom corner. Not on New bill, where
+    // that corner holds the payment buttons, nor on Settings → Updates, which says the same;
+    // Later hides it until the next version or the next start.
+    if App.update-result != "" && App.page != "loading" && App.page != "onboarding" && App.page != "signin" && App.page != "bill": UpdateResultCard {
+        x: root.width - self.width - 24px;
+        y: root.height - self.height - 24px;
+    }
+    if App.update-result == "" && App.update-version != "" && (!App.update-hidden || App.update-state == "downloading") && App.page != "loading" && App.page != "onboarding" && App.page != "signin" && App.page != "bill" && !(App.page == "settings" && Admin.settings-section == 8): UpdateCard {
+        x: root.width - self.width - 24px;
+        y: root.height - self.height - 24px;
+    }
+
+    if TagPrint.open: TagPrintDialog { }
+    if Products.is-open: ItemSettingsDialog { }
+
+    if App.update-confirm: Dialog {
+        title: "Update to version " + App.update-version + "?";
+        dialog-width: 480px;
+        close => { App.update-confirm = false; }
+        Text { text: "The app makes a backup, closes, installs the new version, and opens again. It takes about a minute. Bills, stock, customers, and settings stay as they are."; wrap: word-wrap; color: Theme.text-primary; }
+        if App.update-notes != "": VerticalLayout {
+            spacing: Theme.s1;
+            SectionTitle { text: "What is new"; }
+            Muted { text: App.update-notes; wrap: word-wrap; }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Not now"; kind: "subtle"; clicked => { App.update-confirm = false; } }
+            Button { text: "Update now"; kind: "primary"; clicked => { App.update-confirmed(); } }
+        }
+    }
+
+    if App.toast-text != "": Toast {
+        text: App.toast-text;
+        kind: App.toast-kind;
+        x: (root.width - self.width) / 2 + (App.page == "onboarding" || App.page == "signin" ? 0px : 108px);
+        y: root.height - self.height - 24px + (1 - self.shown) * 16px;
+    }
+}

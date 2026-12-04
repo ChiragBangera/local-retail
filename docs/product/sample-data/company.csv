@@ -1,0 +1,2 @@
+company_id,business_name,state_code,state_name,gst_registered,gstin,currency,financial_year_start,discount_budget_inr,discount_budget_percent,default_backup_mode
+C001,Demo Readymades,29,Karnataka,true,29AAAAA0000A1ZY,INR,2026-04-01,120000.00,5.00,DAILY_LOCAL_PLUS_OPTIONAL_SECOND_FOLDER

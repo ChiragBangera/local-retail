@@ -1,0 +1,198 @@
+// Globals shared between Rust and the screens. Rust fills the data; screens raise callbacks.
+
+export struct Choice {
+    id: int,
+    label: string,
+}
+
+export global App {
+    in-out property <string> page: "loading";
+    in property <string> company-name;
+    in property <string> user-name;
+    in property <bool> is-owner;
+    // The accountant reads the books and reports and changes nothing (PRD §3.3).
+    in property <bool> is-accountant;
+    // An employee (cashier) sees only counter work (Users and Access PRD §5).
+    out property <bool> is-employee: !root.is-owner && !root.is-accountant;
+    // What the owner lets this employee do beyond billing (Users and Access PRD §6); always
+    // true for the owner.
+    in property <bool> can-stitch: true;
+    in property <bool> can-collect-dues: true;
+    in property <bool> can-add-products: true;
+    in property <bool> can-print-tags: true;
+    in property <bool> can-count-drawer: true;
+    in property <bool> can-small-expenses: false;
+    // "You may give up to 5% off without the owner", for an employee's discount box.
+    in property <string> discount-note;
+    in property <string> backup-note;
+    in property <bool> backup-attention;
+    in property <int> tailoring-attention;
+    in property <int> drafts-attention;
+    in property <string> platform: "mac";     // mac | windows | linux
+    // The app's version, on the sign-in screen and in Settings (PRD §24 Release hardening R5).
+    in property <string> version;
+    // Updates (PRD §24 Updates). update-version is the newer version found ("" for none);
+    // update-state is "", "downloading", or "failed"; update-progress the percentage or what
+    // went wrong. Only the owner may install; everyone sees the card.
+    in property <bool> updates-ready;
+    in-out property <bool> update-auto: true;
+    in property <string> update-version;
+    in property <string> update-notes;
+    in property <string> update-state;
+    in property <string> update-progress;
+    in property <string> update-status;
+    in-out property <bool> update-hidden;
+    in-out property <bool> update-confirm;
+    // The first start after an update: "done" or "not-done" ("" once read), with what to say.
+    in-out property <string> update-result;
+    in property <string> update-result-title;
+    in property <string> update-result-text;
+    in property <string> update-result-notes;
+    callback update-check();
+    callback update-auto-changed(bool);
+    callback update-ask();
+    callback update-confirmed();
+    callback update-later();
+    in-out property <string> toast-text;
+    in-out property <string> toast-kind: "success";
+    in property <string> today-label;
+    callback navigate(string);
+    callback sign-out();
+    // Owner PIN prompt used by several screens.
+    in-out property <bool> pin-open;
+    in-out property <string> pin-title;
+    in-out property <string> pin-error;
+    in-out property <string> pin-reason-label;
+    in-out property <string> pin-reason;
+    in-out property <string> pin-reason-error;
+    // The digits typed so far; cleared when the dialog opens and after a wrong PIN.
+    in-out property <string> pin-entry;
+    callback pin-submitted(string);
+    callback pin-cancelled();
+    // Choosing a PIN (Users and Access PRD §8): 0 change my own, 1 choose my own at the first
+    // sign-in (cannot be skipped; Cancel locks again), 2 the owner gives someone a new
+    // temporary PIN.
+    in-out property <bool> cp-open;
+    in-out property <int> cp-mode;
+    in-out property <string> cp-who;
+    in-out property <string> cp-current;
+    in-out property <string> cp-new;
+    in-out property <string> cp-again;
+    in-out property <string> cp-error;
+    callback cp-save();
+    callback cp-cancel();
+    callback change-my-pin();
+    // An owner's recovery code, shown once (Users and Access PRD §15 Q7).
+    in-out property <bool> rc-open;
+    in property <string> rc-code;
+    in property <string> rc-who;
+    callback rc-print();
+    public pure function mod-key() -> string {
+        return root.platform == "mac" ? "⌘" : "Ctrl+";
+    }
+}
+
+export global Onboard {
+    in-out property <int> step: 0;
+    in-out property <string> shop-name;
+    in-out property <string> legal-name;
+    in-out property <bool> gst-registered: true;
+    // With a GSTIN: 0 Composition (no GST on bills, 1% paid quarterly), 1 Regular. Composition
+    // first: the shop this was built for is under it (GST Composition module).
+    in-out property <int> gst-scheme: 0;
+    in-out property <string> gstin;
+    in-out property <int> state-index: -1;
+    in property <[string]> states;
+    in-out property <string> address;
+    in-out property <string> phone;
+    in-out property <string> owner-name;
+    in-out property <string> pin;
+    in-out property <string> pin2;
+    in-out property <string> backup-dir;
+    in-out property <string> error;
+    in-out property <bool> busy;
+    callback next();
+    callback back();
+    callback create();
+    callback choose-folder();
+}
+
+export global SignIn {
+    in-out property <string> pin;
+    in-out property <string> error;
+    // Why the app locked, and whose bill it held (Users and Access PRD §8).
+    in-out property <string> note;
+    callback submit(string);
+    // An owner who forgot their PIN types their recovery code and a new PIN.
+    in-out property <bool> fg-open;
+    in-out property <string> fg-code;
+    in-out property <string> fg-pin;
+    in-out property <string> fg-pin2;
+    in-out property <string> fg-error;
+    callback fg-submit();
+}
+
+export struct WorkItem {
+    kind: string,      // warning | danger | info
+    title: string,
+    detail: string,
+    action: string,
+    target: string,
+}
+
+
+// Generic list row used by simple tables (bills, customers, vendors, reports…).
+export struct ListRow {
+    id: int,
+    title: string,
+    sub: string,
+    a: string,
+    b: string,
+    c: string,
+    // Two more numbers on wide reports (Sales by item: discount before profit, margin after).
+    d: string,
+    e: string,
+    kind: string,   // success | warning | danger | info | neutral
+    tag: string,
+    // Words in the tag column, under the tag if there is one: how a bill was paid.
+    note: string,
+    // 0 to 1: the length of an in-row bar on tables that draw bars (Reports → Sales by
+    // month, each month against the busiest). Other tables leave it at 0.
+    bar: float,
+}
+
+export global Home {
+    // An employee's own bills today (Users and Access PRD §6.1 "their own sales total").
+    in property <string> counter-note;
+    in property <string> sales-today;
+    in property <string> bills-today;
+    in property <string> cash-today;
+    in property <string> upi-today;
+    in property <string> dues-total;
+    in property <string> payables-total;
+    in property <[WorkItem]> work;
+    callback open(string);
+    // Price tags printed by an employee with that allowance (Users and Access PRD §6.1):
+    // scan or type an item, then print one tag for each piece in the shop.
+    in-out property <bool> pt-open;
+    in-out property <string> pt-search;
+    in property <[ListRow]> pt-results;
+    callback pt-changed();
+    callback pt-print(int);
+    // A blind drawer count (§6.1): what is in the drawer, never what the app expects.
+    in-out property <bool> dc-open;
+    in-out property <string> dc-amount;
+    in-out property <string> dc-note;
+    in-out property <string> dc-error;
+    callback dc-save();
+    // A small expense from the drawer, within the person's daily limit (§6.1).
+    in-out property <bool> se-open;
+    in property <[string]> se-heads;
+    in-out property <int> se-head;
+    in-out property <string> se-amount;
+    in-out property <string> se-note;
+    in-out property <string> se-error;
+    in property <string> se-left;
+    callback se-open-now();
+    callback se-save();
+}

@@ -1,0 +1,1039 @@
+// Bills, customers (dues), vendors and tailors (money to pay).
+
+import { ScrollView, ListView } from "std-widgets.slint";
+import { OldBillDialog, OldRecordsUi } from "old.slint";
+import { Theme } from "../theme.slint";
+import { Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, Metric, Check, RowButton } from "../components.slint";
+import { App, ListRow } from "../state.slint";
+import { Crm, RemindersTab, ListsTab } from "crm.slint";
+import { Stock, VendorBillDialog } from "stock.slint";
+
+// One line of a bill as the billing screen showed it.
+export struct BillLineView {
+    name: string,
+    detail: string,
+    qty: string,
+    price: string,
+    discount: string,
+    amount: string,
+}
+
+export struct SumRow {
+    label: string,
+    value: string,
+    strong: bool,
+}
+
+// A standard list table: title/sub, three value columns (a, b, c), an optional status
+// pill (tag/kind), and one action button per row. With `bars`, each row draws its `bar`
+// (0 to 1) before the value columns; shaded "group" rows draw none. With `drill`, rows with
+// an id of 0 or more open with a click or the keyboard and end in a chevron.
+export component ListTable inherits Panel {
+    in property <[ListRow]> rows;
+    in property <bool> bars;
+    in property <bool> drill;
+    in property <string> h-title;
+    in property <string> h-a;
+    in property <string> h-b;
+    in property <string> h-c;
+    // Wide reports only: a column before h-c and one after it (Sales by item: Discount and
+    // Margin), narrower than the others.
+    in property <string> h-d;
+    in property <string> h-e;
+    in property <string> h-tag;
+    in property <string> action;
+    in property <string> action2;
+    // When set, the action button shows only on rows of this kind (Customers: only those who
+    // owe money get Collect money; an advance is taken from the customer's own page).
+    in property <string> action-kind;
+    in property <string> empty-title;
+    in property <string> empty-text;
+    in property <image> empty-icon: Icons.info;
+    callback act(int);
+    callback act2(int);
+    callback open(int);
+    if root.rows.length == 0: EmptyState { icon: root.empty-icon; title: root.empty-title; text: root.empty-text; }
+    if root.rows.length > 0: VerticalLayout {
+        HorizontalLayout {
+            padding-left: Theme.s4;
+            padding-right: Theme.s4;
+            height: 36px;
+            spacing: Theme.s3;
+            Th { text: root.h-title; horizontal-stretch: 1; }
+            if root.bars: Rectangle { width: 160px; }
+            if root.h-a != "": Th { text: root.h-a; width: 130px; horizontal-alignment: right; }
+            if root.h-b != "": Th { text: root.h-b; width: 130px; horizontal-alignment: right; }
+            if root.h-d != "": Th { text: root.h-d; width: 120px; horizontal-alignment: right; }
+            if root.h-c != "": Th { text: root.h-c; width: 130px; horizontal-alignment: right; }
+            if root.h-e != "": Th { text: root.h-e; width: 80px; horizontal-alignment: right; }
+            if root.h-tag != "": Th { text: root.h-tag; width: 170px; }
+            if root.action != "" || root.action2 != "": Rectangle { width: 230px; }
+            if root.drill: Rectangle { width: 16px; }
+        }
+        Divider { }
+        // Only the rows on screen are made (2026-11-28): a report can have thousands of rows,
+        // such as a month's day book or stock by size and colour.
+        ListView {
+            for r in root.rows: Rectangle {
+                height: r.sub != "" ? 56px : Theme.row;
+                // kind "group": a heading or subtotal line on a report, shaded to stand apart.
+                background: r.kind == "group" ? Theme.surface-sunken : t.has-hover ? Theme.surface-hover : transparent;
+                animate background { duration: Theme.t-fast; }
+                t := TouchArea { clicked => { root.open(r.id); } }
+                if root.drill && r.id >= 0: RowButton {
+                    width: parent.width;
+                    height: parent.height;
+                    label: r.title + ", " + r.a + ", " + r.b + (root.h-d != "" ? ", " + r.d : "") + ", " + r.c + (root.h-e != "" ? ", " + r.e : "") + ". Show its items";
+                    clicked => { root.open(r.id); }
+                }
+                HorizontalLayout {
+                    padding-left: Theme.s4;
+                    padding-right: Theme.s4;
+                    spacing: Theme.s3;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Td { text: r.title; font-weight: 600; }
+                        if r.sub != "": Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                    }
+                    // Decorative: the row's numbers say the same, for screen readers and print.
+                    if root.bars: VerticalLayout {
+                        width: 160px;
+                        alignment: center;
+                        if r.kind != "group": Rectangle {
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Theme.surface-sunken;
+                            border-width: Theme.high-contrast ? 1px : 0px;
+                            border-color: Theme.border;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * clamp(r.bar, 0, 1);
+                                border-radius: 4px;
+                                background: Theme.accent;
+                            }
+                        }
+                    }
+                    if root.h-a != "": Td { text: r.a; width: 130px; horizontal-alignment: right; }
+                    if root.h-b != "": Td { text: r.b; width: 130px; horizontal-alignment: right; }
+                    if root.h-d != "": Td { text: r.d; width: 120px; horizontal-alignment: right; }
+                    if root.h-c != "": Td { text: r.c; width: 130px; horizontal-alignment: right; font-weight: 600; }
+                    if root.h-e != "": Td { text: r.e; width: 80px; horizontal-alignment: right; }
+                    if root.h-tag != "": VerticalLayout {
+                        width: 170px;
+                        alignment: center;
+                        spacing: 2px;
+                        if r.tag != "": HorizontalLayout { alignment: start; Pill { text: r.tag; kind: r.kind; } }
+                        if r.note != "": Text { text: r.note; font-size: r.tag != "" ? Theme.fs-small : Theme.fs-table; color: Theme.text-primary; overflow: elide; }
+                    }
+                    if root.action != "" || root.action2 != "": HorizontalLayout {
+                        width: 230px;
+                        alignment: end;
+                        spacing: Theme.s1;
+                        if root.action2 != "": VerticalLayout { alignment: center; Button { text: root.action2; kind: "subtle"; clicked => { root.act2(r.id); } } }
+                        if root.action != "" && (root.action-kind == "" || r.kind == root.action-kind): VerticalLayout { alignment: center; Button { text: root.action; clicked => { root.act(r.id); } } }
+                    }
+                    if root.drill: VerticalLayout {
+                        width: 16px;
+                        alignment: center;
+                        if r.id >= 0: Icon { source: Icons.chevron-right; width: 16px; height: 16px; colorize: Theme.text-muted; }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+            }
+        }
+    }
+}
+
+export global People {
+    // Customers or vendors from a spreadsheet (PRD §20.1); kind 0 customers, 1 vendors.
+    in-out property <bool> pi-open;
+    in property <int> pi-kind;
+    in property <string> pi-title;
+    in property <string> pi-text;
+    // The file was checked and has new rows to import.
+    in property <bool> pi-ready;
+    in property <bool> pi-done;
+    in property <string> pi-action;
+    callback import-parties(int);
+    callback confirm-party-import();
+    callback party-template(int);
+    // Bills
+    // Today, Last 7 days, This month, All, then the old program's bills when there are any.
+    in-out property <int> bill-range: 0;
+    in property <bool> has-old;
+    in-out property <string> bill-search;
+    in property <[ListRow]> bills;
+    in property <string> bills-total;
+    callback bills-changed();
+    callback reprint(int, string);
+
+    // One bill: reprint, or cancel today's bill made by mistake
+    callback open-bill(int);
+    in-out property <bool> bd-open;
+    in property <int> bd-id;
+    in property <string> bd-number;
+    in property <string> bd-info;
+    in property <string> bd-cancelled;
+    in property <bool> bd-can-cancel;
+    in property <string> bd-blocked;
+    in-out property <bool> bd-confirm;
+    in property <[string]> bd-effects;
+    // Cancelling: whether its items go back in stock (untick for a test bill whose items never
+    // left the shelf), and whether the bill is from an earlier day.
+    in-out property <bool> bd-items-back: true;
+    in property <bool> bd-older;
+    in-out property <string> bd-reason;
+    callback cancel-bill();
+    // Cancellation and recreation (PRD §13): make a cancelled bill again on New bill.
+    in property <bool> bd-remake;
+    // The bill seen again (the user, 2026-11-26): as it was on the billing screen, or as printed.
+    in-out property <int> bd-view: 0;
+    in property <[BillLineView]> bd-lines;
+    in property <[SumRow]> bd-sums;
+    in property <[string]> bd-pays;
+    // UPI marked received that never reached the shop (UPI QR PRD §5.4): the bill's UPI
+    // payments, one of which the owner takes back so the bill waits and prints with its QR.
+    in property <[string]> bd-upi-parts;
+    in property <[int]> bd-upi-ids;
+    in-out property <int> bd-na-index;
+    in-out property <bool> bd-na-open;
+    in-out property <string> bd-na-reason;
+    callback upi-not-arrived();
+    in property <image> bd-picture;
+    in property <length> bd-picture-width;
+    in property <length> bd-picture-height;
+    callback bd-view-changed();
+    callback cancel-and-remake();
+    callback remake-bill();
+    // The owner edits a bill; it keeps its number (the owner, 2026-11-26).
+    in property <bool> bd-can-edit;
+    in property <string> bd-edit-blocked;
+    // Items on it can still come back: Return or exchange opens Returns with this bill chosen
+    // (the user, 2026-11-27: make the system easier to use).
+    in property <bool> bd-can-return;
+    callback return-bill();
+    in property <[string]> bd-history;
+    callback edit-bill();
+
+    // Customers
+    in-out property <int> cust-filter: 0;
+    in-out property <string> cust-search;
+    in property <[ListRow]> customers;
+    in property <string> dues-total;
+    callback customers-changed();
+    callback collect(int);
+    in-out property <bool> collect-open;
+    in property <string> collect-title;
+    in-out property <string> collect-amount;
+    in-out property <int> collect-mode: 0;
+    callback save-collect();
+    in-out property <bool> customer-open;
+    in-out property <string> c-name;
+    in-out property <string> c-phone;
+    in-out property <string> c-gstin;
+    in-out property <string> c-address;
+    callback save-customer();
+
+    // Vendors and workers
+    in property <[ListRow]> vendors;
+    in property <[ListRow]> workers;
+    in property <string> vendor-total;
+    in property <string> worker-total;
+    callback pay-vendor(int);
+    callback pay-worker(int);
+    in-out property <bool> pay-open;
+    in property <string> pay-title;
+    in-out property <string> pay-amount;
+    in-out property <int> pay-mode: 0;
+    callback save-pay();
+
+    in property <string> dialog-error;
+
+    // Customer page
+    callback open-customer(int);
+    // New bill with this customer on it.
+    callback cd-new-bill();
+    in property <int> cd-id;
+    in property <string> cd-name;
+    in property <string> cd-info;
+    in property <string> cd-dues;
+    in property <string> cd-advance;
+    in property <[ListRow]> cd-bills;
+    in property <[ListRow]> cd-orders;
+    in property <[ListRow]> cd-measures;
+    in property <[ListRow]> cd-details;
+    callback cd-open-order(int);
+
+    // Old dues from before the app
+    in-out property <bool> od-open;
+    in property <string> od-title;
+    in-out property <string> od-amount;
+    in-out property <string> od-note;
+    callback open-old-dues(string, int);
+    // Statement of account for a customer or vendor (PRD §19.1)
+    callback open-statement(string, int);
+    callback print-statement();
+    in-out property <bool> st-open;
+    in property <string> st-party;
+    in property <int> st-id;
+    in property <string> st-title;
+    in property <string> st-summary;
+    in property <[ListRow]> st-rows;
+    callback save-old-dues();
+
+    // A vendor's history (Stock and Vendor Intelligence PRD §15 Stage A): what they supplied in
+    // the period, sent back, claimed, the margin it should make, and how rates moved.
+    callback open-vendor(int);
+    callback vh-range-changed();
+    in-out property <bool> vh-open;
+    in property <int> vh-id;
+    in property <string> vh-title;
+    in property <string> vh-info;
+    in property <string> vh-terms;
+    in-out property <int> vh-range: 0;
+    in property <string> vh-bought;
+    in property <string> vh-bought-note;
+    in property <string> vh-back;
+    in property <string> vh-back-note;
+    in property <string> vh-claims;
+    in property <string> vh-claims-note;
+    in property <string> vh-margin;
+    in property <string> vh-margin-note;
+    in property <string> vh-rates;
+    in property <[ListRow]> vh-items;
+    // The vendor's terms, typed by the owner.
+    callback vt-open-now();
+    // Editing a vendor's name and details (the user, 2026-11-26).
+    callback ve-open-now();
+    callback ve-save();
+    in-out property <bool> ve-open;
+    in-out property <string> ve-name;
+    in-out property <string> ve-phone;
+    in-out property <string> ve-gstin;
+    in-out property <int> ve-state: -1;
+    in-out property <string> ve-notes;
+    in property <[string]> ve-states;
+    callback save-terms();
+    in-out property <bool> vt-open;
+    in-out property <string> vt-credit;
+    in-out property <string> vt-lead;
+    in-out property <string> vt-min;
+    // Items bought from more than one vendor, side by side.
+    callback open-compare();
+    callback vc-range-changed();
+    in-out property <bool> vc-open;
+    in-out property <int> vc-range: 0;
+    in property <string> vc-summary;
+    in property <[ListRow]> vc-rows;
+}
+
+component StatementDialog inherits Dialog {
+    title: People.st-title;
+    dialog-width: 860px;
+    close => { People.st-open = false; }
+    Muted { text: People.st-summary; }
+    ListTable {
+        height: min(420px, root.height - 240px);
+        rows: People.st-rows;
+        // A vendor's bill opens to look at again, with the photo of their bill.
+        drill: People.st-party == "vendor";
+        open(id) => {
+            if (People.st-party == "vendor" && id > 0) {
+                Stock.open-bill(id);
+            }
+        }
+        h-title: "What happened";
+        h-a: "Billed";
+        h-b: "Paid";
+        h-c: "Balance";
+        empty-icon: Icons.file;
+        empty-title: "Nothing yet";
+        empty-text: "Bills, payments, and returns show here.";
+    }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        if App.is-owner: Button { text: "Add old dues"; kind: "subtle"; clicked => { People.st-open = false; People.open-old-dues(People.st-party, People.st-id); } }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: "Close"; kind: "subtle"; clicked => { People.st-open = false; } }
+        Button { text: "Print statement (A4)"; has-icon: true; icon: Icons.printer; kind: "primary"; clicked => { People.print-statement(); } }
+    }
+}
+
+component VendorDialog inherits Dialog {
+    title: People.vh-title;
+    dialog-width: 1040px;
+    close => { People.vh-open = false; }
+    if People.vh-info != "": Muted { text: People.vh-info; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: Theme.s3;
+        Muted { text: People.vh-terms; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+        if App.is-owner: Button { text: "Edit name and details…"; kind: "subtle"; clicked => { People.ve-open-now(); } }
+        if App.is-owner: Button { text: "Edit terms…"; kind: "subtle"; clicked => { People.vt-open-now(); } }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Segmented { options: ["Last 12 months", "This year", "All"]; current <=> People.vh-range; changed => { People.vh-range-changed(); } }
+    }
+    HorizontalLayout {
+        spacing: Theme.s6;
+        Metric { label: "Bought"; value: People.vh-bought; note: People.vh-bought-note; horizontal-stretch: 1; }
+        Metric { label: "Sent back"; value: People.vh-back; note: People.vh-back-note; horizontal-stretch: 1; }
+        Metric { label: "Claims"; value: People.vh-claims; note: People.vh-claims-note; horizontal-stretch: 1; }
+        Metric { label: "Expected margin"; value: People.vh-margin; note: People.vh-margin-note; horizontal-stretch: 1; }
+    }
+    if People.vh-rates != "": Muted { text: People.vh-rates; wrap: word-wrap; }
+    ListTable {
+        height: max(150px, min(320px, root.height - 470px));
+        rows: People.vh-items;
+        h-title: "Item";
+        h-a: "Bought";
+        h-b: "Our last cost";
+        h-c: "Margin";
+        h-tag: "Our cost";
+        empty-icon: Icons.truck;
+        empty-title: "Nothing bought in this period";
+        empty-text: "Items from this vendor's bills in Add stock show here once they are added to stock.";
+    }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: "Close"; kind: "subtle"; clicked => { People.vh-open = false; } }
+        Button { text: "Statement"; kind: "secondary"; clicked => { People.vh-open = false; People.open-statement("vendor", People.vh-id); } }
+        if App.is-owner: Button { text: "Pay"; kind: "primary"; clicked => { People.vh-open = false; People.pay-vendor(People.vh-id); } }
+    }
+}
+
+component TermsDialog inherits Dialog {
+    title: "Terms with " + People.vh-title;
+    dialog-width: 520px;
+    close => { People.vt-open = false; }
+    Muted { text: "Leave a box empty when you do not know it yet."; wrap: word-wrap; }
+    Field { label: "Days to pay a bill"; placeholder: "For example 30"; input-type: InputType.number; text <=> People.vt-credit; init => { self.focus-input(); } }
+    Field { label: "Days from ordering to the goods arriving"; placeholder: "For example 7"; input-type: InputType.number; text <=> People.vt-lead; }
+    Field { label: "Smallest order they take, before GST ₹"; placeholder: "For example 10000"; input-type: InputType.decimal; text <=> People.vt-min; }
+    if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { People.vt-open = false; } }
+        Button { text: "Save terms"; kind: "primary"; clicked => { People.save-terms(); } }
+    }
+}
+
+component VendorEditDialog inherits Dialog {
+    title: "Edit " + People.vh-title;
+    dialog-width: 560px;
+    close => { People.ve-open = false; }
+    Muted { text: "The name is saved in capitals. Bills already entered keep the vendor; only the name and details change."; wrap: word-wrap; }
+    Field { label: "Vendor's name"; caps: true; text <=> People.ve-name; init => { self.focus-input(); } }
+    Field { label: "Phone"; text <=> People.ve-phone; }
+    Field { label: "GSTIN (if they have one)"; text <=> People.ve-gstin; }
+    SearchSelect { opens-up: true; z: self.open ? 100 : 0; label: "Vendor's state"; options: People.ve-states; current-index <=> People.ve-state; help: "Decides whether their bill has CGST + SGST or IGST. Filled in from the GSTIN if you enter one."; }
+    Field { label: "Notes"; text <=> People.ve-notes; }
+    if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { People.ve-open = false; } }
+        Button { text: "Save"; kind: "primary"; clicked => { People.ve-save(); } }
+    }
+}
+
+component CompareDialog inherits Dialog {
+    title: "Items bought from more than one vendor";
+    dialog-width: 1040px;
+    close => { People.vc-open = false; }
+    Muted { text: People.vc-summary; wrap: word-wrap; }
+    HorizontalLayout {
+        alignment: start;
+        Segmented { options: ["Last 12 months", "This year", "All"]; current <=> People.vc-range; changed => { People.vc-range-changed(); } }
+    }
+    ListTable {
+        height: max(180px, min(420px, root.height - 330px));
+        rows: People.vc-rows;
+        h-title: "Item and vendor";
+        h-a: "Bought";
+        h-b: "Margin";
+        h-c: "Our average cost";
+        h-tag: " ";
+        empty-icon: Icons.truck;
+        empty-title: "No item came from two vendors";
+        empty-text: "When the same item is bought from more than one vendor in the period, what each costs you shows here side by side.";
+    }
+    HorizontalLayout {
+        alignment: end;
+        Button { text: "Close"; kind: "subtle"; clicked => { People.vc-open = false; } }
+    }
+}
+
+export component BillsPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PageTitle { text: "Bills"; }
+                Muted { text: People.bills-total; }
+            }
+            Button { text: "New bill"; shortcut: "F2"; kind: "primary"; has-icon: true; icon: Icons.receipt; clicked => { App.navigate("bill"); } }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            if !App.is-employee: Segmented { options: People.has-old ? ["Today", "Last 7 days", "This month", "All", "Old program"] : ["Today", "Last 7 days", "This month", "All"]; current <=> People.bill-range; changed => { People.bills-changed(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Field { placeholder: People.bill-range == 4 ? "Bill number, day, item or customer" : "Bill number, customer or mobile"; text <=> People.bill-search; width: App.is-employee ? 420px : 320px; edited => { People.bills-changed(); } }
+        }
+        ListTable {
+            vertical-stretch: 1;
+            rows: People.bills;
+            // A row opens the bill to see it (the user, 2026-11-26).
+            drill: true;
+            h-title: "Bill";
+            h-a: "Items";
+            h-b: People.bill-range == 4 ? "Discount" : "Due";
+            h-c: "Total";
+            h-tag: People.bill-range == 4 ? "Status" : "Paid by";
+            // Old bills are not in this app's books and do not print again.
+            action: People.bill-range == 4 ? "" : "Receipt";
+            action2: People.bill-range == 4 ? "" : "A4 / PDF";
+            empty-icon: Icons.file;
+            empty-title: People.bill-range == 4 ? "No old bill like that" : "No bills in this period";
+            empty-text: People.bill-range == 4 ? "Type a bill number (102 finds 000102), a day (12-04-2025), a year (2025-26), an item, or a customer's name." : "Finished bills appear here. You can print them again at any time.";
+            open(id) => { People.open-bill(id); }
+            act(id) => { People.reprint(id, "thermal"); }
+            act2(id) => { People.reprint(id, "pdf"); }
+        }
+    }
+
+    if OldRecordsUi.ob-open: OldBillDialog { }
+
+    if People.bd-open && !People.bd-confirm && !People.bd-na-open: Dialog {
+        title: "Bill " + People.bd-number;
+        dialog-width: 880px;
+        close => { People.bd-open = false; }
+        Muted { text: People.bd-info; wrap: word-wrap; }
+        if People.bd-cancelled != "": Banner { kind: "warning"; text: People.bd-cancelled; }
+        for h in People.bd-history: Text { text: h; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: start;
+            Segmented { label: "Show"; show-label: false; options: ["Bill", "As printed"]; current <=> People.bd-view; changed => { People.bd-view-changed(); } }
+        }
+        if People.bd-view == 0: VerticalLayout {
+            spacing: Theme.s2;
+            Panel {
+                VerticalLayout {
+                    HorizontalLayout {
+                        padding-left: Theme.s4;
+                        padding-right: Theme.s4;
+                        height: 34px;
+                        spacing: Theme.s2;
+                        Th { text: "Item"; horizontal-stretch: 1; }
+                        Th { text: "Quantity"; width: 80px; horizontal-alignment: right; }
+                        Th { text: "Price"; width: 96px; horizontal-alignment: right; }
+                        Th { text: "Discount"; width: 96px; horizontal-alignment: right; }
+                        Th { text: "Amount"; width: 110px; horizontal-alignment: right; }
+                    }
+                    Divider { }
+                    ScrollView {
+                        height: min(260px, People.bd-lines.length * 48px + 4px);
+                        VerticalLayout {
+                            for l in People.bd-lines: Rectangle {
+                                height: 48px;
+                                HorizontalLayout {
+                                    padding-left: Theme.s4;
+                                    padding-right: Theme.s4;
+                                    spacing: Theme.s2;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Td { text: l.name; font-weight: 600; }
+                                        if l.detail != "": Text { text: l.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                                    }
+                                    Td { text: l.qty; width: 80px; horizontal-alignment: right; }
+                                    Td { text: l.price; width: 96px; horizontal-alignment: right; }
+                                    Td { text: l.discount; width: 96px; horizontal-alignment: right; }
+                                    Td { text: l.amount; width: 110px; horizontal-alignment: right; font-weight: 600; }
+                                }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.s6;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    spacing: 2px;
+                    for t in People.bd-pays: Text { text: t; font-size: Theme.fs-table; color: Theme.text-secondary; wrap: word-wrap; }
+                    if People.bd-upi-parts.length > 0 && People.bd-cancelled == "" && !App.is-accountant: HorizontalLayout {
+                        alignment: start;
+                        padding-top: Theme.s1;
+                        Button {
+                            text: "UPI money did not come?";
+                            kind: "subtle";
+                            has-icon: true;
+                            icon: Icons.qr;
+                            clicked => {
+                                People.bd-na-index = 0;
+                                People.bd-na-reason = "";
+                                People.dialog-error = "";
+                                People.bd-na-open = true;
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    width: 300px;
+                    spacing: 2px;
+                    for r in People.bd-sums: HorizontalLayout {
+                        Text { text: r.label; font-size: r.strong ? Theme.fs-body + 2px : Theme.fs-table; font-weight: r.strong ? 700 : 400; color: Theme.text-primary; horizontal-stretch: 1; }
+                        Text { text: r.value; font-size: r.strong ? Theme.fs-body + 2px : Theme.fs-table; font-weight: r.strong ? 700 : 400; color: Theme.text-primary; horizontal-alignment: right; }
+                    }
+                }
+            }
+        }
+        if People.bd-view == 1: ScrollView {
+            height: 330px;
+            content-width: max(self.visible-width, People.bd-picture-width);
+            content-height: People.bd-picture-height + 16px;
+            Rectangle {
+                width: parent.content-width;
+                height: parent.content-height;
+                background: Theme.surface-sunken;
+                Image {
+                    x: (parent.width - self.width) / 2;
+                    y: 8px;
+                    source: People.bd-picture;
+                    width: People.bd-picture-width;
+                    height: People.bd-picture-height;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            Button { text: "Print receipt"; has-icon: true; icon: Icons.printer; clicked => { People.reprint(People.bd-id, "thermal"); } }
+            Button { text: "A4 / PDF"; has-icon: true; icon: Icons.file; clicked => { People.reprint(People.bd-id, "pdf"); } }
+            Rectangle { horizontal-stretch: 1; }
+            if People.bd-can-return && !App.is-accountant: Button { text: "Return or exchange"; kind: "secondary"; has-icon: true; icon: Icons.rotate; clicked => { People.return-bill(); } }
+            // Always there on a standing bill, so the owner knows where editing is; greyed out
+            // with the reason below when this bill cannot be edited (the user, 2026-11-27).
+            if People.bd-cancelled == "" && !App.is-accountant: Button { text: App.is-owner ? "Edit bill" : "Edit bill (owner)"; kind: "primary"; enabled: People.bd-can-edit; has-icon: true; icon: Icons.pencil; clicked => { People.edit-bill(); } }
+        }
+        if !People.bd-can-edit && People.bd-cancelled == "" && People.bd-edit-blocked != "" && !App.is-accountant: Muted { text: People.bd-edit-blocked; wrap: word-wrap; }
+        if People.bd-cancelled == "": Divider { }
+        if People.bd-can-cancel && !App.is-accountant: VerticalLayout {
+            spacing: Theme.s2;
+            Muted { text: People.bd-older ? "A test bill, or one made by mistake? The owner can cancel it, with a reason. A customer bringing items back goes through Returns & exchanges instead." : "Made by mistake? Cancel it today, and make it again with the same items to correct it. Needs the owner."; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: start;
+                Button { text: "Cancel this bill"; kind: "secondary"; has-icon: true; icon: Icons.x; clicked => { People.bd-confirm = true; } }
+            }
+        }
+        if People.bd-cancelled == "" && !People.bd-can-cancel && !App.is-accountant: Muted { text: People.bd-blocked; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Close"; kind: "subtle"; clicked => { People.bd-open = false; } }
+            if People.bd-remake && !App.is-accountant: Button { text: "Make it again"; kind: "primary"; has-icon: true; icon: Icons.rotate; clicked => { People.remake-bill(); } }
+        }
+    }
+
+    if People.bd-open && People.bd-na-open: Dialog {
+        title: "UPI money did not come?";
+        dialog-width: 560px;
+        close => { People.bd-na-open = false; }
+        Text {
+            text: "Use this when UPI was marked received but the money is not on the shop's phone (the bank's app or SMS). The amount goes back to Waiting for UPI, and the bill prints again with its UPI QR for the customer to scan. When the money comes, press Money received.";
+            wrap: word-wrap;
+            color: Theme.text-primary;
+        }
+        if People.bd-upi-parts.length > 1: Select { label: "Which UPI payment"; options: People.bd-upi-parts; current-index <=> People.bd-na-index; }
+        if People.bd-upi-parts.length == 1: Text { text: People.bd-upi-parts[0]; font-weight: 600; color: Theme.text-primary; wrap: word-wrap; }
+        Field { label: "Why?"; placeholder: "For example: the customer's app showed failed"; text <=> People.bd-na-reason; init => { self.focus-input(); } }
+        if !App.is-owner: Muted { text: "Needs the owner's PIN."; }
+        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "It was paid"; kind: "subtle"; clicked => { People.bd-na-open = false; } }
+            Button { text: "Not paid · Print with QR"; kind: "primary"; has-icon: true; icon: Icons.printer; clicked => { People.upi-not-arrived(); } }
+        }
+    }
+
+    if People.bd-open && People.bd-confirm: Dialog {
+        title: "Cancel bill " + People.bd-number + "?";
+        close => { People.bd-confirm = false; }
+        for line in People.bd-effects: HorizontalLayout {
+            spacing: Theme.s2;
+            VerticalLayout { alignment: start; padding-top: 2px; Icon { source: Icons.chevron-right; width: 16px; height: 16px; } }
+            Text { text: line; wrap: word-wrap; color: Theme.text-primary; horizontal-stretch: 1; }
+        }
+        Field { label: "Why is it being cancelled?"; placeholder: People.bd-older ? "For example: test bill" : "For example: wrong items scanned"; text <=> People.bd-reason; init => { self.focus-input(); } }
+        Check { text: "Put the items back in stock"; checked <=> People.bd-items-back; }
+        if !People.bd-items-back: Muted { text: "Stock stays as it is now (for a test bill whose items never left the shelf). Their cost is written off as a stock correction."; wrap: word-wrap; }
+        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Keep the bill"; kind: "subtle"; clicked => { People.bd-confirm = false; } }
+            Button { text: "Cancel bill"; kind: "danger"; clicked => { People.cancel-bill(); } }
+            Button { text: "Cancel and make it again"; kind: "primary"; clicked => { People.cancel-and-remake(); } }
+        }
+    }
+}
+
+// Checking a customers or vendors spreadsheet, then importing it.
+component PartyImportDialog inherits Dialog {
+    title: People.pi-title;
+    dialog-width: 640px;
+    close => { People.pi-open = false; }
+    // The text wraps to the dialog's width and scrolls when it is long.
+    sv := ScrollView {
+        height: min(txt.preferred-height + 4px, 380px);
+        txt := Text { width: sv.visible-width; text: People.pi-text; wrap: word-wrap; font-size: Theme.fs-table; color: Theme.text-primary; }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        if !People.pi-ready && !People.pi-done: Button { text: "Get the template"; kind: "subtle"; clicked => { People.party-template(People.pi-kind); } }
+        Button { text: People.pi-ready ? "Cancel" : "Close"; kind: People.pi-ready ? "subtle" : "primary"; clicked => { People.pi-open = false; } }
+        if People.pi-ready: Button { text: People.pi-action; kind: "primary"; clicked => { People.confirm-party-import(); } }
+    }
+}
+
+export component CustomersPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PageTitle { text: "Customers"; }
+                Muted { text: People.dues-total; }
+            }
+            if App.is-owner: VerticalLayout { alignment: center; Button { text: "Import from spreadsheet"; has-icon: true; icon: Icons.file; clicked => { People.import-parties(0); } } }
+            if !App.is-accountant: VerticalLayout { alignment: center; Button { text: "Add customer"; has-icon: true; icon: Icons.plus; clicked => { People.customer-open = true; } } }
+        }
+        if !App.is-accountant: Segmented {
+            options: App.is-owner
+                ? ["Customers", Crm.reminder-count > 0 ? "Reminders today (" + Crm.reminder-count + ")" : "Reminders", "Lists"]
+                : ["Customers", Crm.reminder-count > 0 ? "Reminders today (" + Crm.reminder-count + ")" : "Reminders"];
+            current <=> Crm.tab;
+            changed => { People.customers-changed(); Crm.refresh(); }
+        }
+        if Crm.tab == 1: RemindersTab { vertical-stretch: 1; }
+        if Crm.tab == 2 && App.is-owner: ListsTab { vertical-stretch: 1; }
+        if Crm.tab == 0: HorizontalLayout {
+            spacing: Theme.s3;
+            Segmented { options: ["Everyone", "Owe money"]; current <=> People.cust-filter; changed => { People.customers-changed(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Field { placeholder: "Name or mobile"; text <=> People.cust-search; width: 320px; edited => { People.customers-changed(); } }
+        }
+        if Crm.tab == 0: ListTable {
+            vertical-stretch: 1;
+            rows: People.customers;
+            // A row opens the customer, shown by the arrow as on Bills.
+            drill: true;
+            h-title: "Customer";
+            h-b: "Stitching advance";
+            h-c: "Owes";
+            h-tag: "Status";
+            action: App.is-accountant ? "" : "Collect money";
+            action-kind: "warning";
+            open(id) => { People.open-customer(id); }
+            empty-icon: Icons.users;
+            empty-title: "No customers here";
+            empty-text: "Customers are saved when you add their name and mobile on a bill or stitching order.";
+            act(id) => { People.collect(id); }
+        }
+    }
+
+    if People.st-open: StatementDialog { }
+
+    if People.collect-open: Dialog {
+        title: People.collect-title;
+        close => { People.collect-open = false; }
+        Field { label: "Amount received ₹"; input-type: InputType.decimal; text <=> People.collect-amount; init => { self.focus-input(); } }
+        Segmented { label: "Paid by"; options: ["Cash", "UPI", "Card", "Bank"]; current <=> People.collect-mode; }
+        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { People.collect-open = false; } }
+            Button { text: "Save payment"; kind: "primary"; clicked => { People.save-collect(); } }
+        }
+    }
+
+    if People.pi-open: PartyImportDialog { }
+
+    if People.customer-open: Dialog {
+        title: "Add customer";
+        close => { People.customer-open = false; }
+        Field { label: "Name"; text <=> People.c-name; init => { self.focus-input(); } }
+        Field { label: "Mobile number"; input-type: InputType.number; text <=> People.c-phone; }
+        Field { label: "GSTIN (business customers only)"; caps: true; text <=> People.c-gstin; }
+        Field { label: "Address (optional)"; text <=> People.c-address; }
+        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { People.customer-open = false; } }
+            Button { text: "Save customer"; kind: "primary"; clicked => { People.save-customer(); } }
+        }
+    }
+}
+
+export component VendorsPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            PageTitle { text: "Vendors"; horizontal-stretch: 1; }
+            Button { text: "Compare vendors"; has-icon: true; icon: Icons.truck; clicked => { People.open-compare(); } }
+            if App.is-owner: Button { text: "Import vendors from spreadsheet"; has-icon: true; icon: Icons.file; clicked => { People.import-parties(1); } }
+        }
+        HorizontalLayout {
+            SectionTitle { text: "Vendors"; horizontal-stretch: 1; }
+            Muted { text: People.vendor-total; horizontal-alignment: right; }
+        }
+        ListTable {
+            vertical-stretch: 2;
+            rows: People.vendors;
+            h-title: "Vendor";
+            h-c: "You owe";
+            action: App.is-owner ? "Pay" : "";
+            action2: "Statement";
+            drill: true;
+            act2(id) => { People.open-statement("vendor", id); }
+            open(id) => { People.open-vendor(id); }
+            empty-icon: Icons.truck;
+            empty-title: "No vendors yet";
+            empty-text: "Add a vendor when you enter their first bill in Add stock.";
+            act(id) => { People.pay-vendor(id); }
+        }
+    }
+
+    if People.pi-open: PartyImportDialog { }
+
+    if People.vh-open: VendorDialog { }
+
+    if People.vc-open: CompareDialog { }
+
+    if People.vt-open: TermsDialog { }
+
+    if People.ve-open: VendorEditDialog { }
+
+    if People.st-open: StatementDialog { }
+
+    if Stock.vb-open: VendorBillDialog { }
+
+    if People.pay-open: Dialog {
+        title: People.pay-title;
+        close => { People.pay-open = false; }
+        Field { label: "Amount paid ₹"; input-type: InputType.decimal; text <=> People.pay-amount; init => { self.focus-input(); } }
+        Segmented { label: "Paid by"; options: ["Cash", "UPI", "Bank"]; current <=> People.pay-mode; }
+        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { People.pay-open = false; } }
+            Button { text: "Save payment"; kind: "primary"; clicked => { People.save-pay(); } }
+        }
+    }
+
+    if People.od-open: Dialog {
+        title: People.od-title;
+        close => { People.od-open = false; }
+        Muted { text: "For money owed from before you started using the app, from your khata or ledger. It is added once; payments after this reduce it as usual."; }
+        Field { label: "Amount owed ₹"; input-type: InputType.decimal; text <=> People.od-amount; init => { self.focus-input(); } }
+        Field { label: "Note (optional)"; placeholder: "e.g. from the 2025 khata"; text <=> People.od-note; }
+        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { People.od-open = false; } }
+            Button { text: "Add old dues"; kind: "primary"; clicked => { People.save-old-dues(); } }
+        }
+    }
+}
+
+export component CustomerDetailPage inherits Rectangle {
+    background: Theme.canvas;
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.s6;
+            spacing: Theme.s4;
+            alignment: start;
+            HorizontalLayout {
+                spacing: Theme.s3;
+                IconButton { icon: Icons.arrow-left; label: "Back to customers"; clicked => { App.navigate("customers"); } }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    PageTitle { text: People.cd-name; }
+                    Muted { text: People.cd-info; }
+                }
+                if App.is-owner && !Crm.cd-removed: Button { text: "Merge or remove…"; kind: "subtle"; clicked => { Crm.open-more(); } }
+                if App.is-owner: Button { text: "Add old dues"; kind: "subtle"; clicked => { People.open-old-dues("customer", People.cd-id); } }
+                Button { text: "Statement"; kind: "subtle"; clicked => { People.open-statement("customer", People.cd-id); } }
+                if !Crm.cd-removed && !App.is-accountant: Button { text: "Edit details"; clicked => { Crm.edit-details(); } }
+                if !App.is-accountant: Button { text: "Collect money"; clicked => { People.collect(People.cd-id); } }
+                if !Crm.cd-removed && !App.is-accountant: Button { text: "New bill"; kind: "primary"; has-icon: true; icon: Icons.receipt; clicked => { People.cd-new-bill(); } }
+            }
+            Panel {
+                HorizontalLayout {
+                    padding: Theme.s4;
+                    spacing: Theme.s4;
+                    for f in Crm.cd-facts: VerticalLayout {
+                        horizontal-stretch: 1;
+                        Text { text: f.title; font-size: Theme.fs-table; color: Theme.text-secondary; overflow: elide; }
+                        Text { text: f.a; font-size: 20px; font-weight: 600; color: f.kind == "warning" ? Theme.warning : Theme.text-primary; overflow: elide; }
+                        if f.sub != "": Text { text: f.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                    }
+                }
+            }
+            Segmented { options: ["Overview", "History"]; current <=> Crm.cd-tab; }
+            if Crm.cd-tab == 1: ListTable {
+                min-height: 420px;
+                rows: Crm.cd-history;
+                h-title: "What happened";
+                h-a: "Date";
+                h-c: "Amount";
+                empty-icon: Icons.file;
+                empty-title: "Nothing yet";
+                empty-text: "Bills, returns, payments, stitching orders, and reminders show here, newest first.";
+            }
+            if Crm.cd-tab == 0: HorizontalLayout {
+                spacing: Theme.s4;
+                Panel {
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                        padding: Theme.s4;
+                        spacing: Theme.s2;
+                        alignment: start;
+                        SectionTitle { text: "Details"; }
+                        for d in People.cd-details: HorizontalLayout {
+                            spacing: Theme.s3;
+                            Text { text: d.title; width: 150px; font-size: Theme.fs-table; color: Theme.text-secondary; }
+                            Text { text: d.a; font-size: Theme.fs-table; color: Theme.text-primary; horizontal-stretch: 1; wrap: word-wrap; }
+                        }
+                        Divider { }
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: "Offers on WhatsApp"; font-size: Theme.fs-table; font-weight: 600; color: Theme.text-primary; }
+                                Text { text: Crm.cd-offers; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+                            }
+                            if !Crm.cd-removed && !App.is-accountant && Crm.cd-offers-state != "yes": VerticalLayout { alignment: center; Button { text: "They agreed"; kind: "subtle"; clicked => { Crm.set-offers(true); } } }
+                            if !Crm.cd-removed && !App.is-accountant && Crm.cd-offers-state != "no": VerticalLayout { alignment: center; Button { text: Crm.cd-offers-state == "yes" ? "Turn off" : "Said no"; kind: "subtle"; clicked => { Crm.set-offers(false); } } }
+                        }
+                        if Crm.cd-no-messages: Pill { text: "Do not message: call only"; kind: "warning"; }
+                    }
+                }
+                Panel {
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                        padding: Theme.s4;
+                        spacing: Theme.s2;
+                        alignment: start;
+                        SectionTitle { text: "This customer buys"; }
+                        if Crm.cd-buys.length == 0: Muted { text: "Nothing bought yet, or only stitching."; }
+                        for b in Crm.cd-buys: HorizontalLayout {
+                            spacing: Theme.s3;
+                            Text { text: b.title; width: 150px; font-size: Theme.fs-table; color: Theme.text-secondary; }
+                            Text { text: b.a; font-size: Theme.fs-table; color: Theme.text-primary; horizontal-stretch: 1; wrap: word-wrap; }
+                        }
+                    }
+                }
+            }
+            if Crm.cd-tab == 0: SectionTitle { text: "Measurements"; }
+            if Crm.cd-tab == 0 && People.cd-measures.length == 0: Muted { text: "No measurements saved yet. They are saved with each stitching order."; }
+            if Crm.cd-tab == 0: VerticalLayout {
+             spacing: Theme.s4;
+             for m in People.cd-measures: Panel {
+                VerticalLayout {
+                    padding: Theme.s3;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        Td { text: m.title; font-weight: 600; horizontal-stretch: 1; }
+                        Text { text: m.a; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                    }
+                    Text { text: m.sub; font-size: Theme.fs-table; color: Theme.text-primary; wrap: word-wrap; }
+                }
+             }
+            }
+            if Crm.cd-tab == 0: SectionTitle { text: "Stitching orders"; }
+            if Crm.cd-tab == 0: ListTable {
+                min-height: 140px;
+                rows: People.cd-orders;
+                h-title: "Order";
+                h-c: "Balance";
+                h-tag: "Status";
+                action: App.is-accountant ? "" : "Open";
+                empty-icon: Icons.scissors;
+                empty-title: "No stitching orders";
+                empty-text: "";
+                act(id) => { People.cd-open-order(id); }
+            }
+            if Crm.cd-tab == 0: SectionTitle { text: "Bills"; }
+            if Crm.cd-tab == 0: ListTable {
+                min-height: 160px;
+                rows: People.cd-bills;
+                h-title: "Bill";
+                h-b: "Due";
+                h-c: "Total";
+                h-tag: "Paid by";
+                action: "Receipt";
+                action2: "A4 / PDF";
+                empty-icon: Icons.file;
+                empty-title: "No bills yet";
+                empty-text: "";
+                act(id) => { People.reprint(id, "thermal"); }
+                act2(id) => { People.reprint(id, "pdf"); }
+            }
+        }
+    }
+
+    if People.st-open: StatementDialog { }
+
+    if People.collect-open: Dialog {
+        title: People.collect-title;
+        close => { People.collect-open = false; }
+        Field { label: "Amount received ₹"; input-type: InputType.decimal; text <=> People.collect-amount; init => { self.focus-input(); } }
+        Segmented { label: "Paid by"; options: ["Cash", "UPI", "Card", "Bank"]; current <=> People.collect-mode; }
+        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { People.collect-open = false; } }
+            Button { text: "Save payment"; kind: "primary"; clicked => { People.save-collect(); } }
+        }
+    }
+
+    if People.od-open: Dialog {
+        title: People.od-title;
+        close => { People.od-open = false; }
+        Muted { text: "For money owed from before you started using the app, from your khata or ledger. It is added once; payments after this reduce it as usual."; }
+        Field { label: "Amount owed ₹"; input-type: InputType.decimal; text <=> People.od-amount; init => { self.focus-input(); } }
+        Field { label: "Note (optional)"; placeholder: "e.g. from the 2025 khata"; text <=> People.od-note; }
+        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { People.od-open = false; } }
+            Button { text: "Add old dues"; kind: "primary"; clicked => { People.save-old-dues(); } }
+        }
+    }
+}
+

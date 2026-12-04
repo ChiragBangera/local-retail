@@ -1,0 +1,1032 @@
+// Products: list, add product (size × colour matrix or one-of-a-kind sarees), detail.
+
+import { ScrollView, ListView, LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { TextBox, Button, IconButton, Field, SuggestField, ChipsField, Suggestion, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, FieldLabel, Check, CountButton, RowButton, Nav } from "../components.slint";
+import { App, ListRow } from "../state.slint";
+import { ListTable } from "people.slint";
+
+export struct ProductRow {
+    id: int,
+    name: string,
+    detail: string,
+    kind: string,
+    variants: string,
+    stock: string,
+    value: string,
+    price: string,
+    low: bool,
+}
+
+export struct VariantDraft {
+    // The size and colour already on the product, on Edit product; 0 for a new line.
+    id: int,
+    size: string,
+    color: string,
+    price: string,
+    mrp: string,
+    // The barcode, or with "already in the shop" on, the old tag scanned in.
+    barcode: string,
+    // With "already in the shop" on: pieces on the shelf and what one cost.
+    qty: string,
+    cost: string,
+    // On Edit product: how many barcodes the size has, "3 barcodes" (PRD §7.3a).
+    codes: string,
+}
+
+export struct VariantRow {
+    id: int,
+    size: string,
+    color: string,
+    sku: string,
+    barcode: string,
+    stock: string,
+    price: string,
+    mrp: string,
+    negative: bool,
+    stopped: bool,
+}
+
+export struct Attr {
+    name: string,
+    value: string,
+}
+
+// One of a product's other details (Fabric, Weave, Blouse piece…) on Add product or Edit
+// details: the detail's name, the value picked, and what is wrong with it.
+export struct DetailRow {
+    name: string,
+    value: string,
+    error: string,
+}
+
+export global Products {
+    // The list box whose list is open (its slot), or -1. Slint stacks an element only above
+    // its own siblings, so the row and panel holding the open box are lifted above the rows
+    // after them, and the list floats over the page instead of pushing it down.
+    in-out property <int> open-slot: -1;
+    // The shop's own words for the four main boxes (PRD §7.1a), set in Settings.
+    in property <string> brand-label: "Brand";
+    in property <string> item-label: "Item";
+    in property <string> sub-item-label: "Sub-item";
+    in property <string> model-label: "Model or design";
+    // Snapshots only (LR_LIST=<slot>): the list box of this slot takes the keyboard, which
+    // opens its list.
+    in-out property <int> demo-slot: -1;
+    in-out property <string> search;
+    in property <[ProductRow]> rows;
+    callback search-changed(string);
+    callback open(int);
+
+    // New product form. Every detail is picked from the shop's lists (PRD §7.1); the name is
+    // made from the brand, item, and model.
+    // How the item is sold (PRD §7.1a): 0 with sizes and colours, 1 one piece per colour,
+    // 2 by the metre. Set from the item picked; there is no "What is it?" any more.
+    in-out property <int> kind: 0;
+    // The product open on Edit product (the Add product page, filled in); 0 when adding.
+    in property <int> editing: 0;
+    in-out property <string> item;
+    // A kind of the item, from the item's own list (Formal for Shirt).
+    in-out property <string> sub-item;
+    // "Sold with sizes and colours · usual HSN 6109", under the item.
+    in property <string> item-sold;
+    in-out property <string> model;
+    in-out property <string> brand;
+    in-out property <string> department;
+    in-out property <string> category;
+    in-out property <string> hsn;
+    in-out property <string> reorder;
+    // Sizes and colours are chips picked from their lists; the texts are their boxes.
+    in-out property <string> size-text;
+    in-out property <string> colour-text;
+    in property <[string]> size-chips;
+    in property <[string]> colour-chips;
+    callback remove-chip(int, int);
+    // The product's other details shown on the form, and those that can be added.
+    in property <[DetailRow]> details;
+    in property <[string]> more-details;
+    callback add-detail-row(int, int);
+    callback remove-detail-row(int, int);
+    in-out property <string> price;
+    in-out property <string> mrp;
+    // Switch-over (module §2, §3): the pieces are already in the shop, as opening stock.
+    in-out property <bool> on-shelf;
+    in-out property <string> cost;
+    // Opened from a vendor bill (B2): each line takes how many came on the bill and the
+    // vendor's rate, and saving puts them on the bill. `for-bill-vendor` names the vendor.
+    in property <bool> for-bill;
+    in property <string> for-bill-vendor;
+    // Each line takes a quantity and a cost: opening stock, or a vendor bill.
+    out property <bool> with-qty: on-shelf || for-bill;
+    in property <string> tags-waiting;
+    callback print-waiting-tags();
+    in property <[VariantDraft]> drafts;
+    in property <string> pending-barcode;
+    in property <string> error;
+    in property <string> hsn-help;
+    // Every picker shares one list, shown under the field being typed in (`sug-slot`).
+    // Field ids: on Add product 0 brand, 1 section, 2 category, 3 item, 4 model, 5 sizes,
+    // 6 colours, 100 + n the nth other detail; in Edit details 10 to 14 and 200 + n; in Add
+    // a size or colour 25 size and 26 colour. `field-errors` is indexed by id below 30.
+    in property <[Suggestion]> sug;
+    in property <int> sug-slot: -1;
+    in property <string> sug-add;
+    in property <string> sug-note;
+    in property <[string]> field-errors;
+    callback detail-typed(int, string);
+    // How the Lists window's name box writes as it is typed: "caps" or "proper".
+    in property <string> rename-casing;
+    // True when Enter took a value from the list (the keyboard goes on, Nav).
+    callback detail-accepted(int, string) -> bool;
+    callback detail-open(int);
+    callback detail-picked(int, string);
+    callback detail-add(int, string);
+    // Add product fills in from the last product added, or a picked brand's last product.
+    in property <string> carried;
+    callback start-empty();
+    callback save-and-next();
+    // Bumped to put the cursor back in Item after Save and add another.
+    in property <int> focus-name;
+    callback kind-changed(int);
+    callback build-matrix();
+    callback edit-draft(int, string, string);
+    callback remove-draft(int);
+    // A size's barcodes on Edit product, to see them and take off a mistaken one (PRD §7.3a).
+    in-out property <bool> bc-open;
+    in property <int> bc-variant;
+    in property <string> bc-title;
+    in property <[string]> bc-codes;
+    in property <string> bc-error;
+    callback open-codes(int);
+    callback remove-code(string);
+    callback save();
+    callback cancel();
+
+    // Detail
+    in property <int> detail-id;
+    in property <string> detail-name;
+    in property <string> detail-info;
+    in property <[Attr]> detail-attrs;
+    in property <[VariantRow]> variants;
+    in-out property <bool> price-open;
+    in-out property <bool> stock-open;
+    // Correct stock (the user, 2026-11-24): how many of a size are really in the shop.
+    in-out property <bool> cs-open;
+    in property <string> cs-title;
+    in property <string> cs-shows;
+    in-out property <string> cs-count;
+    in-out property <string> cs-why;
+    callback open-correct(int);
+    callback save-correct();
+    // Delete a product nothing has used (added by mistake).
+    in-out property <bool> del-open;
+    in property <string> del-name;
+    callback delete-product();
+    callback delete-confirmed();
+    in-out property <int> edit-variant;
+    in-out property <string> edit-label;
+    in-out property <string> edit-price;
+    in-out property <string> edit-mrp;
+    in-out property <string> edit-qty;
+    in-out property <string> edit-cost;
+    // The HSN code of the size the Opening stock dialog is open for.
+    in property <string> edit-hsn;
+    // "Our cost ₹273.00 with GST" for a cost price typed before GST (HSN code, price): the
+    // app works it out; empty when the shop claims the GST back.
+    pure callback our-cost(string, string) -> string;
+    in property <string> dialog-error;
+    callback open-price(int);
+    callback save-price();
+    callback open-stock(int);
+    callback save-stock();
+    callback stop-variant(int);
+    // Edit: the Add product page filled in with the product open (Products.editing).
+    callback edit-product();
+    in-out property <string> ep-item;
+    in-out property <string> ep-sub-item;
+    in-out property <string> ep-model;
+    in-out property <string> ep-brand;
+    in-out property <string> ep-section;
+    in-out property <string> ep-category;
+    in-out property <string> ep-hsn;
+    in-out property <string> ep-reorder;
+    // Stop reordering (Promotion PRD §5.7): What should I order? leaves it out; it stays on sale.
+    in-out property <bool> ep-stop-reorder;
+    in property <[DetailRow]> ep-details;
+    in property <[string]> ep-more-details;
+    // Shown for a product saved before names were made from lists.
+    in property <string> ep-note;
+    callback print-tags(int);
+    // Print tags for every size and colour of the product open, choosing how many.
+    callback print-product-tags();
+    // Stock history of one size/colour (PRD §10.1)
+    in-out property <bool> history-open;
+    in property <string> history-summary;
+    in property <[ListRow]> history-rows;
+    // Rate paid to each vendor over time (PRD §19.1)
+    in-out property <int> history-view;
+    in property <string> cost-summary;
+    in property <[ListRow]> cost-rows;
+    callback open-history(int);
+
+    // Lists: rename, merge, add, or remove a value of any list, on every product that uses it
+    // (PRD §7.1, §19.5), and add or remove a detail. Owner only.
+    in property <[string]> details-lists;
+    in property <bool> details-other;
+    // Models are kept brand by brand: the brand whose models the window shows ("No brand"
+    // first).
+    in property <bool> details-model;
+    // The menu above a child list: "Brand" for models, "Item" for sub-items.
+    in property <string> details-parent: "Brand";
+    in property <[string]> details-brands;
+    in-out property <int> details-brand;
+    callback details-brand-changed(int);
+    // A row of the Lists window clicked: for items, how the item is sold.
+    callback details-row-open(int);
+
+    // How an item is sold and its usual HSN (PRD §7.1a), set by the owner.
+    in-out property <bool> is-open;
+    in property <string> is-item;
+    in-out property <int> is-sold;
+    in-out property <string> is-hsn;
+    in property <string> is-note;
+    in property <string> is-error;
+    callback is-save();
+    // Opens it for the item on Add product (or Edit details with `edit`).
+    callback item-settings(bool);
+    callback add-kind();
+    callback remove-kind();
+    callback open-details();
+    callback details-view-changed(int);
+    callback rename-detail(int);
+    callback remove-detail(int);
+    callback add-detail();
+    callback rename-typed(string);
+    callback save-rename();
+    in-out property <bool> details-open;
+    in-out property <int> details-view;
+    in property <string> details-summary;
+    in property <[ListRow]> details-rows;
+    in property <string> details-name;
+    in-out property <bool> rename-open;
+    in property <string> add-button;
+    in property <string> rename-title;
+    in-out property <string> rename-to;
+    in property <string> rename-effect;
+    in property <string> rename-action;
+    in property <[Suggestion]> sug-rename;
+
+    // Import from a spreadsheet
+    callback import-csv();
+    callback save-template();
+    in-out property <bool> import-open;
+    in property <string> import-title;
+    in property <string> import-text;
+    in property <bool> import-ok;
+    // Values the file uses that are not on the lists: the owner agrees to add them first.
+    in property <bool> import-asks;
+    callback import-agree();
+}
+
+// A detail picked from its list (PRD §7.1), wired to the Products global by its field id.
+component ListPicker inherits SuggestField {
+    // Models in capitals as they are typed, brands, items and the rest in proper case (the
+    // user's dad, 2026-11-29); the store writes them so too.
+    caps: root.slot == 4 || root.slot == 14;
+    proper: !self.caps;
+    property <bool> demo: Products.demo-slot == root.slot;
+    changed demo => {
+        if (self.demo) {
+            self.focus-input();
+        }
+    }
+    in property <int> slot;
+    placeholder: "Pick from your list";
+    suggestions: Products.sug-slot == root.slot ? Products.sug : [];
+    add-label: Products.sug-slot == root.slot ? Products.sug-add : "";
+    note: Products.sug-slot == root.slot ? Products.sug-note : "";
+    error: root.slot < 30 ? Products.field-errors[root.slot] : "";
+    edited(t) => { Products.detail-typed(root.slot, t); }
+    open-list => { Products.detail-open(root.slot); }
+    picked(v) => { Products.detail-picked(root.slot, v); }
+    add-new(t) => { Products.detail-add(root.slot, t); }
+    accepted(t) => {
+        if (Products.detail-accepted(root.slot, t)) {
+            Nav.go(root.nav-next);
+        }
+    }
+    changed open => {
+        if (self.open) {
+            Products.open-slot = root.slot;
+        } else if (Products.open-slot == root.slot) {
+            Products.open-slot = -1;
+        }
+    }
+}
+
+// Sizes or colours picked from their list as chips, in capitals as they are typed.
+component ChipsPicker inherits ChipsField {
+    caps: true;
+    property <bool> demo: Products.demo-slot == root.slot;
+    changed demo => {
+        if (self.demo) {
+            self.focus-input();
+        }
+    }
+    in property <int> slot;
+    placeholder: "Pick from your list";
+    suggestions: Products.sug-slot == root.slot ? Products.sug : [];
+    add-label: Products.sug-slot == root.slot ? Products.sug-add : "";
+    note: Products.sug-slot == root.slot ? Products.sug-note : "";
+    error: Products.field-errors[root.slot];
+    edited(t) => { Products.detail-typed(root.slot, t); }
+    open-list => { Products.detail-open(root.slot); }
+    picked(v) => { Products.detail-picked(root.slot, v); }
+    add-new(t) => { Products.detail-add(root.slot, t); }
+    accepted(t) => { Products.detail-accepted(root.slot, t); }
+    remove(i) => { Products.remove-chip(root.slot, i); }
+    changed open => {
+        if (self.open) {
+            Products.open-slot = root.slot;
+        } else if (Products.open-slot == root.slot) {
+            Products.open-slot = -1;
+        }
+    }
+}
+
+// A product's other details (Fabric, Weave…), each picked from its list, with x to take one
+// off and a menu to add another the shop keeps. `base` is 100 on Add product, 200 in Edit
+// details.
+component DetailPickers inherits HorizontalLayout {
+    in property <[DetailRow]> rows;
+    in property <[string]> more;
+    in property <int> base;
+    spacing: Theme.s3;
+    // Where Enter goes after the last detail (Nav, Add product only).
+    in property <string> after;
+    in property <string> before;
+    for d[i] in root.rows: HorizontalLayout {
+        horizontal-stretch: 1;
+        min-width: 160px;
+        ListPicker {
+            slot: root.base + i; label: d.name; text: d.value; error: d.error; horizontal-stretch: 1;
+            nav-name: root.base == 100 ? "p-detail-" + i : "";
+            nav-next: root.base != 100 ? "" : i == root.rows.length - 1 ? root.after : "p-detail-" + (i + 1);
+            nav-up: root.base != 100 ? "" : i == 0 ? root.before : "p-detail-" + (i - 1);
+        }
+        VerticalLayout {
+            alignment: start;
+            padding-top: 22px;
+            IconButton { icon: Icons.x; label: "Take " + d.name + " off this product"; clicked => { Products.remove-detail-row(root.base, i); } }
+        }
+    }
+    if root.more.length > 1: Select {
+        label: root.rows.length == 0 ? "Details (optional)" : "Another detail";
+        width: 190px;
+        options: root.more;
+        current-index: 0;
+        selected(i) => {
+            if (i > 0) {
+                Products.add-detail-row(root.base, i - 1);
+                self.current-index = 0;
+            }
+        }
+    }
+    if root.rows.length == 0 && root.more.length <= 1: Rectangle { }
+}
+
+export component ImportDialog inherits Dialog {
+    title: Products.import-title;
+    dialog-width: 600px;
+    close => { Products.import-open = false; }
+    // The text wraps to the dialog's width and scrolls when it is long.
+    sv := ScrollView {
+        height: min(txt.preferred-height + 4px, 380px);
+        txt := Text { width: sv.visible-width; text: Products.import-text; wrap: word-wrap; font-size: Theme.fs-table; color: Theme.text-primary; }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        if !Products.import-ok: Button { text: "Get the template"; kind: "subtle"; clicked => { Products.save-template(); } }
+        if Products.import-asks: Button { text: "Cancel"; kind: "subtle"; clicked => { Products.import-open = false; } }
+        if Products.import-asks: Button { text: "Add them and import"; kind: "primary"; clicked => { Products.import-agree(); } }
+        if !Products.import-asks: Button { text: "Close"; kind: "primary"; clicked => { Products.import-open = false; } }
+    }
+}
+
+// How an item is sold and its usual HSN (PRD §7.1a). Opened when the owner adds an item, from
+// Change… under the item on Add product, and by clicking an item in Lists.
+export component ItemSettingsDialog inherits Dialog {
+    title: "How is " + Products.is-item + " sold?";
+    dialog-width: 560px;
+    close => { Products.is-open = false; }
+    Segmented {
+        label: "How it is sold";
+        options: ["With sizes and colours", "One piece per colour", "By the metre"];
+        current <=> Products.is-sold;
+    }
+    Muted {
+        text: Products.is-sold == 0 ? "Each size and colour is its own line with its own tag, like a shirt in S, M, L."
+            : Products.is-sold == 1 ? "No sizes: each colour or design is one tagged piece, like a saree."
+            : "Sold by length: stock and bills are in metres, like fabric or dress material.";
+        wrap: word-wrap;
+    }
+    Field { label: "Usual HSN code (optional)"; input-type: InputType.number; text <=> Products.is-hsn; help: "Filled in on each new " + Products.is-item + "; it can still be changed on a product."; }
+    if Products.is-note != "": Muted { text: Products.is-note; wrap: word-wrap; }
+    if Products.is-error != "": Banner { kind: "danger"; text: Products.is-error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { Products.is-open = false; } }
+        Button { text: "Save"; kind: "primary"; clicked => { Products.is-save(); } }
+    }
+}
+
+export component DetailsDialog inherits Dialog {
+    title: Products.rename-open ? Products.rename-title : "Your lists";
+    dialog-width: 760px;
+    close => {
+        if (Products.rename-open) {
+            Products.rename-open = false;
+        } else {
+            Products.details-open = false;
+        }
+    }
+    if !Products.rename-open: HorizontalLayout {
+        spacing: Theme.s3;
+        Select {
+            label: "List";
+            options: Products.details-lists;
+            current-index <=> Products.details-view;
+            width: 220px;
+            selected(i) => { Products.details-view-changed(i); }
+        }
+        if Products.details-model: Select {
+            label: Products.details-parent;
+            options: Products.details-brands;
+            current-index <=> Products.details-brand;
+            width: 200px * Theme.scale;
+            selected(i) => { Products.details-brand-changed(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if Products.details-other: VerticalLayout {
+            alignment: end;
+            Button { text: "Remove this detail"; kind: "subtle"; clicked => { Products.remove-kind(); } }
+        }
+        // A brand's models leave no room for New detail…, which is on every other list.
+        if !Products.details-model: VerticalLayout {
+            alignment: end;
+            Button { text: "New detail…"; kind: "subtle"; has-icon: true; icon: Icons.plus; clicked => { Products.add-kind(); } }
+        }
+        VerticalLayout {
+            alignment: end;
+            Button { text: Products.add-button; has-icon: true; icon: Icons.plus; clicked => { Products.add-detail(); } }
+        }
+    }
+    if !Products.rename-open: Muted { text: Products.details-summary; }
+    if !Products.rename-open: ListTable {
+        height: min(420px, root.height - 300px);
+        rows: Products.details-rows;
+        h-title: Products.details-name;
+        h-a: "Products";
+        action: "Rename";
+        action2: "Remove";
+        act(i) => { Products.rename-detail(i); }
+        act2(i) => { Products.remove-detail(i); }
+        open(i) => { Products.details-row-open(i); }
+        empty-icon: Icons.package;
+        empty-title: "None yet";
+        empty-text: "Add the values products can pick, then pick them when adding a product.";
+    }
+    if Products.rename-open: SuggestField {
+        label: "Name";
+        has-list: false;
+        // Capitals as typed, as the list writes them (models, sizes, colours in capitals).
+        caps: Products.rename-casing == "caps";
+        proper: Products.rename-casing == "proper";
+        text <=> Products.rename-to;
+        suggestions: Products.sug-rename;
+        edited(t) => { Products.rename-typed(t); }
+        accepted => { Products.save-rename(); }
+        init => { self.focus-input(); }
+    }
+    if Products.rename-open: Muted { text: Products.rename-effect; }
+    if Products.dialog-error != "": Banner { kind: "danger"; text: Products.dialog-error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        if Products.rename-open: Button { text: "Back"; kind: "subtle"; clicked => { Products.rename-open = false; } }
+        if Products.rename-open: Button { text: Products.rename-action; kind: "primary"; clicked => { Products.save-rename(); } }
+        if !Products.rename-open: Button { text: "Close"; kind: "subtle"; clicked => { Products.details-open = false; } }
+    }
+}
+
+export component ProductsPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            PageTitle { text: "Products"; horizontal-stretch: 1; vertical-alignment: center; }
+            Field {
+                placeholder: "Search " + Products.brand-label.to-lowercase() + ", " + Products.item-label.to-lowercase() + ", or " + Products.model-label.to-lowercase();
+                text <=> Products.search;
+                width: 320px;
+                edited(t) => { Products.search-changed(t); }
+            }
+            if App.is-owner: Button { text: "Lists"; clicked => { Products.open-details(); } }
+            if App.is-owner: Button { text: "Import from spreadsheet"; has-icon: true; icon: Icons.file; clicked => { Products.import-csv(); } }
+            Button { text: "Add product"; kind: "primary"; has-icon: true; icon: Icons.plus; clicked => { App.navigate("product-new"); } }
+        }
+        Panel {
+            vertical-stretch: 1;
+            if Products.rows.length == 0: EmptyState {
+                icon: Icons.package;
+                title: Products.search == "" ? "No products yet" : "No products match";
+                text: Products.search == "" ? "Add your garments, sarees and fabric. Stock starts at zero and goes up when you add a vendor bill." : "Try a shorter word.";
+                Button { text: "Add product"; kind: "primary"; clicked => { App.navigate("product-new"); } }
+                if App.is-owner: Button { text: "Get the spreadsheet template"; kind: "subtle"; clicked => { Products.save-template(); } }
+            }
+            if Products.rows.length > 0: VerticalLayout {
+                HorizontalLayout {
+                    padding-left: Theme.s4;
+                    padding-right: Theme.s4;
+                    height: 36px;
+                    spacing: Theme.s3;
+                    Th { text: "Product"; horizontal-stretch: 1; }
+                    Th { text: Products.item-label; width: 170px; }
+                    Th { text: "Sizes / pieces"; width: 110px; horizontal-alignment: right; }
+                    Th { text: "In stock"; width: 80px; horizontal-alignment: right; }
+                    Th { text: "Stock value"; width: 120px; horizontal-alignment: right; }
+                    Th { text: "Price"; width: 140px; horizontal-alignment: right; }
+                    Rectangle { width: 16px; }
+                }
+                Divider { }
+                // Only the rows on screen are made (2026-11-28: all 3,333 products of a big
+                // shop took 125 MB and a third of a second to draw).
+                ListView {
+                    for r in Products.rows: Rectangle {
+                        height: Theme.row + 8px;
+                        RowButton {
+                            width: parent.width;
+                            height: parent.height;
+                            label: r.name + ", " + r.stock + " in stock, " + r.price;
+                            clicked => { Products.open(r.id); }
+                        }
+                        HorizontalLayout {
+                            padding-left: Theme.s4;
+                            padding-right: Theme.s4;
+                            spacing: Theme.s3;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Td { text: r.name; font-weight: 600; }
+                                Text { text: r.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                            }
+                            Td { text: r.kind; width: 170px; }
+                            Td { text: r.variants; width: 110px; horizontal-alignment: right; }
+                            Td { text: r.stock; width: 80px; horizontal-alignment: right; color: r.low ? Theme.danger : Theme.text-primary; }
+                            Td { text: r.value; width: 120px; horizontal-alignment: right; }
+                            Td { text: r.price; width: 140px; horizontal-alignment: right; }
+                            // The row opens the product, shown by the arrow as on Bills.
+                            VerticalLayout {
+                                alignment: center;
+                                width: 16px;
+                                Icon { source: Icons.chevron-right; width: 16px; height: 16px; colorize: Theme.text-muted; }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    }
+                }
+            }
+        }
+    }
+    if Products.import-open: ImportDialog { }
+    if Products.details-open: DetailsDialog { }
+}
+
+export component ProductNewPage inherits Rectangle {
+    background: Theme.canvas;
+    // Where the keyboard goes after the reorder level, and what comes before the sizes (Nav).
+    property <string> sizes-box: Products.kind != 1 ? "p-sizes" : "p-colours";
+    property <string> after-reorder: Products.details.length > 0 ? "p-detail-0" : root.sizes-box;
+    property <string> before-sizes: Products.details.length > 0 ? "p-detail-" + (Products.details.length - 1) : "p-reorder";
+    property <int> focus-name: Products.focus-name;
+    changed focus-name => { item-field.focus-input(); }
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.s6;
+            spacing: Theme.s4;
+            alignment: start;
+            HorizontalLayout {
+                spacing: Theme.s3;
+                IconButton { icon: Icons.arrow-left; label: Products.editing > 0 ? "Back to the product" : Products.for-bill ? "Back to the vendor bill" : "Back to products"; clicked => { Products.cancel(); } }
+                PageTitle { text: Products.editing > 0 ? "Edit product" : Products.for-bill ? "Add a new item to the bill" : "Add product"; vertical-alignment: center; }
+            }
+            if Products.for-bill && Products.pending-barcode == "": Banner {
+                kind: "info";
+                title: Products.for-bill-vendor == "" ? "New item on this vendor bill" : "New item on the bill from " + Products.for-bill-vendor;
+                text: "Pick its details from your lists, then type how many of each size came and the cost price before GST, as on the vendor's bill. Saving puts them on the bill; nothing you typed on the bill is lost.";
+            }
+            if Products.carried != "": HorizontalLayout {
+                spacing: Theme.s3;
+                Banner { kind: "info"; text: Products.carried; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    Button { text: "Start empty"; kind: "subtle"; clicked => { Products.start-empty(); } }
+                }
+            }
+            if Products.pending-barcode != "": Banner {
+                kind: "info";
+                title: "Adding the item you scanned";
+                text: Products.for-bill
+                    ? "The code " + Products.pending-barcode + " goes on this item's line when you are back on the vendor bill."
+                    : "Barcode " + Products.pending-barcode + " will be saved on the first size/colour below. After saving you go back to the bill.";
+            }
+            Panel {
+                z: Products.open-slot == 0 || Products.open-slot == 3 || Products.open-slot == 4 || Products.open-slot == 7 || (Products.open-slot >= 100 && Products.open-slot < 200) ? 10 : 0;
+                VerticalLayout {
+                    padding: Theme.s5;
+                    spacing: Theme.s4;
+                    // Four equal boxes, so a message under one (a model that is not the brand's)
+                    // wraps in its box instead of widening it. The item decides how the product
+                    // is sold (PRD §7.1a): there is no "What is it?".
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        z: Products.open-slot == 0 || Products.open-slot == 3 || Products.open-slot == 4 || Products.open-slot == 7 ? 10 : 0;
+                        // Enter picks and goes on to the next box, ↑ back (Nav): brand, item,
+                        // sub-item, model, HSN, reorder, details, sizes, colours, prices.
+                        ListPicker { slot: 0; label: Products.brand-label; text <=> Products.brand; preferred-width: 200px; horizontal-stretch: 1; nav-name: "p-brand"; nav-next: "p-item"; }
+                        item-field := ListPicker { slot: 3; label: Products.item-label; placeholder: "e.g. Shirt, Saree, Fabric"; text <=> Products.item; preferred-width: 200px; horizontal-stretch: 1; nav-name: "p-item"; nav-next: "p-sub"; nav-up: "p-brand"; init => { if (Products.editing == 0) { self.focus-input(); } } }
+                        ListPicker { slot: 7; label: Products.sub-item-label + " (optional)"; placeholder: Products.item == "" ? "Pick the item first" : "e.g. Formal, Silk"; text <=> Products.sub-item; preferred-width: 200px; horizontal-stretch: 1; nav-name: "p-sub"; nav-next: "p-model"; nav-up: "p-item"; }
+                        ListPicker { slot: 4; label: Products.model-label; placeholder: "e.g. 8820, MYSORE SILK"; text <=> Products.model; preferred-width: 200px; horizontal-stretch: 1; nav-name: "p-model"; nav-next: "p-hsn"; nav-up: "p-sub"; }
+                    }
+                    if Products.item-sold != "": HorizontalLayout {
+                        spacing: Theme.s2;
+                        Muted { text: Products.item-sold; vertical-alignment: center; }
+                        if App.is-owner: Button { text: "Change…"; kind: "subtle"; clicked => { Products.item-settings(false); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s4;
+                        Field { label: "HSN code"; text <=> Products.hsn; help: Products.hsn-help; horizontal-stretch: 1; nav-name: "p-hsn"; nav-next: "p-reorder"; nav-down: "p-reorder"; nav-up: "p-model"; }
+                        Field { label: "Reorder when stock is at"; placeholder: "0 = no alert"; input-type: InputType.number; text <=> Products.reorder; width: 180px; nav-name: "p-reorder"; nav-next: root.after-reorder; nav-down: root.after-reorder; nav-up: "p-hsn"; }
+                    }
+                    if Products.editing > 0 && App.is-owner: Check { text: "Stop reordering (end of line or clearance)"; checked <=> Products.ep-stop-reorder; }
+                    DetailPickers { rows: Products.details; more: Products.more-details; base: 100; before: "p-reorder"; after: root.sizes-box; z: Products.open-slot >= 100 && Products.open-slot < 200 ? 10 : 0; }
+                }
+            }
+            Panel {
+                z: Products.open-slot == 5 || Products.open-slot == 6 ? 10 : 0;
+                VerticalLayout {
+                    padding: Theme.s5;
+                    spacing: Theme.s4;
+                    SectionTitle { text: Products.kind == 1 ? "Pieces" : "Sizes and colours"; }
+                    Muted {
+                        text: Products.editing > 0
+                            ? "The sizes and colours it has are listed below: change their prices or add a barcode there. To add more, pick them here and press Make list."
+                            : Products.kind == 1
+                            ? "Pick each colour, then press Make list: each colour is one piece with its own tag."
+                            : "Pick the sizes and the colours from your lists, then press Make list. Every size × colour gets its own item code and tag. You can change any price before saving.";
+                    }
+                    // Sizes and colours together, lifted above the prices while a list is open; the
+                    // sizes in a box of their own, since a list inside an `if` cannot rise above the
+                    // colours by itself.
+                    VerticalLayout {
+                        spacing: Theme.s4;
+                        z: Products.open-slot == 5 || Products.open-slot == 6 ? 10 : 0;
+                        VerticalLayout {
+                            z: Products.open-slot == 5 ? 10 : 0;
+                            if Products.kind != 1: ChipsPicker { slot: 5; label: "Sizes"; text <=> Products.size-text; chips: Products.size-chips; nav-name: "p-sizes"; nav-next: "p-colours"; nav-up: root.before-sizes; }
+                        }
+                        ChipsPicker { slot: 6; label: "Colours"; text <=> Products.colour-text; chips: Products.colour-chips; nav-name: "p-colours"; nav-next: "p-price"; nav-up: Products.kind != 1 ? "p-sizes" : root.before-sizes; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        alignment: start;
+                        Field { label: "Selling price ₹"; input-type: InputType.decimal; text <=> Products.price; width: 160px; nav-name: "p-price"; nav-next: "p-mrp"; nav-down: "p-mrp"; nav-up: "p-colours"; }
+                        Field { label: "MRP ₹ (optional)"; input-type: InputType.decimal; text <=> Products.mrp; width: 160px; nav-name: "p-mrp"; nav-next: Products.with-qty ? "p-cost" : "p-make"; nav-down: Products.with-qty ? "p-cost" : "p-make"; nav-up: "p-price"; }
+                        if Products.with-qty: Field { label: "Cost price ₹ before GST"; help: Products.our-cost(Products.hsn, Products.cost); input-type: InputType.decimal; text <=> Products.cost; width: 190px; nav-name: "p-cost"; nav-next: "p-make"; nav-down: "p-make"; nav-up: "p-mrp"; }
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 22px;
+                            // Enter after the prices comes here, and Enter again makes the list.
+                            Button { text: "Make list"; nav-name: "p-make"; clicked => { Products.build-matrix(); } }
+                        }
+                    }
+                    if App.is-owner && Products.pending-barcode == "" && !Products.for-bill && Products.editing == 0: Check {
+                        text: "Already in the shop (opening stock)";
+                        checked <=> Products.on-shelf;
+                    }
+                    if Products.drafts.length > 0: VerticalLayout {
+                        spacing: Theme.s1;
+                        Muted {
+                            // On a vendor bill, codes are scanned on the bill's lines, not here (one place).
+                            text: Products.for-bill
+                                ? "Qty: how many pieces of each came on this bill. Cost price: before GST, as on their bill. Barcodes and QR codes are scanned on the bill, under Tags."
+                                : (Products.editing > 0 ? "Barcode: scan or type a barcode to add it to a size; the codes it has still scan. On a new size, leave it empty and the app makes its own code." : "Barcode: scan or type the maker's barcode if the piece has one. Leave it empty and the app makes its own code and prints its tag.") + (Products.with-qty ? " Qty: how many pieces of each are in the shop now. Cost price: before GST, as on the vendor's bill." : "");
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            height: 32px;
+                            Th { text: "Size"; width: 120px; }
+                            Th { text: "Colour"; horizontal-stretch: 1; }
+                            Th { text: "Selling price ₹"; width: 120px; }
+                            Th { text: "MRP ₹"; width: Products.with-qty ? 100px : 120px; }
+                            if !Products.for-bill: Th { text: "Barcode (optional)"; width: Products.with-qty ? 220px : 260px; }
+                            if Products.with-qty: Th { text: "Qty"; width: 80px; horizontal-alignment: right; }
+                            if Products.with-qty: Th { text: "Cost price ₹"; width: 100px; }
+                            Rectangle { width: 40px; }
+                        }
+                        for d[i] in Products.drafts: HorizontalLayout {
+                            spacing: Theme.s2;
+                            height: 44px;
+                            Td { text: (d.size == "" ? "–" : d.size) + (Products.editing > 0 && d.id == 0 ? " (new)" : ""); width: 120px; font-weight: Products.editing > 0 && d.id == 0 ? 600 : 400; }
+                            Td { text: d.color == "" ? "–" : d.color; horizontal-stretch: 1; }
+                            // Enter goes along the line (price, MRP, barcode, qty, cost), then to
+                            // the next line, and from the last to Save; ↑ ↓ to the line above or
+                            // below (Nav). A barcode scanned here moves on by itself.
+                            TextBox {
+                                text: d.price; width: 120px; input-type: InputType.decimal; a11y-label: "Selling price, line \{i + 1}";
+                                nav-name: "p-dprice-" + i; nav-next: "p-dmrp-" + i;
+                                nav-up: i == 0 ? "" : "p-dprice-" + (i - 1); nav-down: i == Products.drafts.length - 1 ? "" : "p-dprice-" + (i + 1);
+                                edited(t) => { Products.edit-draft(i, "price", t); }
+                            }
+                            TextBox {
+                                text: d.mrp; width: Products.with-qty ? 100px : 120px; input-type: InputType.decimal; a11y-label: "MRP, line \{i + 1}";
+                                nav-name: "p-dmrp-" + i; nav-next: (Products.for-bill ? "p-dqty-" : "p-dcode-") + i;
+                                nav-up: i == 0 ? "" : "p-dmrp-" + (i - 1); nav-down: i == Products.drafts.length - 1 ? "" : "p-dmrp-" + (i + 1);
+                                edited(t) => { Products.edit-draft(i, "mrp", t); }
+                            }
+                            if !Products.for-bill: HorizontalLayout {
+                                width: Products.with-qty ? 220px : 260px;
+                                spacing: Theme.s1;
+                                TextBox {
+                                    text: d.barcode; horizontal-stretch: 1; placeholder-text: d.codes != "" ? "Add a barcode" : ""; a11y-label: "Barcode, line \{i + 1}";
+                                    nav-name: "p-dcode-" + i;
+                                    nav-next: Products.with-qty ? "p-dqty-" + i : i == Products.drafts.length - 1 ? "p-save" : "p-dprice-" + (i + 1);
+                                    nav-up: i == 0 ? "" : "p-dcode-" + (i - 1); nav-down: i == Products.drafts.length - 1 ? "" : "p-dcode-" + (i + 1);
+                                    edited(t) => { Products.edit-draft(i, "barcode", t); }
+                                }
+                                if d.codes != "": VerticalLayout { alignment: center; CountButton { text: d.codes; label: "Barcodes of size " + d.size + " " + d.color + ": " + d.codes; clicked => { Products.open-codes(d.id); } } }
+                            }
+                            if Products.with-qty: TextBox {
+                                text: d.qty; width: 80px; input-type: InputType.decimal; horizontal-alignment: right; a11y-label: (Products.for-bill ? "Pieces on the bill, line " : "Pieces on the shelf, line ") + (i + 1);
+                                nav-name: "p-dqty-" + i; nav-next: "p-dcost-" + i;
+                                nav-up: i == 0 ? "" : "p-dqty-" + (i - 1); nav-down: i == Products.drafts.length - 1 ? "" : "p-dqty-" + (i + 1);
+                                edited(t) => { Products.edit-draft(i, "qty", t); }
+                            }
+                            if Products.with-qty: TextBox {
+                                text: d.cost; width: 100px; input-type: InputType.decimal; a11y-label: "Cost price before GST for one piece, line " + (i + 1);
+                                nav-name: "p-dcost-" + i; nav-next: i == Products.drafts.length - 1 ? "p-save" : "p-dprice-" + (i + 1);
+                                nav-up: i == 0 ? "" : "p-dcost-" + (i - 1); nav-down: i == Products.drafts.length - 1 ? "" : "p-dcost-" + (i + 1);
+                                edited(t) => { Products.edit-draft(i, "cost", t); }
+                            }
+                            // A size it has goes only if nothing used it (it says so otherwise).
+                            IconButton { icon: Icons.x; label: d.id == 0 ? "Remove line \{i + 1}" : "Take size " + d.size + " " + d.color + " off the product"; clicked => { Products.remove-draft(i); } }
+                        }
+                    }
+                }
+            }
+            if Products.error != "": Banner { kind: "danger"; title: "Please check this"; text: Products.error; }
+            if Products.on-shelf && Products.tags-waiting != "": HorizontalLayout {
+                spacing: Theme.s3;
+                Banner { kind: "info"; text: Products.tags-waiting; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    Button { text: "Print them"; has-icon: true; icon: Icons.printer; clicked => { Products.print-waiting-tags(); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                alignment: end;
+                Button { text: "Cancel"; clicked => { Products.cancel(); } }
+                if Products.pending-barcode == "" && !Products.for-bill && Products.editing == 0: Button { text: "Save and add another"; large: true; clicked => { Products.save-and-next(); } }
+                Button { text: Products.editing > 0 ? "Save changes" : Products.for-bill ? "Save and add to the bill" : "Save product"; kind: "primary"; large: true; has-icon: true; icon: Icons.check; nav-name: "p-save"; clicked => { Products.save(); } }
+            }
+            if Products.editing == 0: Muted {
+                text: Products.for-bill
+                    ? "The pieces go on the vendor bill at the cost price typed (before GST). Stock goes up when the bill is added to stock."
+                    : Products.on-shelf
+                    ? "Scan each size's old tag into Barcode so the pieces keep it. A size with no tag, or a tag already on another item, gets a new QR tag to print."
+                    : "New products start with no stock. Stock goes up when you add a vendor bill, or the owner enters opening stock on the product page.";
+            }
+        }
+    }
+
+    if Products.bc-open: Dialog {
+        title: "Barcodes of this size";
+        dialog-width: 480px;
+        close => { Products.bc-open = false; }
+        Text { text: Products.bc-title; font-weight: 600; font-size: Theme.fs-body; color: Theme.text-primary; wrap: word-wrap; }
+        Muted { text: "Scanning any of these sells this size. The first is its own code, printed on its tags. Take off one scanned by mistake; no past bill changes."; wrap: word-wrap; }
+        if Products.bc-error != "": Banner { kind: "danger"; text: Products.bc-error; }
+        ScrollView {
+            min-height: min(Products.bc-codes.length * 44px, 320px);
+            max-height: 320px;
+            VerticalLayout {
+                spacing: 4px;
+                for code[k] in Products.bc-codes: HorizontalLayout {
+                    spacing: Theme.s2;
+                    height: 40px;
+                    Td { text: code; horizontal-stretch: 1; font-weight: k == 0 ? 600 : 400; }
+                    if k == 0: Muted { text: "Its own code"; vertical-alignment: center; }
+                    if k > 0: Button { text: "Take off"; kind: "subtle"; clicked => { Products.remove-code(code); } }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            Button { text: "Done"; kind: "primary"; clicked => { Products.bc-open = false; } }
+        }
+    }
+}
+
+export component ProductDetailPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            IconButton { icon: Icons.arrow-left; label: "Back to products"; clicked => { App.navigate("products"); } }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PageTitle { text: Products.detail-name; }
+                Muted { text: Products.detail-info; }
+            }
+            Button { text: "Edit"; has-icon: true; icon: Icons.pencil; clicked => { Products.edit-product(); } }
+            if App.can-print-tags: Button { text: "Print tags…"; has-icon: true; icon: Icons.printer; clicked => { Products.print-product-tags(); } }
+            if App.is-owner: Button { text: "Delete…"; kind: "subtle"; has-icon: true; icon: Icons.trash; clicked => { Products.delete-product(); } }
+        }
+        if Products.detail-attrs.length > 0: HorizontalLayout {
+            spacing: Theme.s6;
+            alignment: start;
+            for a in Products.detail-attrs: VerticalLayout {
+                Text { text: a.name; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                Text { text: a.value; font-size: Theme.fs-body; color: Theme.text-primary; }
+            }
+        }
+        Panel {
+            vertical-stretch: 1;
+            VerticalLayout {
+                HorizontalLayout {
+                    padding-left: Theme.s4;
+                    padding-right: Theme.s4;
+                    height: 36px;
+                    spacing: Theme.s3;
+                    Th { text: "Size"; width: 70px; }
+                    Th { text: "Colour / design · item code · barcode"; horizontal-stretch: 1; }
+                    Th { text: "In stock"; width: 70px; horizontal-alignment: right; }
+                    Th { text: "Price"; width: 90px; horizontal-alignment: right; }
+                    Th { text: "MRP"; width: 90px; horizontal-alignment: right; }
+                    Rectangle { width: 580px; }
+                }
+                Divider { }
+                ScrollView {
+                    VerticalLayout {
+                        for v in Products.variants: Rectangle {
+                            height: 56px;
+                            HorizontalLayout {
+                                padding-left: Theme.s4;
+                                padding-right: Theme.s4;
+                                spacing: Theme.s3;
+                                Td { text: v.size == "" ? "–" : v.size; width: 70px; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Td { text: (v.color == "" ? "–" : v.color) + (v.stopped ? " (stopped)" : ""); color: v.stopped ? Theme.text-muted : Theme.text-primary; font-weight: 600; }
+                                    Text { text: v.sku + " · " + v.barcode; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                                }
+                                Td { text: v.stock; width: 70px; horizontal-alignment: right; color: v.negative ? Theme.danger : Theme.text-primary; font-weight: 600; }
+                                Td { text: v.price; width: 90px; horizontal-alignment: right; }
+                                Td { text: v.mrp; width: 90px; horizontal-alignment: right; color: Theme.text-secondary; }
+                                HorizontalLayout {
+                                    width: 580px;
+                                    spacing: Theme.s1;
+                                    alignment: end;
+                                    Button { text: "Price"; kind: "subtle"; clicked => { Products.open-price(v.id); } }
+                                    if App.is-owner: Button { text: "Opening stock"; kind: "subtle"; clicked => { Products.open-stock(v.id); } }
+                                    if App.is-owner: Button { text: "Correct stock"; kind: "subtle"; clicked => { Products.open-correct(v.id); } }
+                                    Button { text: "History"; kind: "subtle"; clicked => { Products.open-history(v.id); } }
+                                    Button { text: "Tags"; kind: "subtle"; has-icon: true; icon: Icons.printer; clicked => { Products.print-tags(v.id); } }
+                                    if App.is-owner: Button { text: v.stopped ? "Resume" : "Stop"; kind: "subtle"; clicked => { Products.stop-variant(v.id); } }
+                                }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if Products.history-open: Dialog {
+        title: "History · " + Products.edit-label;
+        dialog-width: 820px;
+        close => { Products.history-open = false; }
+        HorizontalLayout {
+            Segmented { options: ["Stock movements", "Cost by vendor"]; current <=> Products.history-view; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if Products.history-view == 1: Muted { text: Products.cost-summary; }
+        if Products.history-view == 1: ListTable {
+            height: min(440px, root.height - 260px);
+            rows: Products.cost-rows;
+            h-title: "Vendor";
+            h-a: "Qty";
+            h-b: "Our cost";
+            h-c: "Vs. last bill";
+            empty-icon: Icons.info;
+            empty-title: "No vendor bills yet";
+            empty-text: "Each posted vendor bill for this item shows here with what one cost the shop.";
+        }
+        if Products.history-view == 0: Muted { text: Products.history-summary; }
+        if Products.history-view == 0: ListTable {
+            height: min(440px, root.height - 260px);
+            rows: Products.history-rows;
+            h-title: "What happened";
+            h-a: "In / out";
+            h-b: "Value at cost";
+            h-c: "Stock after";
+            empty-icon: Icons.info;
+            empty-title: "No stock movements yet";
+            empty-text: "Vendor bills, sales, returns, own use, and stock counts for this item show here.";
+        }
+        HorizontalLayout {
+            alignment: end;
+            Button { text: "Close"; kind: "subtle"; clicked => { Products.history-open = false; } }
+        }
+    }
+
+    if Products.price-open: Dialog {
+        title: "Change price · " + Products.edit-label;
+        close => { Products.price-open = false; }
+        Muted { text: "The new price applies to future bills. Bills already made keep their price."; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Selling price ₹"; input-type: InputType.decimal; text <=> Products.edit-price; init => { self.focus-input(); } }
+            Field { label: "MRP ₹"; input-type: InputType.decimal; text <=> Products.edit-mrp; }
+        }
+        if Products.dialog-error != "": Banner { kind: "danger"; text: Products.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Products.price-open = false; } }
+            Button { text: "Save price"; kind: "primary"; clicked => { Products.save-price(); } }
+        }
+    }
+
+
+
+    if Products.cs-open: Dialog {
+        title: Products.cs-title;
+        close => { Products.cs-open = false; }
+        Muted { text: Products.cs-shows; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Really in the shop now"; input-type: InputType.decimal; text <=> Products.cs-count; init => { self.focus-input(); } }
+            Field { label: "Why (optional)"; placeholder: "e.g. opening stock typed twice"; text <=> Products.cs-why; horizontal-stretch: 2; }
+        }
+        Muted { text: "This is a stock correction: the difference goes in the books and the activity log, and shows in Reports → Stock → Corrections and own use. Bills and vendor bills are not changed."; wrap: word-wrap; }
+        if Products.dialog-error != "": Banner { kind: "danger"; text: Products.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Products.cs-open = false; } }
+            Button { text: "Correct the stock"; kind: "primary"; clicked => { Products.save-correct(); } }
+        }
+    }
+
+    if Products.del-open: Dialog {
+        title: "Delete " + Products.del-name + "?";
+        close => { Products.del-open = false; }
+        Text { text: "It was never sold, bought, or counted, so it can go completely, with its sizes and tags. This cannot be undone."; wrap: word-wrap; color: Theme.text-primary; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Keep it"; kind: "subtle"; clicked => { Products.del-open = false; } }
+            Button { text: "Delete it"; kind: "danger"; has-icon: true; icon: Icons.trash; clicked => { Products.delete-confirmed(); } }
+        }
+    }
+
+    if Products.stock-open: Dialog {
+        title: "Opening stock · " + Products.edit-label;
+        close => { Products.stock-open = false; }
+        Muted { text: "Use this once, for stock you already had before using this app. For new stock from a vendor, use Add stock instead so the vendor bill and GST are recorded."; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Pieces in the shop"; input-type: InputType.decimal; text <=> Products.edit-qty; init => { self.focus-input(); } }
+            Field { label: "Cost price ₹ before GST"; help: Products.our-cost(Products.edit-hsn, Products.edit-cost); input-type: InputType.decimal; text <=> Products.edit-cost; }
+        }
+        if Products.dialog-error != "": Banner { kind: "danger"; text: Products.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Products.stock-open = false; } }
+            Button { text: "Add opening stock"; kind: "primary"; clicked => { Products.save-stock(); } }
+        }
+    }
+}

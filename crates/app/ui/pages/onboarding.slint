@@ -1,0 +1,204 @@
+// Create My Company (PRD §5, UI foundation §6.1): guided task, one decision per step.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Button, Field, SearchSelect, Check, Banner, Muted, Icons, Icon, PageTitle, Divider, Segmented } from "../components.slint";
+import { Onboard } from "../state.slint";
+
+component StepDot inherits HorizontalLayout {
+    in property <int> index;
+    in property <string> label;
+    property <bool> done: Onboard.step > root.index;
+    property <bool> current: Onboard.step == root.index;
+    spacing: Theme.s2;
+    Rectangle {
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: root.done ? Theme.success : root.current ? Theme.accent : Theme.surface;
+        border-width: root.done || root.current ? 0px : 2px;
+        border-color: Theme.border-strong;
+        if root.done: Icon { source: Icons.check; colorize: #FFFFFF; width: 14px; height: 14px; }
+        if !root.done: Text {
+            text: root.index + 1;
+            color: root.current ? Theme.on-accent : Theme.text-secondary;
+            font-size: Theme.fs-small;
+            font-weight: 600;
+        }
+    }
+    Text {
+        text: root.label;
+        font-size: Theme.fs-table;
+        font-weight: root.current ? 600 : 400;
+        color: root.current ? Theme.text-primary : Theme.text-secondary;
+        vertical-alignment: center;
+    }
+}
+
+export component OnboardingPage inherits Rectangle {
+    background: Theme.canvas;
+    ScrollView {
+        HorizontalLayout {
+            alignment: center;
+            padding: Theme.s8;
+            VerticalLayout {
+                width: min(640px, root.width - 64px);
+                spacing: Theme.s6;
+                alignment: start;
+
+                VerticalLayout {
+                    spacing: Theme.s2;
+                    PageTitle { text: "Set up your shop"; }
+                    Muted { text: "This takes about five minutes. Everything stays on this computer. You can change most details later in Settings."; }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.s4;
+                    alignment: start;
+                    StepDot { index: 0; label: "Shop"; }
+                    StepDot { index: 1; label: "GST"; }
+                    StepDot { index: 2; label: "Owner PIN"; }
+                    StepDot { index: 3; label: "Backup"; }
+                }
+
+                Rectangle {
+                    background: Theme.surface;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius-lg;
+                    VerticalLayout {
+                        padding: Theme.s6;
+                        spacing: Theme.s4;
+
+                        if Onboard.step == 0: VerticalLayout {
+                            spacing: Theme.s4;
+                            Text { text: "Your shop"; font-size: Theme.fs-section; font-weight: 600; color: Theme.text-primary; }
+                            shop := Field {
+                                label: "Shop name (printed on bills)";
+                                placeholder: "For example, Lakshmi Silks and Readymades";
+                                text <=> Onboard.shop-name;
+                                init => { self.focus-input(); }
+                                accepted => { Onboard.next(); }
+                            }
+                            Field {
+                                label: "Registered business name (if different)";
+                                help: "Leave empty if it is the same as the shop name.";
+                                text <=> Onboard.legal-name;
+                            }
+                            Field { label: "Shop address"; placeholder: "Street, area, town, PIN code"; text <=> Onboard.address; }
+                            Field { label: "Shop phone"; placeholder: "10-digit mobile or landline"; text <=> Onboard.phone; input-type: InputType.number; }
+                        }
+
+                        if Onboard.step == 1: VerticalLayout {
+                            spacing: Theme.s4;
+                            // The state list opens over the boxes and buttons below.
+                            z: state-box.open ? 100 : 0;
+                            Text { text: "GST"; font-size: Theme.fs-section; font-weight: 600; color: Theme.text-primary; }
+                            // First, so its list opens over the boxes below it and fits on a
+                            // 1366 × 768 screen.
+                            state-box := SearchSelect {
+                                z: self.open ? 100 : 0;
+                                label: "State where the shop is";
+                                options: Onboard.states;
+                                current-index <=> Onboard.state-index;
+                                help: "Customers from this state pay CGST + SGST. Customers from other states pay IGST.";
+                            }
+                            Check { text: "This shop is registered under GST"; checked <=> Onboard.gst-registered; }
+                            if Onboard.gst-registered: Field {
+                                label: "GSTIN";
+                                caps: true;
+                                placeholder: "15 characters, for example 29ABCDE1234F1Z5";
+                                help: "It is on your GST registration certificate. The first two digits are your state code.";
+                                text <=> Onboard.gstin;
+                            }
+                            if Onboard.gst-registered: Segmented {
+                                label: "GST scheme";
+                                options: ["Composition: no GST on bills", "Regular: GST on every bill"];
+                                current <=> Onboard.gst-scheme;
+                            }
+                            if Onboard.gst-registered: Muted {
+                                text: Onboard.gst-scheme == 0
+                                    ? "Composition: bills are bills of supply with no tax on them, and the shop pays 1% of its sales every quarter (CMP-08). It is on your GST registration certificate; ask your CA if unsure."
+                                    : "Regular: every bill is a tax invoice with CGST and SGST (or IGST), and GST paid to vendors is claimed back.";
+                                wrap: word-wrap;
+                            }
+                            if !Onboard.gst-registered: Banner {
+                                kind: "info";
+                                title: "Bills will not show GST";
+                                text: "Unregistered shops issue a bill of supply without tax. You can register later and turn GST on in Settings.";
+                            }
+                        }
+
+                        if Onboard.step == 2: VerticalLayout {
+                            spacing: Theme.s4;
+                            Text { text: "Owner PIN"; font-size: Theme.fs-section; font-weight: 600; color: Theme.text-primary; }
+                            Muted { text: "The PIN opens the app and approves important actions, such as selling without stock or paying vendors. Choose 4 to 8 digits that only the owner knows."; }
+                            Field { label: "Owner's name"; placeholder: "For example, Ramesh"; text <=> Onboard.owner-name; }
+                            Field { label: "PIN"; input-type: InputType.password; text <=> Onboard.pin; }
+                            Field { label: "Type the PIN again"; input-type: InputType.password; text <=> Onboard.pin2; accepted => { Onboard.next(); } }
+                        }
+
+                        if Onboard.step == 3: VerticalLayout {
+                            spacing: Theme.s4;
+                            Text { text: "Backup"; font-size: Theme.fs-section; font-weight: 600; color: Theme.text-primary; }
+                            Muted { text: "A backup is a safe copy of all your shop data: products, stock, bills, tailoring orders, money, and settings. It does not copy your personal files."; }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Field {
+                                    label: "Backup folder";
+                                    text <=> Onboard.backup-dir;
+                                    horizontal-stretch: 1;
+                                    help: "A copy is made now, and again every evening when the app is open. For extra safety, choose a pen drive or another disk later.";
+                                }
+                                VerticalLayout {
+                                    alignment: start;
+                                    padding-top: 22px;
+                                    Button { text: "Change folder"; clicked => { Onboard.choose-folder(); } }
+                                }
+                            }
+                            Divider { }
+                            Text { text: "Check before creating"; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; }
+                            GridLayout {
+                                spacing: Theme.s2;
+                                Row {
+                                    Text { text: "Shop"; color: Theme.text-secondary; font-size: Theme.fs-table; }
+                                    Text { text: Onboard.shop-name; color: Theme.text-primary; font-size: Theme.fs-table; wrap: word-wrap; }
+                                }
+                                Row {
+                                    Text { text: "GST"; color: Theme.text-secondary; font-size: Theme.fs-table; }
+                                    Text { text: Onboard.gst-registered ? Onboard.gstin + (Onboard.gst-scheme == 0 ? " · Composition" : " · Regular") : "Not registered"; color: Theme.text-primary; font-size: Theme.fs-table; }
+                                }
+                                Row {
+                                    Text { text: "State"; color: Theme.text-secondary; font-size: Theme.fs-table; }
+                                    Text { text: Onboard.state-index >= 0 ? Onboard.states[Onboard.state-index] : "Not chosen"; color: Theme.text-primary; font-size: Theme.fs-table; }
+                                }
+                                Row {
+                                    Text { text: "Owner"; color: Theme.text-secondary; font-size: Theme.fs-table; }
+                                    Text { text: Onboard.owner-name; color: Theme.text-primary; font-size: Theme.fs-table; }
+                                }
+                            }
+                        }
+
+                        if Onboard.error != "": Banner { kind: "danger"; title: "Please check this"; text: Onboard.error; }
+
+                        HorizontalLayout {
+                            spacing: Theme.s3;
+                            alignment: end;
+                            if Onboard.step > 0: Button { text: "Back"; has-icon: true; icon: Icons.arrow-left; clicked => { Onboard.back(); } }
+                            if Onboard.step < 3: Button { text: "Continue"; kind: "primary"; large: true; clicked => { Onboard.next(); } }
+                            if Onboard.step == 3: Button {
+                                text: Onboard.busy ? "Creating…" : "Create shop and make first backup";
+                                kind: "primary";
+                                large: true;
+                                enabled: !Onboard.busy;
+                                has-icon: true;
+                                icon: Icons.check;
+                                clicked => { Onboard.create(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

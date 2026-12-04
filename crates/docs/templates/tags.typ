@@ -1,0 +1,90 @@
+#import "common.typ": sans
+#let d = json(bytes(sys.inputs.data))
+// Not `w`/`h`: `h` is Typst's horizontal space.
+#let lw = d.width_mm * 1mm
+#let lh = d.height_mm * 1mm
+#let gap = d.gap_mm * 1mm
+#let n = d.across
+#let s = d.show
+// Text grows on taller labels and shrinks on small ones.
+#let k = calc.min(calc.max(d.height_mm / 25, 0.8), 1.5)
+#set page(width: n * lw + (n - 1) * gap, height: lh, margin: 0mm)
+#set text(font: sans, size: 6.5pt * k)
+#set par(leading: 0.25em, justify: false)
+
+#let mono(body) = text(size: 5pt * k, font: ("DejaVu Sans Mono",), body)
+
+// Beside a QR code: one line each, top to bottom, at `f` times the base sizes. The code as
+// text sits above the QR code instead (the user, 2026-11-22).
+#let words(t, f) = {
+  let lines = ()
+  if s.shop and t.shop_name != "" { lines.push(text(size: 5pt * f, t.shop_name)) }
+  if s.brand and t.brand != "" { lines.push(text(size: 6pt * f, weight: "bold", t.brand)) }
+  if s.name { lines.push(text(size: 6.5pt * f, weight: "bold", t.name)) }
+  if s.detail and t.detail != "" { lines.push(text(size: 6.5pt * f, t.detail)) }
+  if t.at("extra", default: "") != "" { lines.push(text(size: 6pt * f, t.extra)) }
+  if s.price { lines.push(text(size: 9pt * f, weight: "bold", t.price)) }
+  if s.mrp and t.mrp != "" { lines.push(text(size: 5.5pt * f, t.mrp)) }
+  stack(dir: ttb, spacing: 0.7mm * f, ..lines)
+}
+
+// The words as big as fit beside the QR code (2026-11-22, the user: the text and code can use
+// more of the label), wrapping long names, but no bigger than a long name gets: on paper the
+// user liked a long name's size better than a short name filling the label.
+#let fitted(t, tw, th) = context {
+  let f = 0.7
+  for c in (1.3, 1.2, 1.1, 1.0, 0.9, 0.8) {
+    let m = measure(block(width: tw, words(t, c)))
+    if m.height <= th and m.width <= tw {
+      f = c
+      break
+    }
+  }
+  words(t, f)
+}
+
+#let qr-label(t) = {
+  // With the code above it, the QR shrinks to leave room for that line.
+  let side = if s.code { calc.min(d.qr_mm * 1mm, lh - 3mm - 2.8mm * k) } else { d.qr_mm * 1mm }
+  let code = if s.code { stack(dir: ttb, spacing: 0.4mm, mono(t.code), image(bytes(t.qr), format: "svg", width: side)) } else { image(bytes(t.qr), format: "svg", width: side) }
+  grid(
+    columns: (side, 1fr),
+    column-gutter: 1.5mm,
+    align: (center + horizon, left + horizon),
+    code,
+    fitted(t, lw - 3mm - side - 1.5mm, lh - 3mm),
+  )
+}
+
+// Text above a barcode, the code under it.
+#let bar-label(t) = {
+  let name = if s.brand and t.brand != "" { t.brand + " " + t.name } else { t.name }
+  if s.shop and t.shop_name != "" [#text(size: 5pt * k)[#t.shop_name] \ ]
+  if s.name [#text(weight: "bold")[#name]]
+  if s.price [#h(1fr) #text(size: 9pt * k, weight: "bold")[#t.price]]
+  if s.name or s.price [ \ ]
+  if s.detail and t.detail != "" [#t.detail]
+  if s.mrp and t.mrp != "" [#h(1fr) #text(size: 5.5pt * k)[#t.mrp]]
+  if t.at("extra", default: "") != "" [ \ #text(size: 6pt * k)[#t.extra]]
+  v(0.6mm)
+  let m = t.bars.len()
+  let mw = (lw - 3mm) / m
+  box(height: 7mm * k, width: 100%)[
+    #for (j, b) in t.bars.clusters().enumerate() {
+      if b == "1" { place(dx: j * mw, rect(width: mw + 0.02mm, height: 7mm * k, fill: black, stroke: none)) }
+    }
+  ]
+  if s.code { align(center, mono(t.code)) }
+}
+
+#let label(t) = box(width: lw, height: lh, inset: 1.5mm, clip: true, align(horizon,
+  if d.qr_mm > 0 { qr-label(t) } else { bar-label(t) },
+))
+
+#let turned(t) = if d.upside_down { rotate(180deg, label(t)) } else { label(t) }
+
+// The nudge moves the printed row as the printer sees it, whichever way up the tags are.
+#for (i, row) in d.tags.chunks(n).enumerate() {
+  if i > 0 { pagebreak() }
+  move(dx: d.nudge_x_mm * 1mm, dy: d.nudge_y_mm * 1mm, stack(dir: ltr, spacing: gap, ..row.map(turned)))
+}

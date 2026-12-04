@@ -1,0 +1,17 @@
+[package]
+name = "retail_store"
+description = "SQLite persistence and application commands (one transaction per business action)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+retail_domain.workspace = true
+rusqlite.workspace = true
+time.workspace = true
+thiserror.workspace = true
+argon2.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "retail_domain"
+description = "Pure business rules: money, GST, line math, stock costing, accounting."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+time.workspace = true
+thiserror.workspace = true

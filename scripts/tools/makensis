@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Stands in for makensis while scripts/build-windows-on-mac.sh runs: the real one runs in
+# Docker (packaging/docker/makensis.Dockerfile). The repository and cargo-packager's cache
+# of NSIS plugins are mounted at the same paths, so the paths cargo-packager writes into
+# installer.nsi still work.
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+CACHE="$HOME/Library/Caches/.cargo-packager"
+mounts=(-v "$ROOT":"$ROOT")
+[ -d "$CACHE" ] && mounts+=(-v "$CACHE":"$CACHE":ro)
+exec docker run --rm "${mounts[@]}" -w "$PWD" local-retail-makensis makensis "$@"

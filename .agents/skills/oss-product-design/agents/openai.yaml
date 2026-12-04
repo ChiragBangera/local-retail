@@ -1,0 +1,4 @@
+interface:
+  display_name: "OSS Product Design"
+  short_description: "Design accessible cross-platform retail workflows"
+  default_prompt: "Apply the OSS product design foundation to this UI or UX task."

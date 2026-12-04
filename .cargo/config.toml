@@ -1,0 +1,6 @@
+[build]
+# Cap parallel rustc jobs so linking Slint does not exhaust RAM on 16 GB machines.
+jobs = 6
+
+[term]
+progress.when = "never"

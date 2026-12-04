@@ -1,0 +1,449 @@
+// Customers and reminders (Customers PRD): customer details and consent, the customer's
+// history, merge and remove, the Reminders worklist, and the messages and days.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { DateField, Button, Field, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, Dialog, SectionTitle, Check, Td, Th, TextArea, EmptyState, RowButton } from "../components.slint";
+import { App, ListRow } from "../state.slint";
+
+export global Crm {
+    // Customers page: 0 customers, 1 reminders, 2 lists (owner).
+    in-out property <int> tab: 0;
+    in property <int> reminder-count;
+    callback refresh();
+
+    // Customer page
+    in-out property <int> cd-tab: 0;
+    in property <[ListRow]> cd-facts;
+    in property <[ListRow]> cd-buys;
+    in property <[ListRow]> cd-history;
+    in property <string> cd-offers;
+    in property <string> cd-offers-state;
+    in property <bool> cd-no-messages;
+    in property <bool> cd-removed;
+    callback set-offers(bool);
+
+    // Edit details
+    in-out property <bool> ed-open;
+    in-out property <string> ed-name;
+    in-out property <string> ed-phone;
+    in-out property <string> ed-phone2;
+    in-out property <string> ed-email;
+    in-out property <string> ed-area;
+    in-out property <string> ed-address;
+    in-out property <string> ed-birthday;
+    in-out property <string> ed-anniversary;
+    in-out property <string> ed-gstin;
+    in-out property <int> ed-language;
+    in-out property <bool> ed-no-messages;
+    // The most this customer may owe (owner only), and what empty means.
+    in-out property <string> ed-limit;
+    in property <string> ed-limit-help;
+    // The customer's price list (owner only): "None" first, then the shop's lists; hidden
+    // while the shop has none (PRD §12).
+    in property <[string]> ed-lists;
+    in-out property <int> ed-list;
+    in property <string> ed-error;
+    callback edit-details();
+    callback save-details();
+
+    // Merge, remove, and the customer's data (owner)
+    in-out property <bool> more-open;
+    in-out property <string> merge-search;
+    in property <[ListRow]> merge-results;
+    in-out property <bool> merge-confirm;
+    in property <string> merge-text;
+    in-out property <bool> remove-confirm;
+    in property <string> remove-text;
+    in property <string> more-error;
+    callback open-more();
+    callback merge-search-changed(string);
+    callback pick-merge(int);
+    callback confirm-merge();
+    callback ask-remove();
+    callback confirm-remove();
+    callback save-data();
+
+    // Reminders
+    in property <[ListRow]> reminders;
+    in property <string> rm-summary;
+    in-out property <int> rm-selected: -1;
+    in property <string> rm-title;
+    in property <string> rm-name;
+    in property <string> rm-phone;
+    in property <string> rm-reason;
+    in property <string> rm-also;
+    in-out property <string> rm-message;
+    in property <bool> rm-can-message;
+    in property <bool> rm-opened;
+    in-out property <string> rm-note;
+    callback rm-open(int);
+    callback rm-whatsapp();
+    callback rm-sent();
+    callback rm-called();
+    callback rm-next();
+    callback rm-customer();
+    in-out property <bool> skip-open;
+    in-out property <int> skip-when: 0;
+    in-out property <string> skip-reason;
+    callback confirm-skip();
+
+    // Customer lists (owner)
+    in-out property <int> ls-kind: 0;
+    in-out property <int> ls-detail: 0;
+    in property <[string]> ls-values;
+    in-out property <int> ls-value: 0;
+    in-out property <int> ls-months: 2;
+    in property <[ListRow]> ls-rows;
+    in property <string> ls-summary;
+    callback ls-changed();
+    callback ls-detail-changed();
+    callback ls-open(int);
+    callback ls-print();
+    callback ls-csv();
+    callback ls-offer();
+    in-out property <bool> offer-open;
+    in-out property <string> offer-name;
+    in-out property <string> offer-message;
+    in property <string> offer-note;
+    in property <string> offer-error;
+    callback confirm-offer();
+
+    // Messages and days (owner)
+    in-out property <bool> msg-open;
+    in-out property <int> msg-kind;
+    in-out property <int> msg-lang;
+    in-out property <string> msg-text;
+    in property <string> msg-note;
+    in-out property <string> d-after;
+    in-out property <string> d-every;
+    in-out property <string> d-max;
+    in-out property <string> d-uncollected;
+    in property <string> msg-error;
+    callback open-messages();
+    callback msg-pick();
+    callback msg-default();
+    callback save-messages();
+}
+
+// The Reminders worklist: who to remind today on the left, the one chosen on the right.
+export component RemindersTab inherits HorizontalLayout {
+    spacing: Theme.s4;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: Theme.s3;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Muted { text: Crm.rm-summary; horizontal-stretch: 1; vertical-alignment: center; }
+            if App.is-owner: Button { text: "Messages and days…"; kind: "subtle"; clicked => { Crm.open-messages(); } }
+        }
+        Panel {
+            vertical-stretch: 1;
+            if Crm.reminders.length == 0: EmptyState {
+                icon: Icons.circle-check;
+                title: "No reminders today";
+                text: "Dues, stitching ready to collect, and trials or deliveries tomorrow show here on their day.";
+            }
+            // Only the rows on screen are made (2026-11-28): a day can remind of hundreds of
+            // customers, such as everyone on an offer list.
+            if Crm.reminders.length > 0: ListView {
+                for r in Crm.reminders: Rectangle {
+                    height: r.kind == "group" ? 36px : 60px;
+                    background: r.kind == "group" ? Theme.surface-sunken : r.id == Crm.rm-selected ? Theme.accent-soft : transparent;
+                    // A heading row is only read; a reminder opens beside the list.
+                    if r.id >= 0: RowButton {
+                        width: parent.width;
+                        height: parent.height;
+                        label: r.title + ". " + r.sub + (r.c != "" ? ", " + r.c : "") + (r.tag != "" ? ", " + r.tag : "");
+                        clicked => { Crm.rm-open(r.id); }
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.s4;
+                        padding-right: Theme.s4;
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Td { text: r.title; font-weight: 600; overflow: elide; }
+                            if r.sub != "": Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                        }
+                        if r.tag != "": VerticalLayout { alignment: center; Pill { text: r.tag; kind: "warning"; } }
+                        if r.c != "": Td { text: r.c; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                }
+            }
+        }
+    }
+    Panel {
+        width: 440px;
+        if Crm.rm-selected < 0: EmptyState { icon: Icons.message; title: "Choose a reminder"; text: "Its message shows here, ready to send from the shop's WhatsApp."; }
+        if Crm.rm-selected >= 0: VerticalLayout {
+            padding: Theme.s4;
+            spacing: Theme.s3;
+            Text { text: Crm.rm-title; font-size: Theme.fs-small; font-weight: 600; color: Theme.text-secondary; }
+            HorizontalLayout {
+                spacing: Theme.s2;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: Crm.rm-name; font-size: Theme.fs-section; font-weight: 600; color: Theme.text-primary; overflow: elide; }
+                    Text { text: Crm.rm-phone; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                }
+                VerticalLayout { alignment: center; Button { text: "Customer"; kind: "subtle"; clicked => { Crm.rm-customer(); } } }
+            }
+            Text { text: Crm.rm-reason; font-size: Theme.fs-table; color: Theme.text-primary; wrap: word-wrap; }
+            if Crm.rm-also != "": Text { text: Crm.rm-also; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+            if Crm.rm-can-message: TextArea { label: "Message (you can change it before sending)"; text <=> Crm.rm-message; vertical-stretch: 1; min-height: 120px; }
+            if !Crm.rm-can-message: Banner { kind: "info"; text: Crm.rm-phone == "" ? "No mobile number saved. Add one on the customer page, or skip." : "This customer asked for no messages. Call them instead."; }
+            if Crm.rm-can-message: Button {
+                text: Crm.rm-opened ? "Open WhatsApp again" : "Send on WhatsApp";
+                kind: Crm.rm-opened ? "secondary" : "primary";
+                has-icon: true;
+                icon: Icons.message;
+                clicked => { Crm.rm-whatsapp(); }
+            }
+            if Crm.rm-opened: Muted { text: "Check the message in WhatsApp and press send there, then press Sent here. The app cannot see whether WhatsApp delivered it."; }
+            Field { label: "Note (optional)"; placeholder: "e.g. Will pay Saturday"; text <=> Crm.rm-note; }
+            HorizontalLayout {
+                spacing: Theme.s2;
+                if Crm.rm-can-message: Button { text: "Sent"; kind: Crm.rm-opened ? "primary" : "secondary"; horizontal-stretch: 1; has-icon: true; icon: Icons.check; clicked => { Crm.rm-sent(); } }
+                Button { text: "Called"; horizontal-stretch: 1; clicked => { Crm.rm-called(); } }
+                Button { text: "Skip…"; kind: "subtle"; horizontal-stretch: 1; clicked => { Crm.skip-when = 0; Crm.skip-reason = ""; Crm.skip-open = true; } }
+                Button { text: "Next"; kind: "subtle"; horizontal-stretch: 1; clicked => { Crm.rm-next(); } }
+            }
+        }
+    }
+}
+
+// Customers → Lists (owner): ready-made lists of customers, printed, saved, or turned into
+// offer reminders for those who agreed.
+export component ListsTab inherits VerticalLayout {
+    spacing: Theme.s3;
+    HorizontalLayout {
+        spacing: Theme.s3;
+        Select {
+            a11y-label: "List";
+            width: 250px * Theme.scale;
+            options: ["Owes money", "Stitching to collect", "Not visited in 6 months", "Top customers this year", "Birthdays this week", "New customers this month", "Bought from…"];
+            current-index <=> Crm.ls-kind;
+            selected => { Crm.ls-changed(); }
+        }
+        if Crm.ls-kind == 6: Segmented { options: ["Item", "Brand"]; current <=> Crm.ls-detail; changed => { Crm.ls-detail-changed(); } }
+        if Crm.ls-kind == 6: Select { a11y-label: "Which one"; width: 210px * Theme.scale; options: Crm.ls-values; current-index <=> Crm.ls-value; selected => { Crm.ls-changed(); } }
+        if Crm.ls-kind == 6: Select { a11y-label: "When"; width: 170px * Theme.scale; options: ["Last 3 months", "Last 6 months", "Last 12 months"]; current-index <=> Crm.ls-months; selected => { Crm.ls-changed(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        Muted { text: Crm.ls-summary; horizontal-stretch: 1; vertical-alignment: center; }
+        Button { text: "Make offer reminders…"; has-icon: true; icon: Icons.message; enabled: Crm.ls-rows.length > 0; clicked => { Crm.ls-offer(); } }
+        Button { text: "Print or save (PDF)"; has-icon: true; icon: Icons.printer; enabled: Crm.ls-rows.length > 0; clicked => { Crm.ls-print(); } }
+        Button { text: "Spreadsheet (CSV)"; has-icon: true; icon: Icons.file; enabled: Crm.ls-rows.length > 0; clicked => { Crm.ls-csv(); } }
+    }
+    Panel {
+        vertical-stretch: 1;
+        if Crm.ls-rows.length == 0: EmptyState { icon: Icons.users; title: "Nobody on this list"; text: "Try another list, or a longer time for Bought from."; }
+        if Crm.ls-rows.length > 0: VerticalLayout {
+            HorizontalLayout {
+                padding-left: Theme.s4;
+                padding-right: Theme.s4;
+                height: 36px;
+                spacing: Theme.s3;
+                Th { text: "Customer"; horizontal-stretch: 1; }
+                Th { text: "Mobile"; width: 130px; }
+                Th { text: "Amount"; width: 130px; horizontal-alignment: right; }
+                Th { text: "Offers"; width: 150px; }
+            }
+            Divider { }
+            // Only the rows on screen are made (2026-11-28): a list can hold most customers.
+            ListView {
+                for r in Crm.ls-rows: Rectangle {
+                    height: 56px;
+                    RowButton {
+                        width: parent.width;
+                        height: parent.height;
+                        label: r.title + ", " + r.sub + (r.c != "" ? ", " + r.c : "") + ". Open the customer";
+                        clicked => { Crm.ls-open(r.id); }
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.s4;
+                        padding-right: Theme.s4;
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Td { text: r.title; font-weight: 600; overflow: elide; }
+                            Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                        }
+                        Td { text: r.a; width: 130px; vertical-alignment: center; }
+                        Td { text: r.c; width: 130px; horizontal-alignment: right; vertical-alignment: center; font-weight: 600; }
+                        HorizontalLayout { width: 150px; alignment: start; VerticalLayout { alignment: center; Pill { text: r.tag; kind: r.kind; } } }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                }
+            }
+        }
+    }
+}
+
+export component CrmDialogs inherits Rectangle {
+    if Crm.offer-open: Dialog {
+        title: "Make offer reminders";
+        dialog-width: 600px;
+        close => { Crm.offer-open = false; }
+        Muted { text: Crm.offer-note; }
+        Field { label: "Name for this offer"; placeholder: "e.g. Diwali sarees"; text <=> Crm.offer-name; init => { self.focus-input(); } }
+        TextArea { label: "Message ({name} and {shop} are filled in)"; text <=> Crm.offer-message; }
+        if Crm.offer-error != "": Banner { kind: "danger"; text: Crm.offer-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Crm.offer-open = false; } }
+            Button { text: "Add to Reminders"; kind: "primary"; clicked => { Crm.confirm-offer(); } }
+        }
+    }
+
+    if Crm.ed-open: Dialog {
+        title: "Customer details";
+        dialog-width: 720px;
+        close => { Crm.ed-open = false; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Name"; text <=> Crm.ed-name; horizontal-stretch: 1; init => { self.focus-input(); } }
+            Field { label: "Mobile number"; input-type: InputType.number; text <=> Crm.ed-phone; horizontal-stretch: 1; }
+            Field { label: "Second mobile (optional)"; input-type: InputType.number; text <=> Crm.ed-phone2; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Area or locality"; placeholder: "e.g. Kuvempunagar"; text <=> Crm.ed-area; horizontal-stretch: 1; }
+            Field { label: "Address"; text <=> Crm.ed-address; horizontal-stretch: 2; }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            DateField { label: "Birthday"; with-year: false; help: "Year optional"; text <=> Crm.ed-birthday; horizontal-stretch: 1; }
+            DateField { label: "Anniversary"; with-year: false; text <=> Crm.ed-anniversary; horizontal-stretch: 1; }
+            Field { label: "Email"; text <=> Crm.ed-email; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Segmented { label: "Messages in"; options: ["English", "Kannada", "Hindi"]; current <=> Crm.ed-language; }
+            Field { label: "GSTIN"; caps: true; placeholder: "Businesses only"; text <=> Crm.ed-gstin; horizontal-stretch: 1; }
+            if App.is-owner && Crm.ed-lists.length <= 1: Field { label: "Most they may owe ₹"; help: Crm.ed-limit-help; input-type: InputType.decimal; text <=> Crm.ed-limit; width: 190px * Theme.scale; }
+        }
+        // With price lists, the limit and the list share a row of their own (owner only).
+        if App.is-owner && Crm.ed-lists.length > 1: HorizontalLayout {
+            spacing: Theme.s3;
+            alignment: start;
+            Field { label: "Most they may owe ₹"; help: Crm.ed-limit-help; input-type: InputType.decimal; text <=> Crm.ed-limit; width: 190px * Theme.scale; }
+            Select { label: "Price list"; options: Crm.ed-lists; current-index <=> Crm.ed-list; width: 280px * Theme.scale; }
+        }
+        Check { text: "Do not message (no reminders of any kind; call only)"; checked <=> Crm.ed-no-messages; }
+        if Crm.ed-error != "": Banner { kind: "danger"; text: Crm.ed-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Crm.ed-open = false; } }
+            Button { text: "Save details"; kind: "primary"; clicked => { Crm.save-details(); } }
+        }
+    }
+
+    if Crm.more-open: Dialog {
+        title: "Merge or remove";
+        dialog-width: 620px;
+        close => { Crm.more-open = false; }
+        SectionTitle { text: "Same person twice?"; }
+        Muted { text: "Find the other record (another number, or a spelling difference). Its bills, dues, stitching orders, and measurements move to this customer, and the other record goes."; }
+        Field { label: "Find the other record"; placeholder: "Name or mobile"; text <=> Crm.merge-search; edited(t) => { Crm.merge-search-changed(t); } }
+        for r in Crm.merge-results: Rectangle {
+            height: 44px;
+            background: mt.has-hover ? Theme.surface-hover : transparent;
+            accessible-role: button;
+            accessible-label: "Merge " + r.title + " into this customer";
+            accessible-action-default => { Crm.pick-merge(r.id); }
+            mt := TouchArea { mouse-cursor: pointer; clicked => { Crm.pick-merge(r.id); } }
+            HorizontalLayout {
+                padding-left: Theme.s2;
+                spacing: Theme.s3;
+                VerticalLayout { alignment: center; horizontal-stretch: 1; Td { text: r.title; font-weight: 600; } Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; } }
+                Td { text: r.c; horizontal-alignment: right; vertical-alignment: center; }
+            }
+        }
+        Divider { }
+        SectionTitle { text: "The customer asked"; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            Button { text: "Save everything about them (PDF)"; has-icon: true; icon: Icons.file; clicked => { Crm.save-data(); } }
+            Button { text: "Remove customer…"; kind: "subtle"; clicked => { Crm.ask-remove(); } }
+        }
+        if Crm.more-error != "": Banner { kind: "danger"; text: Crm.more-error; }
+    }
+
+    if Crm.merge-confirm: Dialog {
+        title: "Merge these two?";
+        dialog-width: 520px;
+        close => { Crm.merge-confirm = false; }
+        Text { text: Crm.merge-text; color: Theme.text-primary; wrap: word-wrap; }
+        Muted { text: "This cannot be undone. It is recorded in the activity log."; }
+        if Crm.more-error != "": Banner { kind: "danger"; text: Crm.more-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Not now"; kind: "subtle"; clicked => { Crm.merge-confirm = false; } }
+            Button { text: "Merge them"; kind: "primary"; clicked => { Crm.confirm-merge(); } }
+        }
+    }
+
+    if Crm.remove-confirm: Dialog {
+        title: "Remove this customer?";
+        dialog-width: 520px;
+        close => { Crm.remove-confirm = false; }
+        Text { text: Crm.remove-text; color: Theme.text-primary; wrap: word-wrap; }
+        Muted { text: "This cannot be undone. It is recorded in the activity log."; }
+        if Crm.more-error != "": Banner { kind: "danger"; text: Crm.more-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Keep them"; kind: "subtle"; clicked => { Crm.remove-confirm = false; } }
+            Button { text: "Remove"; kind: "danger"; clicked => { Crm.confirm-remove(); } }
+        }
+    }
+
+    if Crm.skip-open: Dialog {
+        title: "Skip this reminder";
+        dialog-width: 460px;
+        close => { Crm.skip-open = false; }
+        Segmented { label: "Show it again"; options: ["Tomorrow", "In 3 days", "In a week"]; current <=> Crm.skip-when; }
+        Field { label: "Why (optional)"; placeholder: "e.g. Away this week"; text <=> Crm.skip-reason; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Crm.skip-open = false; } }
+            Button { text: "Skip"; kind: "primary"; clicked => { Crm.confirm-skip(); } }
+        }
+    }
+
+    if Crm.msg-open: Dialog {
+        title: "Reminder messages and days";
+        dialog-width: 760px;
+        close => { Crm.msg-open = false; }
+        Segmented { label: "Message"; options: ["Dues", "Ready", "Not collected", "Tomorrow", "Birthday", "Anniversary"]; current <=> Crm.msg-kind; changed => { Crm.msg-pick(); } }
+        Segmented { label: "Language"; options: ["English", "Kannada", "Hindi"]; current <=> Crm.msg-lang; changed => { Crm.msg-pick(); } }
+        TextArea { label: "Message"; text <=> Crm.msg-text; min-height: 110px; }
+        Muted { text: Crm.msg-note; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Dues: first after (days)"; input-type: InputType.number; text <=> Crm.d-after; }
+            Field { label: "Then every (days)"; input-type: InputType.number; text <=> Crm.d-every; }
+            Field { label: "At most (times)"; input-type: InputType.number; text <=> Crm.d-max; }
+            Field { label: "Not collected after (days)"; input-type: InputType.number; text <=> Crm.d-uncollected; }
+        }
+        if Crm.msg-error != "": Banner { kind: "danger"; text: Crm.msg-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            Button { text: "Back to the usual message"; kind: "subtle"; clicked => { Crm.msg-default(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Close"; kind: "subtle"; clicked => { Crm.msg-open = false; } }
+            Button { text: "Save"; kind: "primary"; clicked => { Crm.save-messages(); } }
+        }
+    }
+}

@@ -1,0 +1,1636 @@
+// Money, reports, backup, settings, and own use.
+
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { BankUpiPanel, Upi } from "upi.slint";
+import { OpeningPanel, OpeningDialog, Opening } from "opening.slint";
+import { SalesPanel, SaleCalendarPanel, SaleDialog, SaleReviewDialog, ComboDialog, TestBillDialog, PairsDialog, CompareDialog, GoalDialog, FestivalDialog, Promo } from "campaigns.slint";
+import { TagDesignDialog, Tags } from "tags.slint";
+import { OldRecordsPanel, OldRecordsDialog, OldRecordsUi } from "old.slint";
+import { Theme } from "../theme.slint";
+import { DateField, Button, IconButton, HelpTip, Field, FieldLabel, Select, Segmented, Check, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, Metric, NavItem, Chip, Kpi, KpiBand } from "../components.slint";
+import { App, ListRow } from "../state.slint";
+import { ListTable } from "people.slint";
+import { SearchRow } from "bill.slint";
+import { Stock, VendorBillDialog, FileChip, BillFileRow } from "stock.slint";
+
+// One detail a report keeps (PRD §19.5): brand Biba, size M. `cut` is its place on the Group
+// by menu (ItemCut::menu), `key` the store's group key, `label` what its chip says ("Brand:
+// Biba"), and `back` the Group by choice to go back to when it came from clicking a row of
+// groups, or -1 when it was chosen with Show only.
+export struct KeptFilter {
+    cut: int,
+    key: string,
+    name: string,
+    label: string,
+    back: int,
+}
+
+export global Admin {
+    // Item discount budgets (PRD §12; per category until 2026-11-21) in Settings → Discounts.
+    in property <[string]> cb-categories;
+    in-out property <int> cb-category;
+    in-out property <string> cb-amount;
+    in-out property <string> cb-pct;
+    in property <[ListRow]> cb-rows;
+    callback save-cat-budget();
+    callback remove-cat-budget(int);
+    // Returns without a bill (Returns PRD §6.3): 0 not accepted, 1 exchange only.
+    in-out property <int> nb-policy;
+    callback save-nb-policy();
+    // 0 = no returns, exchange only; 1 = refund within 7 days.
+    in-out property <int> refunds;
+    // The shop's own windows, in days (the user, 2026-11-26).
+    in-out property <string> refund-days;
+    in-out property <string> exchange-days;
+    in property <string> policy-note;
+    callback save-refunds();
+    // The shop's GST scheme (GST Composition module): 0 Regular, 1 Composition, 2 Not registered.
+    in property <int> gs-current;
+    in-out property <int> gs-choice;
+    in property <bool> gs-has-gstin;
+    in-out property <string> gs-gstin;
+    in-out property <bool> gs-from-start: true;
+    in-out property <bool> gs-open;
+    in property <string> gs-text;
+    callback gs-ask();
+    callback gs-apply();
+    // The usual most a customer may owe (PRD §14): empty for no limit.
+    in-out property <string> cl-usual;
+    callback save-usual-limit();
+    // How far Settings is scrolled (negative), so a screen can open it at a panel.
+    in-out property <length> settings-scroll;
+    // Settings' section shown (0 Shop and people … 7 Easier to see), and Offers' scroll.
+    in-out property <int> settings-section;
+    in-out property <length> offers-scroll;
+    // Money
+    in property <string> m-sales;
+    in property <string> m-cash;
+    in property <string> m-upi;
+    in property <string> m-card;
+    in property <string> m-collected;
+    in property <string> m-spent;
+    in property <[ListRow]> payments;
+    in property <[string]> expense-heads;
+    in-out property <int> exp-head: 0;
+    in-out property <string> exp-amount;
+    in-out property <int> exp-mode: 0;
+    in-out property <string> exp-note;
+    in property <string> exp-error;
+    callback save-expense();
+    // Settings → Price lists (owner): each list as a row (id, name, share, customers, state),
+    // the name and share typed, and Save, Stop, or Start.
+    in property <[ListRow]> pl-rows;
+    in-out property <string> pl-name;
+    in-out property <string> pl-off;
+    in property <string> pl-error;
+    callback pl-save();
+    callback pl-toggle(int);
+    // Receipts attached to the expense being recorded, kept when it is saved (PRD §15).
+    in property <[BillFileRow]> exp-files;
+    callback exp-attach();
+    callback exp-drop(int);
+    callback exp-open-file(int);
+    // A line of Money's list of today opened: an expense shows its receipts.
+    callback pay-open(int);
+    // End-of-day closing (owner only)
+    in property <string> cl-expected;
+    // UPI today by bank account, and bills still waiting for UPI (UPI QR PRD §8).
+    in property <string> cl-upi;
+    in property <string> cl-waiting;
+    in property <bool> cl-closed;
+    in property <string> cl-done;
+    in-out property <string> cl-counted;
+    in-out property <string> cl-keep;
+    in-out property <int> cl-rest: 0;
+    in-out property <string> cl-note;
+    in property <string> cl-preview;
+    in property <string> cl-error;
+    in-out property <bool> cl-confirm;
+    in property <[string]> cl-effects;
+    callback cl-edited();
+    callback cl-review();
+    callback close-day();
+
+    // Reports
+    // Today, Yesterday, This month, Last month, This financial year (P_* in admin.rs).
+    in-out property <int> period: 0;
+    in-out property <int> report: 0;
+    in property <string> r-heading;
+    in property <[ListRow]> r-rows;
+    in property <string> r-h-title;
+    in property <string> r-h-a;
+    in property <string> r-h-b;
+    in property <string> r-h-c;
+    in property <string> r-h-d;
+    in property <string> r-h-e;
+    in property <string> r-summary;
+    // The report's headline figures (the user, 2026-12-03), shown above the table in place
+    // of the summary line when there are any; the summary still prints.
+    in property <[Kpi]> r-kpis;
+    // Which tab is lit: the tabs list daily reports first (Sales, Purchases, Discount Watch,
+    // Stock…), while `report` keeps each report's own number (TAB_REPORTS in admin.rs).
+    in-out property <int> r-tab;
+    // "As of 3 Dec 2026" for reports of one day (balance sheet, stock on hand…).
+    in property <string> r-as-of-words;
+    // Discount Watch's Show: Highest discounts (r-tops), By one detail (r-group 2 and up,
+    // chosen in r-dw-cut), Who and why (r-group 0 or 1, in r-dw-who), How they turned out
+    // (r-outcomes). r-dw-view, r-dw-cut, and r-dw-who are kept in step by admin.rs.
+    in-out property <bool> r-tops: true;
+    in-out property <int> r-dw-view;
+    in-out property <int> r-dw-cut: 2;
+    in-out property <int> r-dw-who;
+    callback dw-view-changed(int);
+    // Discount Watch's Sort: most rupees off (0) or the highest share off (1).
+    in-out property <int> r-sort;
+    // Purchases (report 10): By vendor (0), What you bought (1, with its Group by in
+    // r-purch-cut), Every vendor bill (2).
+    in-out property <int> r-purch;
+    in-out property <int> r-purch-cut;
+    in-out property <bool> r-low-only;
+    // Discount Watch's Group by: Reason, Cashier, then the product details below (PRD §19.5).
+    in-out property <int> r-group;
+    in-out property <int> r-book;
+    in-out property <int> r-cust;
+    // Sales → Returns → Show (Returns PRD §16).
+    in-out property <int> r-ret;
+    // Discount Watch: how the discounts turned out (outcome records).
+    in-out property <bool> r-outcomes;
+    // Activity (Users and Access PRD §11): what happened or By person; Who and What menus.
+    in-out property <int> r-act-view;
+    in-out property <int> r-act-who;
+    in property <[string]> r-act-who-names;
+    in-out property <int> r-act-kind;
+    in property <[string]> r-act-kind-names;
+    in-out property <int> r-acct;
+    // Sales: 0 by day, 1 by item, 2 returns and cancellations, 3 bought against sold.
+    in-out property <int> r-sales;
+    // Sales → By item and Bought against sold (PRD §19.5): Group by (Each item, Each size and
+    // colour, Brand, Item name, Model or design, Type, Size, Colour, Price
+    // range, then the owner's details: ItemCut in the store), the group whose items are shown (its key, empty for all groups) and its name,
+    // whether the rows are groups that open, and the way back ("All brands") while a group's
+    // items are shown. Stock → On hand and Slow stock share their own Group by (each size and
+    // colour at first), and Value on a date has its own (by item name at first).
+    in-out property <int> r-cut;
+    in-out property <int> r-stock-cut: 1;
+    in-out property <int> r-val-cut: 3;
+    // Every Group by menu's choices (ItemCut::labels: the fixed cuts, then the details the
+    // owner added for products), and Discount Watch's with Reason and Cashier first.
+    in property <[string]> r-cut-names: ["Each item", "Each size & colour", "Brand", "Item name", "Model or design", "Type", "Size", "Colour", "Price range"];
+    in property <[string]> r-group-names: ["Reason", "Cashier", "Each item", "Each size & colour", "Brand", "Item name", "Model or design", "Type", "Size", "Colour", "Price range"];
+    // Books → Expenses: the head whose expenses are shown, empty for every head.
+    in-out property <string> r-within;
+    in property <bool> r-drill;
+    // The way back: "All brands" after clicking a brand, "All expenses" inside a head.
+    in property <string> r-back;
+    // Reports cut by a product detail keep any mix of details (the user, 2026-11-27: "any
+    // available combination of filters"): brand Biba and size M, grouped by colour. Clicking
+    // a group adds it and shows its items; Show only adds any other. They stay while the
+    // Group by or the report changes, and each chip's x takes one off.
+    in property <bool> r-can-keep;
+    in-out property <[KeptFilter]> r-kept;
+    // Show only: which detail (rf-cuts: the Group by menu's details, without Each item and
+    // Each size & colour), and which of its values this report has with the other details
+    // kept (rf-values, best first, as the report sorts them).
+    in-out property <bool> rf-open;
+    in property <[string]> rf-cuts;
+    in-out property <int> rf-cut;
+    in property <[string]> rf-values;
+    in-out property <int> rf-value;
+    in property <string> rf-note;
+    callback rf-show();
+    callback rf-cut-changed();
+    callback rf-add();
+    callback r-unkeep(int);
+    callback r-unkeep-all();
+    callback r-go-back();
+    // Sales → By day → Show: 0 each day, 1 each month of a financial year chosen from
+    // r-years (newest first, the running year first) in place of the Period menu, 2 each
+    // financial year side by side (Sales by year), with no period.
+    in-out property <int> r-span;
+    // Sales by year: each year counts only the days this year has had ("Only 1 Apr to 20 Nov").
+    in-out property <bool> r-same-days;
+    in property <string> r-same-text;
+    in property <[string]> r-years;
+    in-out property <int> r-year;
+    // The rows carry bars to draw (Sales by month).
+    in property <bool> r-bars;
+    in-out property <int> r-gst;
+    // Stock: 0 on hand, 1 corrections and own use, 2 value on a date, 3 slow stock.
+    in-out property <int> r-stock;
+    // Slow stock: no sale in 60, 90, or 180 days (SLOW_DAYS in admin.rs).
+    in-out property <int> r-slow: 1;
+    // Stock value on a date: the day, as typed (starts at the last financial year end).
+    in-out property <string> r-as-of;
+    callback r-as-of-edited();
+    // The Period menu's Choose dates: the first and last day, typed (PRD §19.5).
+    // The valuation day or a typed day is wrong: the empty table says to fix it.
+    in-out property <bool> r-bad-date;
+    in-out property <string> r-from;
+    in-out property <string> r-to;
+    callback r-dates-edited();
+    // Print or save the report on screen as an A4 PDF, as shown (PRD §19.4).
+    callback report-pdf();
+    // Discount Watch: the yearly discount budget (PRD §12), for the owner and accountant.
+    // Its words, how full the bar is (0 to 1), where the pace expects it by today (below 0
+    // for none), "info" or "warning", and false for the line saying none is set.
+    in property <bool> bud-show;
+    in property <string> bud-title;
+    in property <string> bud-text;
+    in property <float> bud-used;
+    in property <float> bud-pace: -1;
+    in property <string> bud-kind: "info";
+    in property <bool> bud-set: true;
+    // Account ledger: which account, from the list of all accounts.
+    in-out property <int> r-ledger;
+    in property <[string]> r-ledger-options;
+    callback r-open(int);
+    callback report-changed();
+    callback export-report();
+    // What do these numbers mean? for the report on screen (PRD §19.4 Explain this report):
+    // what it is for, rows worth a look (or what was checked), and each column's meaning.
+    in-out property <bool> ex-open;
+    in property <string> ex-title;
+    in property <string> ex-about;
+    // Each column heading and note: title is the word, sub its meaning.
+    in property <[ListRow]> ex-terms;
+    // Each row worth a look (title), and after each run of them what to do (kind "advice").
+    in property <[ListRow]> ex-looks;
+    in property <string> ex-more;
+    in property <string> ex-checked;
+    callback ex-show();
+    // Year-end reports for the accountant (PRD §19.4 Annual Business Pack)
+    in-out property <bool> yp-open;
+    in property <[string]> yp-years;
+    in-out property <int> yp-year;
+    in property <[string]> yp-lines;
+    in property <bool> yp-ok: true;
+    in property <string> yp-checks;
+    in property <string> yp-folder;
+    callback yp-show();
+    callback yp-year-changed();
+    callback yp-save();
+    callback yp-summary();
+    // GST return files for the accountant (Reports → GST and HSN)
+    in-out property <bool> gx-open;
+    in property <[string]> gx-months;
+    in-out property <int> gx-month;
+    in property <bool> gx-registered: true;
+    in property <[string]> gx-lines;
+    in property <string> gx-warnings;
+    in property <string> gx-folder;
+    callback gx-show();
+    callback gx-month-changed();
+    callback gx-save();
+    // Composition tax (GST Composition module): CMP-08 per quarter and GSTR-4 files.
+    in-out property <bool> cmp-open;
+    in property <[string]> cmp-quarters;
+    in-out property <int> cmp-quarter;
+    in property <[string]> cmp-labels;
+    in property <[string]> cmp-values;
+    in property <string> cmp-status;
+    in property <bool> cmp-can-pay;
+    in-out property <int> cmp-mode;
+    in-out property <string> cmp-ref;
+    callback cmp-changed();
+    callback cmp-pay();
+    callback cmp-gstr4();
+
+    // Backup
+    in property <string> b-status;
+    // What backups carry besides the records: the vendor bills' photos and PDFs, if any.
+    in property <string> b-files;
+    in property <bool> b-ok;
+    in-out property <string> b-dir;
+    in property <[ListRow]> b-history;
+    callback backup-now();
+    callback choose-backup-dir();
+    // The second backup folder (PRD §20.2): a pen drive or a synced folder.
+    in property <string> b-second-dir;
+    in property <string> b-second-note;
+    in property <bool> b-second-ok;
+    callback choose-second-dir();
+    callback remove-second-dir();
+    callback restore-second();
+    callback restore();
+    in-out property <bool> restore-open;
+    in property <string> restore-file;
+    in property <string> restore-error;
+    callback confirm-restore();
+
+    // Settings
+    in-out property <string> s-address;
+    in-out property <string> s-phone;
+    in-out property <string> s-email;
+    in-out property <string> s-footer;
+    callback save-company();
+    // The shop's own words for Brand, Item, Sub-item, and Model (PRD §7.1a).
+    in-out property <string> s-name-brand;
+    in-out property <string> s-name-item;
+    in-out property <string> s-name-sub;
+    in-out property <string> s-name-model;
+    callback save-box-names();
+    in property <[string]> printers;
+    in-out property <int> p-a4: 0;
+    in-out property <int> p-thermal: 0;
+    in-out property <int> p-tags: 0;
+    in-out property <int> p-width: 1;
+    // How bills go to the bill printer: 0 as pages through its driver, 1 as printer dots
+    // (ESC/POS) straight to it (PRD §18.2).
+    in-out property <int> p-thermal-mode: 0;
+    in-out property <int> p-tags-mode: 0;
+    callback save-printers();
+    callback test-print(string);
+    callback refresh-printers();
+    // The computer is being asked for its printers (in the background; 2026-11-28).
+    in property <bool> printers-looking;
+    in-out property <bool> high-contrast;
+    callback contrast-changed(bool);
+    in-out property <bool> big-text;
+    callback big-text-changed(bool);
+    // No fading or sliding (Theme.still).
+    in-out property <bool> less-motion;
+    callback less-motion-changed(bool);
+    in-out property <int> user-role;
+    in-out property <string> cashier-name;
+    in-out property <string> cashier-pin;
+    in property <[ListRow]> users;
+    callback add-cashier();
+    // A second owner may be added while there is one (Users and Access PRD §15 Q3).
+    in property <bool> can-add-owner;
+    // The signed-in owner's recovery code (§15 Q7).
+    in property <string> rc-status;
+    in property <bool> rc-missing;
+    callback rc-make();
+    // The shop's hours (§15 Q8): index 0 of each is "Not set".
+    in property <[string]> sh-choices;
+    in-out property <int> sh-open;
+    in-out property <int> sh-close;
+    callback save-shop-hours();
+    // Users and Access 4a: a new first PIN for someone, and switching them off or on.
+    callback reset-pin(int);
+    callback toggle-person(int);
+    // Remove a switched-off person (the user, 2026-11-26), after a question.
+    in-out property <bool> rp-open;
+    in property <int> rp-id;
+    in property <string> rp-name;
+    callback ask-remove-person(int);
+    callback remove-person();
+    // Auto-lock (Users and Access PRD §8): indices into lock-choices.
+    in property <[string]> lock-choices;
+    in-out property <int> lock-owner;
+    in-out property <int> lock-counter;
+    callback save-lock-times();
+    // A person's allowances (Users and Access PRD §6): al-preset 0 Counter staff, 1 Senior
+    // staff, 2 own choice; al-discount indexes al-discounts.
+    in-out property <bool> al-open;
+    in property <string> al-who;
+    in-out property <int> al-preset;
+    in property <[string]> al-discounts;
+    in-out property <int> al-discount;
+    in-out property <bool> al-dues;
+    in-out property <bool> al-stitching;
+    in-out property <bool> al-products;
+    in-out property <bool> al-tags;
+    in-out property <bool> al-all-bills;
+    in-out property <bool> al-own-total;
+    in-out property <bool> al-drawer;
+    // Small expenses from the drawer, ₹ a day ("" or 0: none).
+    in-out property <string> al-expense;
+    callback open-allowances(int);
+    callback al-preset-picked(int);
+    callback al-changed();
+    callback save-allowances();
+    in property <[ListRow]> tax-rules;
+    in property <[ListRow]> job-types;
+    in-out property <string> jt-name;
+    in-out property <string> jt-charge;
+    in-out property <string> jt-fields;
+    callback add-job-type();
+    in-out property <string> min-margin;
+    callback save-margin();
+    // This financial year's discount budget (PRD §12): rupees, a share of sales, or both,
+    // and the marks Home warns at.
+    in property <string> db-title;
+    in-out property <string> db-amount;
+    in-out property <string> db-pct;
+    in-out property <bool> db-warn-75: true;
+    in-out property <bool> db-warn-90: true;
+    in-out property <bool> db-warn-100: true;
+    in property <string> db-note;
+    callback save-budget();
+    in property <string> s-message;
+    in property <string> s-message-kind: "success";
+
+    // Own use
+    in-out property <string> ou-search;
+    in property <[SearchRow]> ou-results;
+    in property <[ListRow]> ou-lines;
+    in-out property <int> ou-reason: 0;
+    in-out property <string> ou-note;
+    in property <string> ou-result;
+    callback ou-search-changed(string);
+    callback ou-add(int);
+    callback ou-remove(int);
+    callback ou-save();
+}
+
+export component MoneyPage inherits Rectangle {
+    background: Theme.canvas;
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.s6;
+            spacing: Theme.s4;
+            alignment: start;
+            PageTitle { text: "Money today"; }
+            Panel {
+                HorizontalLayout {
+                    padding: Theme.s5;
+                    spacing: Theme.s8;
+                    Metric { label: "Sales"; value: Admin.m-sales; }
+                    Metric { label: "Cash in"; value: Admin.m-cash; }
+                    Metric { label: "UPI in"; value: Admin.m-upi; }
+                    Metric { label: "Card in"; value: Admin.m-card; }
+                    Metric { label: "Dues collected"; value: Admin.m-collected; }
+                    Metric { label: "Paid out"; value: Admin.m-spent; }
+                }
+            }
+            if App.is-owner: Panel {
+                VerticalLayout {
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
+                    SectionTitle { text: "Record an expense"; }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Select { label: "What for"; options: Admin.expense-heads; current-index <=> Admin.exp-head; width: 200px; }
+                        Field { label: "Amount ₹"; input-type: InputType.decimal; text <=> Admin.exp-amount; width: 140px; }
+                        Segmented { label: "Paid by"; options: ["Cash", "UPI", "Bank"]; current <=> Admin.exp-mode; }
+                        Field { label: "Note"; text <=> Admin.exp-note; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: end; Button { text: "Save expense"; kind: "primary"; clicked => { Admin.save-expense(); } } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Button { text: "Attach receipt…"; has-icon: true; icon: Icons.paperclip; clicked => { Admin.exp-attach(); } }
+                        if Admin.exp-files.length == 0: Muted { text: "Optional: a photo or PDF of the bill or receipt, kept with the expense for you and the accountant."; vertical-alignment: center; horizontal-stretch: 1; }
+                        for f in Admin.exp-files: FileChip { file: f; open => { Admin.exp-open-file(f.id); } drop => { Admin.exp-drop(f.id); } }
+                        if Admin.exp-files.length > 0 && Admin.exp-files.length <= 3: Muted { text: "Kept with the expense when you save it."; vertical-alignment: center; horizontal-stretch: 0.01; }
+                    }
+                    if Admin.exp-error != "": Banner { kind: "danger"; text: Admin.exp-error; }
+                }
+            }
+            if App.is-owner: Panel {
+                VerticalLayout {
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
+                    SectionTitle { text: "Close the day"; }
+                    if Admin.cl-closed: Banner { kind: "success"; text: Admin.cl-done; }
+                    if !Admin.cl-closed: Muted { text: Admin.cl-expected; }
+                    if Admin.cl-upi != "": Muted { text: Admin.cl-upi; }
+                    if !Admin.cl-closed && Admin.cl-waiting != "": HorizontalLayout {
+                        spacing: Theme.s2;
+                        Banner { kind: "warning"; text: Admin.cl-waiting; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; Button { text: "Check"; clicked => { Upi.open-waiting(); } } }
+                    }
+                    if !Admin.cl-closed: HorizontalLayout {
+                        spacing: Theme.s3;
+                        Field { label: "Cash counted ₹"; input-type: InputType.decimal; text <=> Admin.cl-counted; width: 150px; edited => { Admin.cl-edited(); } }
+                        Field { label: "Keep for tomorrow ₹"; input-type: InputType.decimal; text <=> Admin.cl-keep; width: 160px; edited => { Admin.cl-edited(); } }
+                        Segmented { label: "The rest is"; options: ["Taken home", "Put in the bank"]; current <=> Admin.cl-rest; changed => { Admin.cl-edited(); } }
+                        Field { label: "Note"; text <=> Admin.cl-note; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: end; Button { text: "Close the day"; kind: "primary"; clicked => { Admin.cl-review(); } } }
+                    }
+                    if !Admin.cl-closed && Admin.cl-preview != "": Muted { text: Admin.cl-preview; }
+                    if Admin.cl-error != "": Banner { kind: "danger"; text: Admin.cl-error; }
+                }
+            }
+            SectionTitle { text: "Money in and out today"; }
+            ListTable {
+                min-height: 300px;
+                rows: Admin.payments;
+                h-title: "From / to";
+                h-a: "Mode";
+                h-c: "Amount";
+                h-tag: "Direction";
+                empty-icon: Icons.wallet;
+                open(id) => { Admin.pay-open(id); }
+                empty-title: "No money moved yet today";
+                empty-text: "Bills, advances, dues, vendor payments and expenses all appear here.";
+            }
+        }
+    }
+
+    // An expense opened from today's list, with its receipts (PRD §15).
+    if Stock.vb-open: VendorBillDialog { }
+
+    if Admin.cl-confirm: Dialog {
+        title: "Close the day?";
+        close => { Admin.cl-confirm = false; }
+        for line in Admin.cl-effects: HorizontalLayout {
+            spacing: Theme.s2;
+            VerticalLayout { alignment: start; padding-top: 2px; Icon { source: Icons.chevron-right; width: 16px; height: 16px; } }
+            Text { text: line; wrap: word-wrap; color: Theme.text-primary; horizontal-stretch: 1; }
+        }
+        Muted { text: "This cannot be undone. Bills made after closing are counted in tomorrow's closing."; }
+        if Admin.cl-error != "": Banner { kind: "danger"; text: Admin.cl-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Not yet"; kind: "subtle"; clicked => { Admin.cl-confirm = false; } }
+            Button { text: "Close the day"; kind: "primary"; clicked => { Admin.close-day(); } }
+        }
+    }
+}
+
+export component ReportsPage inherits Rectangle {
+    // Whether the Period menu is on screen. Mirrors ReportSpec::uses_period_menu.
+    property <bool> period-shown: (Admin.report <= 5 || Admin.report == 7 || Admin.report == 8 || Admin.report == 9 || Admin.report == 10) && (Admin.report != 4 || Admin.r-stock == 1) && (Admin.report != 7 || Admin.r-acct == 3) && !(Admin.report == 0 && Admin.r-sales == 0 && Admin.r-span != 0) && !(Admin.report == 0 && Admin.r-sales == 2 && Admin.r-ret == 4);
+    // The tabs' reports in the tabs' order (TAB_REPORTS in admin.rs): daily reports first.
+    property <[int]> tab-reports: [0, 10, 1, 4, 5, 6, 7, 8, 2, 3, 9];
+    // Whether the report has a row of its own choices under the dates.
+    property <bool> show-row: Admin.report == 0 || Admin.report == 10 || Admin.report == 1 || Admin.report == 4 || Admin.report == 7 || Admin.report == 8 || Admin.report == 9;
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s3;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            PageTitle { text: "Reports"; horizontal-stretch: 1; }
+            Button { text: "Year-end reports…"; has-icon: true; icon: Icons.file; clicked => { Admin.yp-show(); } }
+            Button { text: "Print or save (PDF)"; has-icon: true; icon: Icons.printer; clicked => { Admin.report-pdf(); } }
+            Button { text: "Save as spreadsheet (CSV)"; has-icon: true; icon: Icons.file; clicked => { Admin.export-report(); } }
+        }
+        HorizontalLayout {
+            Segmented {
+                label: "Report";
+                show-label: false;
+                options: ["Sales", "Purchases", "Discount Watch", "Stock", "Profit and loss", "Balance sheet", "Accounts", "Books", "GST", "HSN", "Activity"];
+                current <=> Admin.r-tab;
+                changed(i) => {
+                    Admin.report = root.tab-reports[i];
+                    Admin.r-within = "";
+                    Admin.report-changed();
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        // When: the period menu and its days, always shown and always editable (the user,
+        // 2026-12-03, could not find Choose dates at the end of the menu). Typing or picking
+        // a day makes the menu Chosen dates.
+        HorizontalLayout {
+            spacing: Theme.s3;
+            height: Theme.control;
+            if root.period-shown: Text { text: "When"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs-body; accessible-role: none; }
+            if root.period-shown: Select { a11y-label: "Period"; width: 190px * Theme.scale; options: ["Today", "Yesterday", "This month", "Last month", "This financial year", "All time", "Chosen dates"]; current-index <=> Admin.period; selected => { Admin.report-changed(); } }
+            if root.period-shown: Text { text: "from"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs-body; accessible-role: none; }
+            if root.period-shown: DateField {
+                a11y-label: "First day of the report";
+                width: 170px * Theme.scale;
+                placeholder: "01-04-2026";
+                text <=> Admin.r-from;
+                edited => { Admin.r-dates-edited(); }
+                accepted => { Admin.period = 6; Admin.report-changed(); }
+            }
+            if root.period-shown: Text { text: "to"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs-body; accessible-role: none; }
+            if root.period-shown: DateField {
+                a11y-label: "Last day of the report";
+                width: 170px * Theme.scale;
+                placeholder: "31-03-2027";
+                text <=> Admin.r-to;
+                edited => { Admin.r-dates-edited(); }
+                accepted => { Admin.period = 6; Admin.report-changed(); }
+            }
+            if Admin.report == 0 && Admin.r-sales == 0 && Admin.r-span == 1: Text { text: "Financial year"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs-body; accessible-role: none; }
+            if Admin.report == 0 && Admin.r-sales == 0 && Admin.r-span == 1: Select { a11y-label: "Financial year"; width: 200px * Theme.scale; options: Admin.r-years; current-index <=> Admin.r-year; selected => { Admin.report-changed(); } }
+            if Admin.report == 4 && Admin.r-stock == 2: Text { text: "Stock at the end of"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs-body; accessible-role: none; }
+            if Admin.report == 4 && Admin.r-stock == 2: DateField {
+                a11y-label: "Stock value at the end of this day";
+                width: 184px * Theme.scale;
+                placeholder: "31-03-2026";
+                text <=> Admin.r-as-of;
+                edited => { Admin.r-as-of-edited(); }
+                accepted => { Admin.report-changed(); }
+            }
+            if !root.period-shown && !(Admin.report == 0 && Admin.r-sales == 0 && Admin.r-span == 1) && !(Admin.report == 4 && Admin.r-stock == 2): Text { text: Admin.r-as-of-words; vertical-alignment: center; color: Theme.text-primary; font-size: Theme.fs-body; }
+            Rectangle { horizontal-stretch: 1; }
+            if Admin.report == 2 || Admin.report == 3: Button { text: "GST return files…"; has-icon: true; icon: Icons.file; clicked => { Admin.gx-show(); } }
+            // Above the headline figures it explains, which take the whole width; reports
+            // without them have it beside their summary.
+            if Admin.r-kpis.length > 0: Button { text: "What do these numbers mean?"; kind: "subtle"; has-icon: true; icon: Icons.info; clicked => { Admin.ex-show(); } }
+        }
+        // Show: the report's own choices.
+        if root.show-row: HorizontalLayout {
+            spacing: Theme.s3;
+            height: Theme.control;
+            if Admin.report == 7: Segmented { label: "Show"; show-label: false; options: ["Trial balance", "Customer dues by age", "Vendor dues by age", "Account ledger"]; current <=> Admin.r-acct; changed => { Admin.report-changed(); } }
+            if Admin.report == 7 && Admin.r-acct == 3: Select { a11y-label: "Account"; options: Admin.r-ledger-options; current-index <=> Admin.r-ledger; selected => { Admin.report-changed(); } }
+            if Admin.report == 9: Segmented { label: "Show"; show-label: false; options: ["What happened", "By person"]; current <=> Admin.r-act-view; changed => { Admin.report-changed(); } }
+            if Admin.report == 9 && Admin.r-act-view == 0: Select { a11y-label: "Who"; width: 180px * Theme.scale; options: Admin.r-act-who-names; current-index <=> Admin.r-act-who; selected => { Admin.report-changed(); } }
+            if Admin.report == 9 && Admin.r-act-view == 0: Select { a11y-label: "What"; width: 220px * Theme.scale; options: Admin.r-act-kind-names; current-index <=> Admin.r-act-kind; selected => { Admin.report-changed(); } }
+            if Admin.report == 8: Segmented { label: "Show"; show-label: false; options: ["Day book", "Cash book", "Bank book", "Expenses", "By payment mode", "Day closings"]; current <=> Admin.r-book; changed => { Admin.report-changed(); } }
+            if Admin.report == 0: Segmented { label: "Show"; show-label: false; options: App.is-owner ? ["By day", "By item", "Returns", "Bought against sold", "Customers"] : ["By day", "By item", "Returns", "Bought against sold"]; current <=> Admin.r-sales; changed => { Admin.r-within = ""; Admin.report-changed(); } }
+            if Admin.report == 0 && Admin.r-sales == 2: Select {
+                a11y-label: "Which returns report";
+                width: 230px * Theme.scale;
+                options: ["Every return", "Why they come back", "Items that come back", "Vendor claims", "Held now", "Refunds and credits", "Outside the usual rules"];
+                current-index <=> Admin.r-ret;
+                selected => { Admin.report-changed(); }
+            }
+            if Admin.report == 0 && Admin.r-sales == 4: Select {
+                a11y-label: "Customer report";
+                width: 210px * Theme.scale;
+                options: ["New and returning", "Top customers", "Reminders sent"];
+                current-index <=> Admin.r-cust;
+                selected => { Admin.report-changed(); }
+            }
+            if Admin.report == 0 && Admin.r-sales == 0: Select { a11y-label: "Show"; width: 170px * Theme.scale; options: ["Each day", "Each month", "Each year"]; current-index <=> Admin.r-span; selected => { Admin.report-changed(); } }
+            if Admin.report == 0 && Admin.r-sales == 0 && Admin.r-span == 2: Check { text: Admin.r-same-text; checked <=> Admin.r-same-days; toggled => { Admin.report-changed(); } }
+            if Admin.report == 0 && (Admin.r-sales == 1 || Admin.r-sales == 3): Text { text: "Group by"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs-body; accessible-role: none; }
+            if Admin.report == 0 && (Admin.r-sales == 1 || Admin.r-sales == 3): Select {
+                a11y-label: "Group by";
+                width: 170px * Theme.scale;
+                options: Admin.r-cut-names;
+                current-index <=> Admin.r-cut;
+                selected => { Admin.report-changed(); }
+            }
+            if Admin.report == 10: Segmented { label: "Show"; show-label: false; options: ["By vendor", "What you bought", "Every vendor bill"]; current <=> Admin.r-purch; changed => { Admin.report-changed(); } }
+            if Admin.report == 10 && Admin.r-purch == 1: Text { text: "Group by"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs-body; accessible-role: none; }
+            if Admin.report == 10 && Admin.r-purch == 1: Select {
+                a11y-label: "Group by";
+                width: 170px * Theme.scale;
+                options: Admin.r-cut-names;
+                current-index <=> Admin.r-purch-cut;
+                selected => { Admin.report-changed(); }
+            }
+            if Admin.report == 1: Segmented { label: "Show"; show-label: false; options: ["Highest discounts", "By one detail", "Who and why", "How they turned out"]; current <=> Admin.r-dw-view; changed(i) => { Admin.dw-view-changed(i); } }
+            if Admin.report == 1 && Admin.r-dw-view == 1: Select {
+                a11y-label: "Group by";
+                width: 170px * Theme.scale;
+                options: Admin.r-cut-names;
+                current-index <=> Admin.r-dw-cut;
+                selected => { Admin.r-group = Admin.r-dw-cut + 2; Admin.report-changed(); }
+            }
+            if Admin.report == 1 && Admin.r-dw-view == 2: Select {
+                a11y-label: "Group by";
+                width: 150px * Theme.scale;
+                options: ["Reason", "Cashier"];
+                current-index <=> Admin.r-dw-who;
+                selected => { Admin.r-group = Admin.r-dw-who; Admin.report-changed(); }
+            }
+            if Admin.report == 1 && Admin.r-dw-view <= 1: Select {
+                a11y-label: "Sort";
+                width: 170px * Theme.scale;
+                options: ["Most ₹ off first", "Highest % off first"];
+                current-index <=> Admin.r-sort;
+                selected => { Admin.report-changed(); }
+            }
+            if Admin.report == 4: Segmented { label: "Show"; show-label: false; options: ["On hand", "Corrections and own use", "Value on a date", "Slow stock"]; current <=> Admin.r-stock; changed => { Admin.r-within = ""; Admin.report-changed(); } }
+            if Admin.report == 4 && Admin.r-stock == 3: Select { a11y-label: "How long without a sale"; width: 180px * Theme.scale; options: ["No sale in 60 days", "No sale in 90 days", "No sale in 180 days"]; current-index <=> Admin.r-slow; selected => { Admin.report-changed(); } }
+            if Admin.report == 4 && Admin.r-stock != 1: Text { text: "Group by"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs-body; accessible-role: none; }
+            if Admin.report == 4 && (Admin.r-stock == 0 || Admin.r-stock == 3): Select {
+                a11y-label: "Group by";
+                width: 170px * Theme.scale;
+                options: Admin.r-cut-names;
+                current-index <=> Admin.r-stock-cut;
+                selected => { Admin.report-changed(); }
+            }
+            if Admin.report == 4 && Admin.r-stock == 2: Select {
+                a11y-label: "Group by";
+                width: 170px * Theme.scale;
+                options: Admin.r-cut-names;
+                current-index <=> Admin.r-val-cut;
+                selected => { Admin.report-changed(); }
+            }
+            if Admin.report == 4 && Admin.r-stock == 0: Check { text: "Only items running low"; checked <=> Admin.r-low-only; toggled => { Admin.report-changed(); } }
+            // Show only: one detail to keep (PRD §19.5); kept ones show as chips below.
+            if Admin.r-can-keep && Admin.r-kept.length == 0 && Admin.r-back == "": Button { text: "Show only…"; kind: "subtle"; has-icon: true; icon: Icons.plus; clicked => { Admin.rf-show(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        // The details kept (PRD §19.5): the way back after clicking a group, a chip for each
+        // detail, and Add a detail to keep another. Only when something is kept.
+        if Admin.r-can-keep && (Admin.r-kept.length > 0 || Admin.r-back != ""): HorizontalLayout {
+            spacing: Theme.s2;
+            accessible-role: groupbox;
+            accessible-label: "Showing only " + Admin.r-kept.length + (Admin.r-kept.length == 1 ? " detail" : " details");
+            if Admin.r-back != "": VerticalLayout { alignment: center; Button { text: Admin.r-back; kind: "subtle"; has-icon: true; icon: Icons.arrow-left; clicked => { Admin.r-go-back(); } } }
+            if Admin.r-kept.length > 0: Text { text: "Only"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs-body; accessible-role: none; }
+            for k[i] in Admin.r-kept: VerticalLayout { alignment: center; Chip { text: k.label; remove => { Admin.r-unkeep(i); } } }
+            VerticalLayout { alignment: center; Button { text: "Add a detail…"; kind: "subtle"; has-icon: true; icon: Icons.plus; clicked => { Admin.rf-show(); } } }
+            if Admin.r-kept.length > 1: VerticalLayout { alignment: center; Button { text: "Show everything"; kind: "subtle"; clicked => { Admin.r-unkeep-all(); } } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        // The headline figures, or the summary line for reports without them.
+        if Admin.r-kpis.length > 0: HorizontalLayout {
+            spacing: Theme.s3;
+            if !Admin.r-can-keep && Admin.r-back != "": VerticalLayout { alignment: center; Button { text: Admin.r-back; kind: "subtle"; has-icon: true; icon: Icons.arrow-left; clicked => { Admin.r-go-back(); } } }
+            // Only the discount budget's figure has a link: to Settings, where it is set.
+            KpiBand { items: Admin.r-kpis; horizontal-stretch: 1; act => { App.navigate("settings"); } }
+        }
+        if Admin.r-kpis.length == 0: HorizontalLayout {
+            spacing: Theme.s3;
+            // Back from one head's expenses to every head.
+            if !Admin.r-can-keep && Admin.r-back != "": VerticalLayout { alignment: center; Button { text: Admin.r-back; kind: "subtle"; has-icon: true; icon: Icons.arrow-left; clicked => { Admin.r-go-back(); } } }
+            Text { text: Admin.r-summary; horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.fs-body; }
+            // Slow stock: plan a sale on these items (Promotion PRD §5.7), owner only.
+            if App.is-owner && Admin.report == 4 && Admin.r-stock == 3 && Admin.r-rows.length > 0: VerticalLayout { alignment: center; Button { text: "Plan a clearance sale…"; has-icon: true; icon: Icons.plus; clicked => { Promo.plan-clearance(); } } }
+            // Beside the numbers it explains; the header has no room left with bigger text on.
+            VerticalLayout { alignment: center; Button { text: "What do these numbers mean?"; kind: "subtle"; has-icon: true; icon: Icons.info; clicked => { Admin.ex-show(); } } }
+        }
+        ListTable {
+            vertical-stretch: 1;
+            rows: Admin.r-rows;
+            bars: Admin.r-bars;
+            drill: Admin.r-drill;
+            open(id) => { Admin.r-open(id); }
+            h-title: Admin.r-h-title;
+            h-a: Admin.r-h-a;
+            h-b: Admin.r-h-b;
+            h-c: Admin.r-h-c;
+            h-d: Admin.r-h-d;
+            h-e: Admin.r-h-e;
+            empty-icon: Icons.chart;
+            empty-title: Admin.r-bad-date ? "Check the date" : "Nothing to show yet";
+            empty-text: Admin.r-bad-date ? "The report shows once the date above is right." : "This report fills in as you make bills and add stock.";
+        }
+    }
+
+    if Promo.open: SaleDialog { }
+    // Show only: one more detail for the report to keep.
+    if Admin.rf-open: Dialog {
+        title: "Show only";
+        dialog-width: 460px;
+        close => { Admin.rf-open = false; }
+        Select { label: "Detail"; options: Admin.rf-cuts; current-index <=> Admin.rf-cut; selected => { Admin.rf-cut-changed(); } }
+        if Admin.rf-values.length > 0: Select { label: "Which"; options: Admin.rf-values; current-index <=> Admin.rf-value; }
+        if Admin.rf-note != "": Muted { text: Admin.rf-note; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "secondary"; clicked => { Admin.rf-open = false; } }
+            Button { text: "Show only these"; kind: "primary"; enabled: Admin.rf-values.length > 0; clicked => { Admin.rf-add(); } }
+        }
+    }
+    // Books → Expenses: an expense opened with its receipts (PRD §15).
+    if Stock.vb-open: VendorBillDialog { }
+
+    if Admin.ex-open: Dialog {
+        title: Admin.ex-title;
+        dialog-width: 720px;
+        close => { Admin.ex-open = false; }
+        Text { text: Admin.ex-about; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.fs-body; }
+        ScrollView {
+            // Grows with what it holds, up to what fits on a 1366 × 768 screen with bigger text.
+            preferred-height: ex-body.preferred-height;
+            max-height: 380px * Theme.scale;
+            ex-body := VerticalLayout {
+                spacing: Theme.s4;
+                padding-right: Theme.s3;
+                if Admin.ex-looks.length > 0: VerticalLayout {
+                    spacing: Theme.s2;
+                    SectionTitle { text: "Worth a look"; }
+                    VerticalLayout {
+                        spacing: Theme.s2;
+                        accessible-role: list;
+                        accessible-label: "Worth a look";
+                        for line in Admin.ex-looks: HorizontalLayout {
+                            spacing: Theme.s2;
+                            accessible-role: list-item;
+                            accessible-label: line.title;
+                            VerticalLayout {
+                                alignment: start;
+                                padding-top: 2px;
+                                width: 16px * Theme.scale;
+                                if line.kind != "advice": Icon { source: Icons.alert; colorize: Theme.warning; width: 16px * Theme.scale; height: 16px * Theme.scale; }
+                            }
+                            Text { text: line.title; wrap: word-wrap; color: line.kind == "advice" ? Theme.text-secondary : Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; }
+                        }
+                    }
+                    if Admin.ex-more != "": Muted { text: Admin.ex-more; }
+                }
+                if Admin.ex-checked != "": Banner { kind: "success"; title: "Nothing stands out"; text: Admin.ex-checked; }
+                if Admin.ex-terms.length > 0: VerticalLayout {
+                    spacing: Theme.s2;
+                    SectionTitle { text: "What the words mean"; }
+                    VerticalLayout {
+                        spacing: Theme.s2;
+                        accessible-role: list;
+                        accessible-label: "What the words mean";
+                        for t in Admin.ex-terms: HorizontalLayout {
+                            spacing: Theme.s3;
+                            accessible-role: list-item;
+                            accessible-label: t.title + ": " + t.sub;
+                            Text { text: t.title; width: 170px * Theme.scale; wrap: word-wrap; font-weight: 600; color: Theme.text-primary; font-size: Theme.fs-body; }
+                            Text { text: t.sub; wrap: word-wrap; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            Button { text: "Close"; kind: "primary"; clicked => { Admin.ex-open = false; } }
+        }
+    }
+
+    if Admin.yp-open: Dialog {
+        title: "Year-end reports";
+        dialog-width: 640px;
+        close => { Admin.yp-open = false; }
+        Text {
+            text: "Saves a financial year's reports for your accountant in one folder: the year summary, each report as a PDF to print and a spreadsheet (CSV), and the year's bill photos and receipts. Nothing is sent anywhere.";
+            wrap: word-wrap;
+            color: Theme.text-secondary;
+        }
+        HorizontalLayout {
+            alignment: start;
+            Select { label: "Financial year"; width: 380px; options: Admin.yp-years; current-index <=> Admin.yp-year; selected => { Admin.yp-year-changed(); } }
+        }
+        VerticalLayout {
+            spacing: Theme.s2;
+            accessible-role: list;
+            accessible-label: "What the folder holds";
+            for line in Admin.yp-lines: HorizontalLayout {
+                spacing: Theme.s2;
+                accessible-role: list-item;
+                accessible-label: line;
+                VerticalLayout { alignment: start; padding-top: 2px; Icon { source: Icons.chevron-right; width: 16px; height: 16px; } }
+                Text { text: line; wrap: word-wrap; color: Theme.text-primary; horizontal-stretch: 1; }
+            }
+        }
+        Banner { kind: Admin.yp-ok ? "success" : "warning"; title: Admin.yp-ok ? "The books check out" : "Check before sending"; text: Admin.yp-checks; }
+        Muted { text: Admin.yp-folder; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Close"; kind: "subtle"; clicked => { Admin.yp-open = false; } }
+            Button { text: "Year summary only (PDF)"; has-icon: true; icon: Icons.printer; clicked => { Admin.yp-summary(); } }
+            Button { text: "Save all files"; kind: "primary"; has-icon: true; icon: Icons.save; clicked => { Admin.yp-save(); } }
+        }
+    }
+
+    if Admin.cmp-open: Dialog {
+        title: "Composition tax (CMP-08)";
+        dialog-width: 560px;
+        close => { Admin.cmp-open = false; }
+        Muted { text: "Under the Composition Scheme the shop pays 1% of its sales every quarter from its own pocket (CMP-08), and files GSTR-4 once a year. The app works out the figures; file them on the GST portal or give them to your CA."; wrap: word-wrap; }
+        Select { label: "Quarter"; width: 240px; options: Admin.cmp-quarters; current-index <=> Admin.cmp-quarter; selected => { Admin.cmp-changed(); } }
+        VerticalLayout {
+            spacing: 2px;
+            for label[i] in Admin.cmp-labels: HorizontalLayout {
+                spacing: Theme.s3;
+                height: 26px;
+                Text { text: label; color: Theme.text-secondary; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: Admin.cmp-values[i]; color: Theme.text-primary; font-weight: 600; vertical-alignment: center; }
+            }
+        }
+        Banner { kind: Admin.cmp-can-pay ? "warning" : "info"; text: Admin.cmp-status; }
+        if Admin.cmp-can-pay: HorizontalLayout {
+            spacing: Theme.s3;
+            Segmented { label: "Paid from"; options: ["Cash", "Bank"]; current <=> Admin.cmp-mode; width: 200px; }
+            Field { label: "Challan or reference (optional)"; text <=> Admin.cmp-ref; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Save GSTR-4 files for the year"; kind: "subtle"; has-icon: true; icon: Icons.save; clicked => { Admin.cmp-gstr4(); } }
+            if Admin.cmp-can-pay: Button { text: "Record payment"; kind: "primary"; clicked => { Admin.cmp-pay(); } }
+            if !Admin.cmp-can-pay: Button { text: "Close"; kind: "primary"; clicked => { Admin.cmp-open = false; } }
+        }
+    }
+
+    if Admin.gx-open: Dialog {
+        title: "GST return files";
+        dialog-width: 640px;
+        close => { Admin.gx-open = false; }
+        Text {
+            text: "Saves the sections your accountant files GSTR-1 from, and your vendor bills with input GST, as spreadsheet (CSV) files in one folder. Nothing is sent to the GST portal.";
+            wrap: word-wrap;
+            color: Theme.text-secondary;
+        }
+        HorizontalLayout {
+            alignment: start;
+            Select { label: "Month"; width: 240px; options: Admin.gx-months; current-index <=> Admin.gx-month; selected => { Admin.gx-month-changed(); } }
+        }
+        if !Admin.gx-registered: Banner { kind: "warning"; title: "No GST returns to file"; text: "The shop is not registered for GST in Settings, so there is nothing to save."; }
+        if Admin.gx-registered: VerticalLayout {
+            spacing: Theme.s2;
+            accessible-role: list;
+            accessible-label: "What the files contain";
+            for line in Admin.gx-lines: HorizontalLayout {
+                spacing: Theme.s2;
+                accessible-role: list-item;
+                accessible-label: line;
+                VerticalLayout { alignment: start; padding-top: 2px; Icon { source: Icons.chevron-right; width: 16px; height: 16px; } }
+                Text { text: line; wrap: word-wrap; color: Theme.text-primary; horizontal-stretch: 1; }
+            }
+        }
+        if Admin.gx-registered && Admin.gx-warnings != "": Banner { kind: "warning"; title: "Check before sending"; text: Admin.gx-warnings; }
+        if Admin.gx-registered: Muted { text: Admin.gx-folder; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Close"; kind: "subtle"; clicked => { Admin.gx-open = false; } }
+            Button { text: "Save files"; kind: "primary"; has-icon: true; icon: Icons.save; enabled: Admin.gx-registered; clicked => { Admin.gx-save(); } }
+        }
+    }
+}
+
+export component BackupPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        PageTitle { text: "Backup"; }
+        Banner {
+            kind: Admin.b-ok ? "success" : "warning";
+            title: Admin.b-status;
+            text: "A backup is a checked copy of all shop data: products, stock, bills, tailoring orders, money and settings. The app makes one every evening while it is open, and on Sundays." + (Admin.b-files == "" ? "" : " " + Admin.b-files);
+        }
+        Panel {
+            VerticalLayout {
+                padding: Theme.s4;
+                spacing: Theme.s3;
+                HorizontalLayout {
+                    spacing: Theme.s3;
+                    Field { label: "Backup folder"; text <=> Admin.b-dir; horizontal-stretch: 1; read-only: true; }
+                    VerticalLayout { alignment: start; padding-top: 22px; Button { text: "Change folder"; clicked => { Admin.choose-backup-dir(); } } }
+                }
+                HorizontalLayout {
+                    spacing: Theme.s3;
+                    Field {
+                        label: "Second backup folder";
+                        text: Admin.b-second-dir == "" ? "None yet" : Admin.b-second-dir;
+                        horizontal-stretch: 1;
+                        read-only: true;
+                        help: Admin.b-second-ok ? Admin.b-second-note : "";
+                    }
+                    if App.is-owner: VerticalLayout { alignment: start; padding-top: 22px; Button { text: Admin.b-second-dir == "" ? "Choose second folder" : "Change"; clicked => { Admin.choose-second-dir(); } } }
+                    if App.is-owner && Admin.b-second-dir != "": VerticalLayout { alignment: start; padding-top: 22px; Button { text: "Remove"; kind: "subtle"; clicked => { Admin.remove-second-dir(); } } }
+                }
+                if Admin.b-second-dir != "" && !Admin.b-second-ok: Banner { kind: "warning"; text: Admin.b-second-note; }
+                HorizontalLayout {
+                    spacing: Theme.s3;
+                    alignment: start;
+                    Button { text: "Back up now"; kind: "primary"; large: true; has-icon: true; icon: Icons.save; clicked => { Admin.backup-now(); } }
+                    if App.is-owner: Button { text: "Restore from a backup…"; has-icon: true; icon: Icons.rotate; clicked => { Admin.restore(); } }
+                    if App.is-owner && Admin.b-second-dir != "": Button { text: "Restore from the second folder…"; kind: "subtle"; clicked => { Admin.restore-second(); } }
+                }
+            }
+        }
+        SectionTitle { text: "Recent backups"; }
+        ListTable {
+            vertical-stretch: 1;
+            rows: Admin.b-history;
+            h-title: "Backup";
+            h-a: "Size";
+            h-tag: "Check";
+            empty-icon: Icons.save;
+            empty-title: "No backups yet";
+            empty-text: "Press Back up now.";
+        }
+    }
+
+    if Admin.restore-open: Dialog {
+        title: "Restore this backup?";
+        dialog-width: 560px;
+        close => { Admin.restore-open = false; }
+        Text { text: Admin.restore-file; wrap: word-wrap; font-size: Theme.fs-table; color: Theme.text-secondary; }
+        Banner {
+            kind: "warning";
+            title: "Everything in the app is replaced by this backup";
+            text: "Bills, stock and orders made after this backup will no longer show. Before restoring, the app saves a copy of the current data in the backup folder, so you can go back.";
+        }
+        if Admin.restore-error != "": Banner { kind: "danger"; text: Admin.restore-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Keep current data"; kind: "subtle"; clicked => { Admin.restore-open = false; } }
+            Button { text: "Restore backup"; kind: "danger"; clicked => { Admin.confirm-restore(); } }
+        }
+    }
+}
+
+// Settings (UI foundation §5.7, §6.3): the sections on the left, one section at a time on
+// the right, so each part stays short. Daily work (sales, combos, price lists) is on Offers.
+export component SettingsPage inherits Rectangle {
+    background: Theme.canvas;
+    HorizontalLayout {
+        VerticalLayout {
+            width: 236px * Theme.scale;
+            padding: Theme.s6;
+            padding-right: Theme.s2;
+            spacing: 2px;
+            alignment: start;
+            accessible-role: list;
+            accessible-label: "Settings sections";
+            PageTitle { text: "Settings"; }
+            Rectangle { height: Theme.s3; }
+            NavItem { icon: Icons.house; text: "Shop and people"; active: Admin.settings-section == 0; clicked => { Admin.settings-section = 0; Admin.settings-scroll = 0; } }
+            NavItem { icon: Icons.printer; text: "Printers"; active: Admin.settings-section == 1; clicked => { Admin.settings-section = 1; Admin.settings-scroll = 0; } }
+            NavItem { icon: Icons.wallet; text: "Bank accounts and UPI"; active: Admin.settings-section == 2; clicked => { Admin.settings-section = 2; Admin.settings-scroll = 0; } }
+            NavItem { icon: Icons.receipt; text: "Selling and returns"; active: Admin.settings-section == 3; clicked => { Admin.settings-section = 3; Admin.settings-scroll = 0; } }
+            NavItem { icon: Icons.scissors; text: "Stitching"; active: Admin.settings-section == 4; clicked => { Admin.settings-section = 4; Admin.settings-scroll = 0; } }
+            NavItem { icon: Icons.file; text: "GST rates"; active: Admin.settings-section == 5; clicked => { Admin.settings-section = 5; Admin.settings-scroll = 0; } }
+            if App.is-owner: NavItem { icon: Icons.clipboard-check; text: "Starting out"; active: Admin.settings-section == 6; clicked => { Admin.settings-section = 6; Admin.settings-scroll = 0; } }
+            NavItem { icon: Icons.info; text: "Easier to see"; active: Admin.settings-section == 7; clicked => { Admin.settings-section = 7; Admin.settings-scroll = 0; } }
+            NavItem { icon: Icons.rotate; text: "Updates"; badge: App.update-version != "" ? "1" : ""; active: Admin.settings-section == 8; clicked => { Admin.settings-section = 8; Admin.settings-scroll = 0; } }
+            Rectangle { height: Theme.s6; }
+            Muted { text: "Local Retail " + App.version; font-size: Theme.fs-small; }
+        }
+        ScrollView {
+            content-y <=> Admin.settings-scroll;
+            VerticalLayout {
+                padding: Theme.s6;
+                padding-left: Theme.s3;
+                spacing: Theme.s4;
+                alignment: start;
+                if Admin.s-message != "": Banner { kind: Admin.s-message-kind; text: Admin.s-message; }
+                if Admin.settings-section == 0: VerticalLayout {
+                    spacing: Theme.s4;
+                    Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            SectionTitle { text: "Shop details on bills"; }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Field { label: "Address"; text <=> Admin.s-address; horizontal-stretch: 2; }
+                                Field { label: "Phone"; text <=> Admin.s-phone; horizontal-stretch: 1; }
+                                Field { label: "Email"; text <=> Admin.s-email; horizontal-stretch: 1; }
+                            }
+                            Field { label: "Message at the bottom of bills"; placeholder: "e.g. Exchange within 30 days with this bill. No returns on sale items."; text <=> Admin.s-footer; }
+                            HorizontalLayout { alignment: start; Button { text: "Save shop details"; kind: "primary"; clicked => { Admin.save-company(); } } }
+                        }
+                    }
+                    if App.is-owner: Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            SectionTitle { text: "Your words for products"; }
+                            Muted { text: "What the four main boxes of a product are called in this shop, on every screen and report. Only the words change. Leave one empty for the usual name."; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Field { label: "Instead of Brand"; placeholder: "Brand"; text <=> Admin.s-name-brand; horizontal-stretch: 1; }
+                                Field { label: "Instead of Item"; placeholder: "Item"; text <=> Admin.s-name-item; horizontal-stretch: 1; }
+                                Field { label: "Instead of Sub-item"; placeholder: "Sub-item"; text <=> Admin.s-name-sub; horizontal-stretch: 1; }
+                                Field { label: "Instead of Model or design"; placeholder: "Model or design"; text <=> Admin.s-name-model; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout { alignment: start; Button { text: "Save the words"; kind: "primary"; clicked => { Admin.save-box-names(); } } }
+                        }
+                    }
+                    Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                SectionTitle { text: "People who use the app"; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; HelpTip { label: "People who use the app"; text: "Each person chooses their own PIN the first time they sign in with the one you give them. Switch off someone who leaves: their PIN stops working and their name stays on every bill. Once switched off, Remove… takes them off this list. Only the owner can add stock, pay vendors and tailors, sell without stock, cancel orders, and restore backups. A cashier makes bills; What they may do… sets the rest. The accountant (your CA) reads bills, customers, vendors, and reports, and changes nothing. A second owner has everything you have, Settings and people included, with their own PIN and recovery code; you can switch them off, they cannot switch you off."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            for u in Admin.users: HorizontalLayout {
+                                spacing: Theme.s3;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Td { text: u.title; color: u.kind == "" ? Theme.text-secondary : Theme.text-primary; }
+                                    if u.sub != "": Text { text: u.sub; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+                                }
+                                if u.c == "me": VerticalLayout { alignment: center; Button { text: "Change my PIN…"; kind: "subtle"; clicked => { App.change-my-pin(); } } }
+                                if u.c == "allow": VerticalLayout { alignment: center; Button { text: "What they may do…"; kind: "subtle"; clicked => { Admin.open-allowances(u.id); } } }
+                                if u.a == "reset": VerticalLayout { alignment: center; Button { text: "New PIN…"; kind: "subtle"; clicked => { Admin.reset-pin(u.id); } } }
+                                if u.b != "": VerticalLayout { alignment: center; Button { text: u.b; kind: "subtle"; clicked => { Admin.toggle-person(u.id); } } }
+                                if u.c == "remove": VerticalLayout { alignment: center; Button { text: "Remove…"; kind: "subtle"; clicked => { Admin.ask-remove-person(u.id); } } }
+                                VerticalLayout { alignment: center; Pill { text: u.tag; kind: u.kind == "" ? "neutral" : u.kind; } }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Segmented { label: "Add a"; options: Admin.can-add-owner ? ["Cashier", "Accountant", "Second owner"] : ["Cashier", "Accountant"]; current <=> Admin.user-role; }
+                                Field { label: "Name"; text <=> Admin.cashier-name; }
+                                Field { label: "A first PIN (4–6 digits)"; input-type: InputType.password; text <=> Admin.cashier-pin; }
+                                VerticalLayout { alignment: end; Button { text: Admin.user-role == 1 ? "Add accountant" : Admin.user-role == 2 ? "Add second owner" : "Add cashier"; clicked => { Admin.add-cashier(); } } }
+                            }
+                            if App.is-owner: HorizontalLayout {
+                                spacing: Theme.s3;
+                                if Admin.rc-missing: Banner { kind: "warning"; text: Admin.rc-status; horizontal-stretch: 1; }
+                                if !Admin.rc-missing: Muted { text: Admin.rc-status; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+                                VerticalLayout { alignment: center; Button { text: Admin.rc-missing ? "Make my recovery code" : "Make a new recovery code…"; kind: Admin.rc-missing ? "primary" : "subtle"; clicked => { Admin.rc-make(); } } }
+                            }
+                            Divider { }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Select { label: "Lock your screen after"; options: Admin.lock-choices; current-index <=> Admin.lock-owner; selected => { Admin.save-lock-times(); } }
+                                Select { label: "Lock counter staff's after"; options: Admin.lock-choices; current-index <=> Admin.lock-counter; selected => { Admin.save-lock-times(); } }
+                                VerticalLayout { alignment: end; padding-bottom: 4px; HelpTip { label: "the lock times"; text: "A bill being made is held under the person's name and comes back when they sign in again. The accountant's screen locks after your time."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Select { label: "Shop opens"; options: Admin.sh-choices; current-index <=> Admin.sh-open; selected => { Admin.save-shop-hours(); } }
+                                Select { label: "Shop closes"; options: Admin.sh-choices; current-index <=> Admin.sh-close; selected => { Admin.save-shop-hours(); } }
+                                VerticalLayout { alignment: end; padding-bottom: 4px; HelpTip { label: "shop hours"; text: "Anyone may sign in at any time. A sign-in outside these hours is marked in Reports → Activity and counted in By person."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                    }
+                }
+                if Admin.settings-section == 1: VerticalLayout {
+                    spacing: Theme.s4;
+                    Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            SectionTitle { text: "Printers"; }
+                            Muted { text: "Choose which installed printer prints each kind of paper, and print a test before using it with customers."; }
+
+                            // Bills: the A4 printer and the bill (receipt) printer with its paper roll.
+                            Text { text: "Bills"; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Select { label: "A4 printer (full-page bills)"; options: Admin.printers; current-index <=> Admin.p-a4; horizontal-stretch: 1; }
+                                Select { label: "Bill printer (receipts and stitching slips)"; options: Admin.printers; current-index <=> Admin.p-thermal; horizontal-stretch: 1; }
+                                Segmented { label: "Bill paper roll"; options: ["58 mm", "80 mm"]; current <=> Admin.p-width; }
+                            }
+                            // The switch, its help behind an info icon, and its test button on one line.
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Segmented { label: "Bills go to it"; options: ["As pages, through its driver", "As printer dots (ESC/POS)"]; current <=> Admin.p-thermal-mode; }
+                                VerticalLayout { alignment: end; padding-bottom: 4px; HelpTip { label: "Bills go to it"; text: "The width of the roll in the bill printer: on 80 mm paper a bill prints 72 mm wide, on 58 mm paper 48 mm. Choose printer dots if bills come out blank, shrunk, or as odd characters through the driver."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                                VerticalLayout { alignment: end; Button { text: "Test bill printer"; has-icon: true; icon: Icons.printer; clicked => { Admin.test-print("thermal"); } } }
+                            }
+                            Divider { }
+
+                            // Price tag stickers: the label printer and the sticker's size and design.
+                            Text { text: "Price tag stickers"; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Select { label: "Sticker printer (price tags)"; options: Admin.printers; current-index <=> Admin.p-tags; horizontal-stretch: 1; }
+                                VerticalLayout {
+                                    alignment: end;
+                                    spacing: Theme.s1;
+                                    horizontal-stretch: 1;
+                                    FieldLabel { text: "Sticker size and design"; }
+                                    HorizontalLayout {
+                                        spacing: Theme.s2;
+                                        Text { text: Tags.summary; color: Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; }
+                                        if App.is-owner: Button { text: "Change…"; kind: "subtle"; clicked => { Tags.open-design(); } }
+                                    }
+                                }
+                            }
+                            // The switch, its help behind an info icon, and its test button on one line.
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Segmented { label: "Tags go to it"; options: ["As pages, through its driver", "As label commands (TSPL)"]; current <=> Admin.p-tags-mode; }
+                                VerticalLayout { alignment: end; padding-bottom: 4px; HelpTip { label: "Tags go to it"; text: "Change… sets the sticker's size, what it shows, and checks the scanner reads it. Choose label commands if tags come out blank or out of place through the driver; the shop's old program printed tags that way."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                                VerticalLayout { alignment: end; Button { text: "Print a test sticker"; has-icon: true; icon: Icons.printer; clicked => { Admin.test-print("tags"); } } }
+                            }
+                            Divider { }
+
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                alignment: start;
+                                Button { text: "Save printers"; kind: "primary"; clicked => { Admin.save-printers(); } }
+                                Button { text: Admin.printers-looking ? "Looking for printers…" : "Look for printers again"; kind: "subtle"; has-icon: true; icon: Icons.rotate; enabled: !Admin.printers-looking; clicked => { Admin.refresh-printers(); } }
+                            }
+                        }
+                    }
+                }
+                if Admin.settings-section == 2: VerticalLayout {
+                    spacing: Theme.s4;
+                    BankUpiPanel { }
+                }
+                if Admin.settings-section == 3: VerticalLayout {
+                    spacing: Theme.s4;
+                    Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                SectionTitle { text: "Discounts"; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; HelpTip { label: "Discounts"; text: "Discounts are free up to the safe price: cost plus this minimum margin (on the price before GST). Going lower needs the owner's PIN, and the reason is recorded."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Field { label: "Minimum margin %"; input-type: InputType.decimal; text <=> Admin.min-margin; width: 180px; }
+                                VerticalLayout { alignment: end; Button { text: "Save"; clicked => { Admin.save-margin(); } } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Divider { }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Text { text: Admin.db-title; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; wrap: word-wrap; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; HelpTip { label: "the yearly discount budget"; text: "How much discount you allow this year: an amount, a share of sales at listed price, or both. Leave both empty for no budget. Discounts are never stopped; Reports → Discount Watch shows how much is used, and Home warns at the marks you tick."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Field { label: "Budget for the year ₹"; placeholder: "e.g. 150000"; input-type: InputType.decimal; text <=> Admin.db-amount; width: 200px * Theme.scale; }
+                                Field { label: "At most % of sales"; placeholder: "e.g. 5"; input-type: InputType.decimal; text <=> Admin.db-pct; width: 180px * Theme.scale; }
+                                VerticalLayout {
+                                    alignment: end;
+                                    spacing: Theme.s1;
+                                    FieldLabel { text: "Warn on Home at"; accessible-role: none; }
+                                    HorizontalLayout {
+                                        spacing: Theme.s4;
+                                        min-height: Theme.control;
+                                        accessible-role: groupbox;
+                                        accessible-label: "Warn on Home at this share of the budget";
+                                        Check { text: "75%"; checked <=> Admin.db-warn-75; }
+                                        Check { text: "90%"; checked <=> Admin.db-warn-90; }
+                                        Check { text: "100%"; checked <=> Admin.db-warn-100; }
+                                    }
+                                }
+                                VerticalLayout { alignment: end; Button { text: "Save budget"; clicked => { Admin.save-budget(); } } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if Admin.db-note != "": Muted { text: Admin.db-note; }
+                            Divider { }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Text { text: "Budgets for items (optional)"; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; HelpTip { label: "Budgets for items"; text: "Inside the yearly budget, an item (every Saree, every Vest) can have its own: an amount, a share of its sales, or both. Discount Watch by item name shows how much is used, and Home warns at the same marks as the shop's budget."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Select { label: "Item"; options: Admin.cb-categories; current-index <=> Admin.cb-category; width: 220px * Theme.scale; }
+                                Field { label: "Budget ₹"; placeholder: "e.g. 20000"; input-type: InputType.decimal; text <=> Admin.cb-amount; width: 160px * Theme.scale; }
+                                Field { label: "At most % of its sales"; placeholder: "e.g. 8"; input-type: InputType.decimal; text <=> Admin.cb-pct; width: 190px * Theme.scale; }
+                                VerticalLayout { alignment: end; Button { text: "Save for item"; clicked => { Admin.save-cat-budget(); } } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            for r in Admin.cb-rows: HorizontalLayout {
+                                spacing: Theme.s3;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Td { text: r.title; font-weight: 600; }
+                                    Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+                                }
+                                VerticalLayout { alignment: center; Button { text: "Remove"; kind: "subtle"; clicked => { Admin.remove-cat-budget(r.id); } } }
+                            }
+                        }
+                    }
+                    if App.is-owner: Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                SectionTitle { text: "Money customers owe"; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; HelpTip { label: "Money customers owe"; text: "The most a customer may owe the shop, unless they have a limit of their own (Edit details on their page). A bill that would leave them owing more needs the owner's PIN and a reason. Paying dues is never limited. Leave it empty for no limit."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Field { label: "Usual most a customer may owe ₹"; placeholder: "No limit"; input-type: InputType.decimal; text <=> Admin.cl-usual; width: 280px * Theme.scale; accepted => { Admin.save-usual-limit(); } }
+                                VerticalLayout { alignment: end; Button { text: "Save"; clicked => { Admin.save-usual-limit(); } } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                    }
+                    if App.is-owner: Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                SectionTitle { text: "Returns for a refund"; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; HelpTip { label: "Returns for a refund"; text: "May a customer bring goods back for their money, and for how many days? With No returns, a bill prints only its exchange date and items come back only as an exchange. Type the days the shop gives for each, such as 2 or 7. A faulty piece can still be refunded as a claim the owner approves. Bills already made keep the dates printed on them."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Segmented { label: "Returns for a refund"; show-label: false; options: ["No returns, exchange only", "Refunds allowed"]; current <=> Admin.refunds; }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                alignment: start;
+                                if Admin.refunds == 1: Field { label: "Refund within (days)"; input-type: InputType.number; text <=> Admin.refund-days; width: 180px * Theme.scale; }
+                                Field { label: "Exchange within (days)"; input-type: InputType.number; text <=> Admin.exchange-days; width: 180px * Theme.scale; }
+                                VerticalLayout { alignment: end; Button { text: "Save"; clicked => { Admin.save-refunds(); } } }
+                            }
+                            if Admin.policy-note != "": Muted { text: Admin.policy-note; wrap: word-wrap; }
+                        }
+                    }
+                    if App.is-owner: Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                SectionTitle { text: "Returns without a bill"; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; HelpTip { label: "Returns without a bill"; text: "When no sale can be found for an item a customer brings back, may it be taken back? With Exchange only, the owner approves each one and says why, and the customer gets credit for a new bill at once, never money, at the lowest price the item sold for in the last 90 days. Each is recorded and reported apart from normal returns. No GST is taken back, as there is no bill to link it to."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Segmented { label: "Returns without a bill"; show-label: false; options: ["Not accepted", "Exchange only"]; current <=> Admin.nb-policy; changed => { Admin.save-nb-policy(); } }
+                        }
+                    }
+                }
+                if Admin.settings-section == 4: VerticalLayout {
+                    spacing: Theme.s4;
+                    Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            SectionTitle { text: "Stitching jobs"; }
+                            for j in Admin.job-types: HorizontalLayout {
+                                spacing: Theme.s3;
+                                Td { text: j.title; width: 200px; font-weight: 600; }
+                                Td { text: j.a; width: 100px; }
+                                Text { text: j.sub; font-size: Theme.fs-small; color: Theme.text-secondary; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.s3;
+                                Field { label: "New job"; placeholder: "e.g. Sherwani"; text <=> Admin.jt-name; }
+                                Field { label: "Usual charge ₹"; input-type: InputType.decimal; text <=> Admin.jt-charge; width: 140px; }
+                                Field { label: "Measurements (comma separated)"; placeholder: "Length, Chest, Waist"; text <=> Admin.jt-fields; horizontal-stretch: 1; }
+                                VerticalLayout { alignment: end; Button { text: "Add job"; clicked => { Admin.add-job-type(); } } }
+                            }
+                        }
+                    }
+                }
+                if Admin.settings-section == 5: VerticalLayout {
+                    spacing: Theme.s4;
+                    if App.is-owner: Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                SectionTitle { text: "GST scheme"; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; HelpTip { label: "GST scheme"; text: "How the shop is registered under GST; it is on the registration certificate. Regular: every bill is a tax invoice with GST, and GST paid to vendors is claimed back. Composition: bills are bills of supply with no tax; the shop pays 1% of its sales every quarter (CMP-08) and cannot claim GST paid to vendors, so it is part of what the goods cost. Ask your CA if unsure."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Segmented { label: "GST scheme"; show-label: false; options: ["Regular: GST on bills", "Composition: no GST on bills", "Not registered"]; current <=> Admin.gs-choice; }
+                            if Admin.gs-choice != 2 && !Admin.gs-has-gstin: Field { label: "GSTIN"; caps: true; text <=> Admin.gs-gstin; placeholder: "15 characters, for example 29ABCDE1234F1Z5"; }
+                            if Admin.gs-choice != 0 && Admin.gs-current == 0: Check { text: "The shop was always under this: bills already made become bills of supply, and GST paid on stock becomes its cost"; checked <=> Admin.gs-from-start; }
+                            if Admin.gs-choice != Admin.gs-current: HorizontalLayout {
+                                alignment: start;
+                                Button { text: "Change the scheme…"; kind: "primary"; clicked => { Admin.gs-ask(); } }
+                            }
+                        }
+                    }
+                    Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                SectionTitle { text: "GST rates in use"; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; HelpTip { label: "GST rates in use"; text: "These follow 2025–26 rules as researched. Ask your accountant to confirm them; a change in law becomes a new dated rule, and old bills keep the rate they were made with."; } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            for r in Admin.tax-rules: VerticalLayout {
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    Td { text: r.title; font-weight: 600; horizontal-stretch: 1; }
+                                    Td { text: r.a; horizontal-alignment: right; }
+                                }
+                                Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+                if Admin.settings-section == 6 && App.is-owner: VerticalLayout {
+                    spacing: Theme.s4;
+                    if App.is-owner: OpeningPanel { }
+                    if App.is-owner: OldRecordsPanel { }
+                }
+                if Admin.settings-section == 7: VerticalLayout {
+                    spacing: Theme.s4;
+                    Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            SectionTitle { text: "Easier to see"; }
+                            Check { text: "High contrast (black text, strong borders)"; checked <=> Admin.high-contrast; toggled(v) => { Admin.contrast-changed(v); } }
+                            Check { text: "Bigger text and buttons"; checked <=> Admin.big-text; toggled(v) => { Admin.big-text-changed(v); } }
+                            Check { text: "Less movement (no fading or sliding)"; checked <=> Admin.less-motion; toggled(v) => { Admin.less-motion-changed(v); } }
+                            if Theme.os-less-motion: Muted { text: "This computer is set to reduce motion, so nothing fades or slides already."; wrap: word-wrap; }
+                        }
+                    }
+                }
+                // Updates (PRD §24 Updates).
+                if Admin.settings-section == 8: VerticalLayout {
+                    spacing: Theme.s4;
+                    Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            SectionTitle { text: "Updates"; }
+                            Text { text: "This is Local Retail " + App.version + "."; color: Theme.text-primary; }
+                            if App.update-status != "": Muted { text: App.update-status; wrap: word-wrap; }
+                            if App.update-version != "" && App.update-notes != "": VerticalLayout {
+                                spacing: Theme.s1;
+                                Text { text: "What is new in " + App.update-version; font-weight: 600; color: Theme.text-primary; }
+                                Muted { text: App.update-notes; wrap: word-wrap; }
+                            }
+                            if App.update-state == "downloading": Muted { text: "Downloading " + App.update-progress + ". Keep the app open."; }
+                            if App.update-state == "failed": Banner { kind: "danger"; text: App.update-progress; }
+                            if App.updates-ready: Check {
+                                text: "Look for new versions by itself, when the app opens and every few hours";
+                                checked <=> App.update-auto;
+                                toggled(v) => { App.update-auto-changed(v); }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: Theme.s2;
+                                Button { text: "Check now"; kind: App.update-version != "" ? "secondary" : "primary"; enabled: App.updates-ready && App.update-state != "downloading"; clicked => { App.update-check(); } }
+                                if App.update-version != "" && App.update-state != "downloading": Button { text: "Update to " + App.update-version; kind: "primary"; clicked => { App.update-ask(); } }
+                            }
+                            Muted {
+                                text: "The app only asks the Local Retail updates site which version is newest; no bills, customers, or other shop data are sent. It installs only updates signed by Local Retail, makes a backup first, and keeps all your data.";
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if Admin.gs-open: Dialog {
+        title: "Change the GST scheme?";
+        dialog-width: 520px;
+        close => { Admin.gs-open = false; }
+        Text { text: Admin.gs-text; wrap: word-wrap; font-size: Theme.fs-body; color: Theme.text-primary; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Not now"; kind: "subtle"; clicked => { Admin.gs-open = false; } }
+            Button { text: "Change it"; kind: "primary"; clicked => { Admin.gs-apply(); } }
+        }
+    }
+
+    if Admin.rp-open: Dialog {
+        title: "Remove " + Admin.rp-name + "?";
+        dialog-width: 480px;
+        close => { Admin.rp-open = false; }
+        Text {
+            text: "They come off the list of people and can never sign in again. If they made bills or other records, their name stays on those, so the history is right. To let them use the app again, add them as a new person.";
+            wrap: word-wrap;
+            font-size: Theme.fs-body;
+            color: Theme.text-primary;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Keep them"; kind: "subtle"; clicked => { Admin.rp-open = false; } }
+            Button { text: "Remove"; kind: "danger"; clicked => { Admin.remove-person(); } }
+        }
+    }
+
+    if Opening.confirm-open: OpeningDialog { }
+    if OldRecordsUi.pv-open: OldRecordsDialog { }
+    if Tags.open: TagDesignDialog { }
+
+    if Admin.al-open: Dialog {
+        title: "What " + Admin.al-who + " may do";
+        dialog-width: 780px;
+        close => { Admin.al-open = false; }
+        Muted { text: "Billing, held bills, exchanges, reprinting a bill, and finding an item are always open. Changes apply from their next action."; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Segmented { label: "Starting point"; options: ["Counter staff", "Senior staff", "Own choice"]; current <=> Admin.al-preset; changed(i) => { Admin.al-preset-picked(i); } horizontal-stretch: 1; }
+            Select { label: "Discount without asking you, up to"; options: Admin.al-discounts; current-index <=> Admin.al-discount; selected => { Admin.al-changed(); } horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            VerticalLayout {
+                spacing: 0px;
+                horizontal-stretch: 1;
+                Check { text: "Collect dues at the counter"; checked <=> Admin.al-dues; toggled => { Admin.al-changed(); } }
+                Check { text: "Stitching orders"; checked <=> Admin.al-stitching; toggled => { Admin.al-changed(); } }
+                Check { text: "Add products from an unknown barcode"; checked <=> Admin.al-products; toggled => { Admin.al-changed(); } }
+                Check { text: "Print price tags for items in stock"; checked <=> Admin.al-tags; toggled => { Admin.al-changed(); } }
+            }
+            VerticalLayout {
+                spacing: 0px;
+                horizontal-stretch: 1;
+                Check { text: "See everyone's bills today"; checked <=> Admin.al-all-bills; toggled => { Admin.al-changed(); } }
+                Check { text: "See their own sales total on Home"; checked <=> Admin.al-own-total; toggled => { Admin.al-changed(); } }
+                Check { text: "Count the drawer (blind)"; checked <=> Admin.al-drawer; toggled => { Admin.al-changed(); } }
+                Rectangle { }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Small expenses from the drawer, ₹ a day"; placeholder: "0: none"; input-type: InputType.decimal; text <=> Admin.al-expense; width: 300px; edited => { Admin.al-changed(); } }
+            Muted { text: "Tea, a courier, an auto fare: cash, with a note, under their name. Count the drawer (blind): they type what is in it without seeing what the app expects; you see the difference when closing the day."; vertical-alignment: center; horizontal-stretch: 1; }
+        }
+        Muted { text: "Stitching orders: book, take an advance, mark ready, hand over. Products from an unknown barcode are added without costs. A discount below the safe price always needs your PIN, and they never see costs, margins, or the shop's takings."; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Admin.al-open = false; } }
+            Button { text: "Save"; kind: "primary"; clicked => { Admin.save-allowances(); } }
+        }
+    }
+}
+
+// Offers (Sell): sales for customers, combos, and price lists, the owner's day-to-day ways to
+// give customers a better price. Planned and approved here; applied at the counter.
+export component OffersPage inherits Rectangle {
+    background: Theme.canvas;
+    ScrollView {
+        content-y <=> Admin.offers-scroll;
+        VerticalLayout {
+            padding: Theme.s6;
+            spacing: Theme.s4;
+            alignment: start;
+            VerticalLayout {
+                PageTitle { text: "Offers"; }
+                Muted { text: "Sales, combos, and prices for some customers. Each is checked against what the items cost you before it is approved, and the counter applies it by itself."; }
+            }
+            if Promo.rows.length > 0 || Promo.cal-rows.length > 0: SaleCalendarPanel { }
+            SalesPanel { }
+            // Price lists (PRD §11.4, §12): none until the owner makes one.
+            Panel {
+                VerticalLayout {
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
+                    SectionTitle { text: "Price lists"; }
+                    Muted { text: "A price for some customers, such as Wholesale: a share off the selling price on every item, never below its safe price and not on top of a sale. Put a customer on a list with Edit details on their page. Type an existing list's name to change its share."; }
+                    for l in Admin.pl-rows: HorizontalLayout {
+                        spacing: Theme.s3;
+                        height: 40px;
+                        Td { text: l.title; font-weight: 600; horizontal-stretch: 1; }
+                        Td { text: l.a; width: 110px; }
+                        Td { text: l.b; width: 130px; }
+                        Td { text: l.tag; width: 90px; color: l.kind == "success" ? Theme.success : Theme.text-secondary; }
+                        VerticalLayout { alignment: center; Button { text: l.kind == "success" ? "Stop" : "Start"; kind: "subtle"; clicked => { Admin.pl-toggle(l.id); } } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Field { label: "Name"; placeholder: "e.g. Wholesale"; text <=> Admin.pl-name; width: 220px * Theme.scale; }
+                        Field { label: "% off the selling price"; placeholder: "e.g. 10"; input-type: InputType.decimal; text <=> Admin.pl-off; width: 200px * Theme.scale; accepted => { Admin.pl-save(); } }
+                        VerticalLayout { alignment: end; Button { text: "Save"; clicked => { Admin.pl-save(); } } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if Admin.pl-error != "": Banner { kind: "danger"; text: Admin.pl-error; }
+                }
+            }
+        }
+    }
+    if Promo.open: SaleDialog { }
+    if Promo.rv-open: SaleReviewDialog { }
+    if Promo.cb-open: ComboDialog { }
+    if Promo.pr-open: PairsDialog { }
+    if Promo.cmp-open: CompareDialog { }
+    if Promo.goal-open: GoalDialog { }
+    if Promo.fest-open: FestivalDialog { }
+    if Promo.tb-open: TestBillDialog { }
+}
+
+export component OwnUsePage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        VerticalLayout {
+            PageTitle { text: "Own use and gifts"; }
+            Muted { text: "Clothes the family takes, gifts and samples are not sales: no bill and no GST is charged. Stock still goes down, so counts stay right. Only the owner can do this."; }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Find item"; placeholder: "Scan or type name, colour, size"; text <=> Admin.ou-search; horizontal-stretch: 1; edited(t) => { Admin.ou-search-changed(t); } }
+            Segmented { label: "Reason"; options: ["Own use (family)", "Gift", "Sample"]; current <=> Admin.ou-reason; }
+        }
+        if Admin.ou-results.length > 0: Panel {
+            max-height: 200px;
+            ScrollView {
+                VerticalLayout {
+                    for r in Admin.ou-results: Rectangle {
+                        height: 44px;
+                        background: rt.has-hover ? Theme.surface-hover : transparent;
+                        rt := TouchArea { mouse-cursor: pointer; clicked => { Admin.ou-add(r.id); } }
+                        HorizontalLayout {
+                            padding-left: Theme.s3;
+                            spacing: Theme.s3;
+                            Td { text: r.name; font-weight: 600; }
+                            Td { text: r.detail; horizontal-stretch: 1; color: Theme.text-secondary; }
+                            Td { text: "In stock " + r.stock; width: 110px; }
+                        }
+                    }
+                }
+            }
+        }
+        ListTable {
+            vertical-stretch: 1;
+            rows: Admin.ou-lines;
+            h-title: "Item";
+            h-a: "Quantity";
+            action: "Remove";
+            empty-icon: Icons.gift;
+            empty-title: "No items added";
+            empty-text: "Find the items being taken, then record them.";
+            act(i) => { Admin.ou-remove(i); }
+        }
+        if Admin.ou-result != "": Banner { kind: "success"; text: Admin.ou-result; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Note (optional)"; placeholder: "e.g. for Diwali, for son"; text <=> Admin.ou-note; horizontal-stretch: 1; }
+            VerticalLayout { alignment: end; Button { text: "Record and reduce stock"; kind: "primary"; large: true; has-icon: true; icon: Icons.check; enabled: Admin.ou-lines.length > 0; clicked => { Admin.ou-save(); } } }
+        }
+    }
+}

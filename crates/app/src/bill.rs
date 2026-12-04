@@ -1,0 +1,1403 @@
+//! New bill: scanner-first counter billing (PRD §11).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use retail_domain::tags::{looks_scanned, tidy_scan};
+use retail_domain::accounting::PaymentMode;
+use retail_domain::gst::validate_gstin;
+use retail_domain::{Paise, Qty};
+use retail_store::StoreError;
+use retail_store::catalog::VariantInfo;
+use retail_store::parties::normalize_phone;
+use retail_store::sales::{Cart, CartCustomer, CartDiscount, CartLine, Checkout, FinalizedSale, OwnerOverride, new_client_key};
+use slint::{ComponentHandle, SharedString};
+
+use crate::ctx::go;
+use crate::{Bill, BillRow, Choice, SearchRow, Shared, Suggestion, fmt};
+
+pub const DISCOUNT_REASONS: &[&str] = &[
+    "Customer negotiation",
+    "Regular customer",
+    "End of season",
+    "Clearance",
+    "Damaged / defective",
+    "Promotion",
+    "Price match",
+    "Owner discretion",
+];
+
+#[derive(Default)]
+pub struct BillState {
+    pub cart: Cart,
+    client_key: String,
+    flash: i32,
+    focus_tick: i32,
+    unknown_code: String,
+    pub last_sale: Option<FinalizedSale>,
+    /// The owner editing a bill already made: it keeps its number (the owner, 2026-11-26).
+    editing: Option<Editing>,
+    /// The UPI IDs in the counter's "UPI to" menu, default first.
+    upi_ids: Vec<i64>,
+    /// The customer whose counter card is shown, and its lines.
+    card: Option<(i64, retail_store::customers::CounterCard)>,
+    /// The customers the customer bar's box matches, as its list shows them.
+    cust_found: Vec<retail_store::parties::Customer>,
+}
+
+pub type State = Rc<RefCell<BillState>>;
+
+/// A bill the owner is editing.
+#[derive(Clone)]
+pub struct Editing {
+    pub invoice_id: i64,
+    pub number: String,
+    pub paid_before: Paise,
+    pub owner: retail_store::setup::User,
+}
+
+/// The exchange credits on the bill that can still be used.
+fn bill_credits(ctx: &Shared, cart: &Cart) -> Vec<retail_store::credits::OpenCredit> {
+    cart.credits.iter().filter_map(|id| ctx.store.borrow().store_credit(*id).ok()).filter(|c| c.status == "open" && c.left().0 > 0).collect()
+}
+
+/// What the customer pays: the bill total less the exchange credit and (when editing) what
+/// was paid before. Returns (credit used, paid before counted, to pay).
+fn settle(ctx: &Shared, s: &BillState, total: Paise) -> (Paise, Paise, Paise) {
+    let available: Paise = bill_credits(ctx, &s.cart).iter().map(|c| c.left()).sum();
+    let credit = available.min(total);
+    let before = s.editing.as_ref().map(|e| e.paid_before).unwrap_or(Paise::ZERO).min(total - credit);
+    (credit, before, total - credit - before)
+}
+
+fn search_row(v: &VariantInfo) -> SearchRow {
+    let mut detail = Vec::new();
+    if !v.size.is_empty() {
+        detail.push(format!("Size {}", v.size));
+    }
+    if !v.color.is_empty() {
+        detail.push(v.color.clone());
+    }
+    detail.push(v.sku.clone());
+    SearchRow {
+        id: v.variant_id as i32,
+        name: v.product_name.clone().into(),
+        detail: detail.join(" · ").into(),
+        stock: v.on_hand.to_string().into(),
+        price: fmt::money_short(v.price),
+        low: !v.on_hand.is_positive(),
+    }
+}
+
+fn discount_text(d: CartDiscount) -> String {
+    match d {
+        CartDiscount::None => String::new(),
+        CartDiscount::Percent(bps) => format!("{}%", retail_domain::gst::pct(bps)),
+        CartDiscount::Amount(p) => Paise(p).format_inr().trim_end_matches(".00").to_string(),
+    }
+}
+
+/// `10%`, `12.5 %`, `50`, `₹50` → a line or bill discount.
+pub fn parse_discount(text: &str) -> Result<CartDiscount, String> {
+    let t = text.trim();
+    if t.is_empty() || t == "0" {
+        return Ok(CartDiscount::None);
+    }
+    if let Some(p) = t.strip_suffix('%') {
+        let p = p.trim();
+        let bps = Paise::parse(p).map_err(|_| "Type a percentage like 10%".to_string())?.0;
+        if !(0..=10_000).contains(&bps) {
+            return Err("A percentage must be between 0% and 100%".into());
+        }
+        return Ok(CartDiscount::Percent(bps));
+    }
+    let amount = Paise::parse(t).map_err(|e| e.to_string())?;
+    if amount.is_negative() {
+        return Err("A discount cannot be negative".into());
+    }
+    Ok(CartDiscount::Amount(amount.0))
+}
+
+fn payments(ui_bill: &Bill, total: Paise) -> Result<(Vec<(PaymentMode, Paise)>, Paise, Paise), String> {
+    // Returns (payments applied, change to give, amount left due).
+    match ui_bill.get_pay_mode() {
+        0 => {
+            let given = ui_bill.get_cash_given();
+            if given.trim().is_empty() {
+                return Ok((vec![(PaymentMode::Cash, total)], Paise::ZERO, Paise::ZERO));
+            }
+            let g = Paise::parse(&given).map_err(|e| e.to_string())?;
+            if g < total {
+                return Err(format!("Cash received is less than {}. Use Split / later to leave the rest due.", total.format_inr()));
+            }
+            Ok((vec![(PaymentMode::Cash, total)], g - total, Paise::ZERO))
+        }
+        1 => Ok((vec![(PaymentMode::Upi, total)], Paise::ZERO, Paise::ZERO)),
+        2 => Ok((vec![(PaymentMode::Card, total)], Paise::ZERO, Paise::ZERO)),
+        _ => {
+            let parse = |s: SharedString| -> Result<Paise, String> { if s.trim().is_empty() { Ok(Paise::ZERO) } else { Paise::parse(&s).map_err(|e| e.to_string()) } };
+            let cash = parse(ui_bill.get_split_cash())?;
+            let upi = parse(ui_bill.get_split_upi())?;
+            let card = parse(ui_bill.get_split_card())?;
+            let paid = cash + upi + card;
+            if paid > total {
+                return Err(format!("The payments add up to more than {}", total.format_inr()));
+            }
+            let pays = vec![(PaymentMode::Cash, cash), (PaymentMode::Upi, upi), (PaymentMode::Card, card)].into_iter().filter(|(_, a)| a.0 > 0).collect();
+            Ok((pays, Paise::ZERO, total - paid))
+        }
+    }
+}
+
+/// The UPI IDs this person may take money on, for the counter's "UPI to" menu.
+fn refresh_upi_choices(ctx: &Shared, st: &State) {
+    let user = ctx.actor();
+    let choices = ctx.store.borrow().upi_choices(&user).unwrap_or_default();
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    let ids: Vec<i64> = choices.iter().map(|u| u.id).collect();
+    if ids != st.borrow().upi_ids {
+        b.set_upi_index(0);
+    }
+    b.set_upi_ready(!choices.is_empty());
+    b.set_upi_choices(fmt::strings(choices.iter().map(|u| u.label())));
+    st.borrow_mut().upi_ids = ids;
+}
+
+/// The UPI ID chosen in the "UPI to" menu.
+fn chosen_upi(ctx: &Shared, st: &State) -> Option<i64> {
+    let i = ctx.ui().global::<Bill>().get_upi_index().max(0) as usize;
+    st.borrow().upi_ids.get(i).copied()
+}
+
+/// The saved customer on the bill, if any: picked, or found by their mobile number.
+fn bill_customer(ctx: &Shared, st: &State) -> Option<i64> {
+    let c = st.borrow().cart.customer.clone()?;
+    c.id.or_else(|| ctx.store.borrow().customer_by_phone(&c.phone).ok().flatten().map(|x| x.id))
+}
+
+/// The counter card for the bill's customer (Customers PRD §4), worked out once per customer.
+fn refresh_card(ctx: &Shared, st: &State) {
+    let id = bill_customer(ctx, st);
+    let cached = st.borrow().card.as_ref().map(|(i, _)| *i);
+    if id != cached {
+        let card = id.and_then(|i| ctx.store.borrow().counter_card(i).ok().map(|c| (i, c)));
+        st.borrow_mut().card = card;
+    }
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    let s = st.borrow();
+    let (lines, ask) = match &s.card {
+        Some((_, c)) => (c.lines.iter().map(|l| crate::ListRow { title: l.text.clone().into(), kind: l.kind.clone().into(), ..Default::default() }).collect(), c.ask_offers),
+        None => (vec![], false),
+    };
+    b.set_card_lines(fmt::model(lines));
+    b.set_card_ask(ask);
+    let owes = id.and_then(|i| ctx.store.borrow().customer(i).ok()).is_some_and(|c| c.dues.0 > 0);
+    b.set_card_dues(owes);
+}
+
+/// After dues were collected at the counter: the card shows what is left.
+pub fn refresh_card_now(ctx: &Shared) {
+    let Some(st) = ctx.bill_state.borrow().clone() else { return };
+    st.borrow_mut().card = None;
+    refresh_card(ctx, &st);
+}
+
+pub fn refresh(ctx: &Shared, st: &State) {
+    refresh_upi_choices(ctx, st);
+    refresh_card(ctx, st);
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    b.set_upi_part(false);
+    let s = st.borrow();
+    b.set_flash_index(s.flash);
+    b.set_focus_tick(s.focus_tick);
+    b.set_held_count(ctx.store.borrow().held_bills().map(|h| h.len() as i32).unwrap_or(0));
+
+    match &s.cart.customer {
+        Some(c) => {
+            b.set_has_customer(true);
+            b.set_customer_label(c.name.clone().into());
+            let mut d = vec![c.phone.clone()];
+            if !c.gstin.is_empty() {
+                d.push(format!("GSTIN {}", c.gstin));
+            }
+            b.set_customer_detail(d.join(" · ").into());
+        }
+        None => {
+            b.set_has_customer(false);
+            b.set_customer_label("Walk-in customer".into());
+            b.set_customer_detail("".into());
+        }
+    }
+
+    let store = ctx.store.borrow();
+    let shortfalls = store.stock_shortfalls(&s.cart).unwrap_or_default();
+    let preview = if s.cart.is_empty() { None } else { Some(store.preview_sale(&s.cart)) };
+    let low = if matches!(preview, Some(Ok(_))) { store.below_floor(&s.cart).unwrap_or_default() } else { vec![] };
+    let owner = ctx.is_owner();
+    // Scheduled sales on today: each line says its sale, or why a matching sale is not on it.
+    let sales = if s.cart.is_empty() { vec![] } else { store.sales_on_bill(&s.cart).unwrap_or_default() };
+    let mut rows = Vec::with_capacity(s.cart.lines.len());
+    for (i, l) in s.cart.lines.iter().enumerate() {
+        let (name, detail) = match l.variant_id.and_then(|v| store.variant(v).ok()) {
+            Some(v) => {
+                let mut d = Vec::new();
+                if !v.size.is_empty() {
+                    d.push(format!("Size {}", v.size));
+                }
+                if !v.color.is_empty() {
+                    d.push(v.color.clone());
+                }
+                d.push(v.sku.clone());
+                (v.product_name, d.join(" · "))
+            }
+            None => (l.description.clone(), if l.is_service { "Stitching service".into() } else { String::new() }),
+        };
+        let net = match &preview {
+            Some(Ok(p)) => p.lines.get(i).map(|r| r.net).unwrap_or_default(),
+            _ => Qty(l.qty).times(Paise(l.unit_price)),
+        };
+        let short = l.variant_id.and_then(|v| shortfalls.iter().find(|x| x.variant_id == v));
+        let below = low.iter().find(|b| b.line == i);
+        rows.push(BillRow {
+            index: i as i32,
+            name: name.into(),
+            detail: detail.into(),
+            qty: Qty(l.qty).to_string().into(),
+            price: fmt::money_short(Paise(l.unit_price)),
+            discount: discount_text(l.discount).into(),
+            amount: fmt::money(net),
+            // An employee never sees the safe price or the shop's cost in a number (Users and
+            // Access PRD §7).
+            note: match (short, below, sales.get(i)) {
+                // Only the reason: the banner under the list says the owner's PIN is needed.
+                (Some(x), _, _) if !x.on_hand.is_positive() => "None in stock".to_string(),
+                (Some(x), _, _) => format!("Only {} in stock", x.on_hand),
+                (None, Some(_), _) if !owner => "Price too low".to_string(),
+                (None, Some(b), _) => format!("Below safe price {}", b.floor.format_inr()),
+                (None, None, Some(sale)) if !owner && sale.note.contains("safe price") => format!("{}: not on this item at this price", sale.note.split(':').next().unwrap_or("The sale").trim_start_matches("Not in the ")),
+                (None, None, Some(sale)) if !sale.note.is_empty() => sale.note.clone(),
+                _ => String::new(),
+            }
+            .into(),
+            warn: short.is_some() || below.is_some(),
+            sale: short.is_none() && below.is_none() && sales.get(i).is_some_and(|x| x.applied.is_some()),
+            service: l.is_service,
+        });
+    }
+    // The lines stay the same rows while only their numbers change, so a quantity or discount
+    // box keeps the keyboard after Enter or an arrow key (Nav).
+    b.set_rows(fmt::keep_rows(b.get_rows(), rows));
+    let items: Qty = s.cart.lines.iter().map(|l| Qty(l.qty)).sum();
+    b.set_item_count(items.to_string().into());
+
+    let mut message = String::new();
+    let mut can_finish = !s.cart.is_empty();
+    // The GST lines follow the shop's scheme on an empty bill too (the user, 2026-11-30: a new
+    // bill under Composition showed CGST and SGST until the first item).
+    b.set_charges_gst(ctx.store.borrow().company().map(|c| c.scheme.charges_gst()).unwrap_or(true));
+    match &preview {
+        Some(Ok(p)) => {
+            let t = &p.totals;
+            b.set_gross(fmt::money(t.gross));
+            b.set_discount(if t.discount.is_zero() { "–".into() } else { format!("−{}", t.discount.format_inr()).into() });
+            b.set_taxable(fmt::money(t.taxable));
+            b.set_cgst(fmt::money(t.cgst));
+            b.set_sgst(fmt::money(t.sgst));
+            b.set_igst(fmt::money(t.igst));
+            b.set_inter_state(!t.igst.is_zero());
+            b.set_round_off(fmt::money(t.round_off));
+            let (credit, before, to_pay) = settle(ctx, &s, t.grand_total);
+            b.set_total(fmt::money_short(to_pay));
+            b.set_new_items_total(fmt::money_short(t.grand_total));
+            b.set_credit_applied(if credit.0 > 0 { format!("−{}", credit.format_inr()).into() } else { "".into() });
+            b.set_paid_before(if s.editing.is_some() { format!("−{}", before.format_inr()).into() } else { "".into() });
+            let available: Paise = bill_credits(ctx, &s.cart).iter().map(|c| c.left()).sum();
+            let left = available - credit;
+            let named = retail_store::sales::names_customer(&s.cart);
+            b.set_credit_left(if left.0 > 0 && named {
+                format!("{} of the credit stays as {}'s credit for next time.", left.format_inr(), s.cart.customer.as_ref().map(|c| c.name.as_str()).unwrap_or("the customer")).into()
+            } else {
+                "".into()
+            });
+            if left.0 > 0 && !named {
+                message = format!(
+                    "The exchange credit is {} more than this bill. Add items worth {} more, or add the customer's name and mobile to keep it as their credit.",
+                    left.format_inr(),
+                    left.format_inr()
+                );
+                can_finish = false;
+            }
+            if available.0 > 0 && retail_store::sales::has_hand_discount(&s.cart) {
+                message = "An exchange bill takes no hand discount. Take the discount off to finish.".into();
+                can_finish = false;
+            }
+            let give_back = s.editing.as_ref().map(|e| e.paid_before - before).unwrap_or(Paise::ZERO);
+            match payments(&b, to_pay) {
+                Ok((pays, change, due)) => {
+                    b.set_upi_part(pays.iter().any(|(m, a)| *m == PaymentMode::Upi && a.0 > 0));
+                    b.set_change_text(if give_back.0 > 0 {
+                        format!("Give back {} (the bill now costs less than was paid)", give_back.format_inr()).into()
+                    } else if change.0 > 0 {
+                        format!("Give back {}", change.format_inr()).into()
+                    } else {
+                        "".into()
+                    });
+                    b.set_due_text(if due.0 > 0 { format!("{} will be due", due.format_inr()).into() } else { "".into() });
+                    if due.0 > 0 && s.cart.customer.is_none() {
+                        message = "To leave money due, add the customer's name and mobile number first.".into();
+                        can_finish = false;
+                    }
+                }
+                Err(e) => {
+                    message = e;
+                    can_finish = false;
+                    b.set_change_text("".into());
+                    b.set_due_text("".into());
+                }
+            }
+        }
+        Some(Err(e)) => {
+            message = e.to_string();
+            can_finish = false;
+        }
+        None => {
+            for set in [Bill::set_gross, Bill::set_taxable, Bill::set_cgst, Bill::set_sgst, Bill::set_igst, Bill::set_round_off] {
+                set(&b, "₹0.00".into());
+            }
+            b.set_discount("–".into());
+            b.set_total("₹0".into());
+            b.set_change_text("".into());
+            b.set_due_text("".into());
+            b.set_inter_state(false);
+        }
+    }
+    if message.is_empty() && (!shortfalls.is_empty() || !low.is_empty()) {
+        b.set_message_kind("warning".into());
+        message = if !shortfalls.is_empty() && !low.is_empty() {
+            "Some items are not in stock, and a discount goes below the safe price. Finishing the bill will ask for the owner's PIN.".into()
+        } else if !shortfalls.is_empty() {
+            "Some items are not in stock. Finishing the bill will ask for the owner's PIN.".into()
+        } else {
+            "A discount goes below the safe price (cost plus the owner's minimum margin). Finishing will ask for the owner's PIN.".into()
+        };
+    } else {
+        b.set_message_kind(if can_finish || s.cart.is_empty() { "info".into() } else { "danger".into() });
+    }
+    b.set_message(message.into());
+    b.set_can_finish(can_finish);
+    let credits = bill_credits(ctx, &s.cart);
+    b.set_exchanges(fmt::model(
+        credits
+            .iter()
+            .map(|c| crate::ExchangeRow {
+                id: c.id as i32,
+                number: c.number.clone().into(),
+                from: if c.from_bill.is_empty() { format!("{} · returned without a bill", c.number) } else { format!("{} · from bill {}", c.number, c.from_bill) }.into(),
+                items: c.items.clone().into(),
+                amount: format!("−{}", c.left().format_inr()).into(),
+                can_undo: c.can_undo,
+            })
+            .collect(),
+    ));
+    if credits.is_empty() || s.cart.is_empty() {
+        b.set_credit_applied("".into());
+        b.set_credit_left("".into());
+    }
+    if s.editing.is_none() || s.cart.is_empty() {
+        b.set_paid_before("".into());
+    }
+    b.set_editing(s.editing.as_ref().map(|e| format!("Editing bill {} · {} paid on it already", e.number, e.paid_before.format_inr())).unwrap_or_default().into());
+    // The customer's own credit from an earlier exchange, not yet on this bill.
+    let theirs: Vec<_> = if s.editing.is_some() {
+        vec![]
+    } else {
+        bill_customer(ctx, st).and_then(|id| ctx.store.borrow().open_credits(Some(id)).ok()).unwrap_or_default().into_iter().filter(|c| !s.cart.credits.contains(&c.id)).collect()
+    };
+    b.set_customer_credit(if theirs.is_empty() {
+        "".into()
+    } else {
+        let total: Paise = theirs.iter().map(|c| c.left()).sum();
+        let numbers: Vec<&str> = theirs.iter().map(|c| c.number.as_str()).collect();
+        format!("{} has {} credit from an earlier exchange ({}).", theirs[0].customer_name, total.format_inr(), numbers.join(", ")).into()
+    });
+}
+
+fn bump_focus(st: &State) {
+    st.borrow_mut().focus_tick += 1;
+}
+
+/// The keyboard goes back to the scan box, and not where a box was sending it (Nav).
+fn stay_on_scan(ctx: &Shared, st: &State) {
+    ctx.ui().global::<crate::Nav>().set_target("".into());
+    bump_focus(st);
+}
+
+/// A barcode scanned while the keyboard was in a quantity or discount box (six or more letters
+/// and digits, which no quantity or discount is): the item goes on the bill as if scanned in
+/// the scan box, and the box keeps its number.
+fn scanned_into_box(ctx: &Shared, st: &State, text: &str) -> bool {
+    let t = &*tidy_scan(text);
+    let n = t.chars().count();
+    let barcode = n >= 6 && t.chars().all(|c| c.is_ascii_alphanumeric());
+    if !barcode && !t.contains("://") && n <= 12 {
+        return false;
+    }
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    // The lines are made again, so the box shows its own number, not the code.
+    b.set_rows(fmt::model(vec![]));
+    stay_on_scan(ctx, st);
+    refresh(ctx, st);
+    b.invoke_scan(t.into());
+    true
+}
+
+fn add_variant(ctx: &Shared, st: &State, v: &VariantInfo) {
+    {
+        let mut s = st.borrow_mut();
+        if let Some(i) = s.cart.lines.iter().position(|l| l.variant_id == Some(v.variant_id) && !l.is_service) {
+            s.cart.lines[i].qty += Qty::ONE.0;
+            s.flash = i as i32;
+        } else {
+            s.cart.lines.push(CartLine {
+                variant_id: Some(v.variant_id),
+                description: v.display_name(),
+                hsn: v.hsn.clone(),
+                is_service: false,
+                unit_price: v.price.0,
+                qty: Qty::ONE.0,
+                discount: CartDiscount::None,
+                rate_override_bps: v.rate_override_bps,
+            });
+            s.flash = s.cart.lines.len() as i32 - 1;
+        }
+        s.focus_tick += 1;
+    }
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    b.set_scan_text("".into());
+    b.set_results(fmt::model(vec![]));
+    b.set_result_index(0);
+    refresh(ctx, st);
+    // Clear the highlight after a moment, without moving anything.
+    let (c, s2) = (ctx.clone(), st.clone());
+    slint::Timer::single_shot(Duration::from_millis(900), move || {
+        s2.borrow_mut().flash = -1;
+        c.ui().global::<Bill>().set_flash_index(-1);
+    });
+}
+
+fn reset(ctx: &Shared, st: &State) {
+    {
+        let mut s = st.borrow_mut();
+        s.cart = Cart::default();
+        s.editing = None;
+        s.client_key = new_client_key();
+        s.focus_tick += 1;
+    }
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    b.set_scan_text("".into());
+    b.set_results(fmt::model(vec![]));
+    b.set_cash_given("".into());
+    b.set_split_cash("".into());
+    b.set_split_upi("".into());
+    b.set_split_card("".into());
+    b.set_pay_mode(0);
+    b.set_bill_discount("".into());
+    b.set_discount_open(false);
+    b.set_reason_index(0);
+    clear_customer_box(&b, st);
+    b.set_walk_in(false);
+    b.set_ask_who(false);
+    refresh(ctx, st);
+}
+
+/// The customer bar's box, empty again: no list, no new customer.
+fn clear_customer_box(b: &Bill, st: &State) {
+    st.borrow_mut().cust_found.clear();
+    b.set_cust_search("".into());
+    b.set_cust_matches(fmt::model(vec![]));
+    b.set_cust_note("".into());
+    b.set_cust_new(false);
+    b.set_cust_error("".into());
+}
+
+/// How a found customer reads in the customer bar's list.
+fn customer_choice(c: &retail_store::parties::Customer) -> String {
+    if c.phone.is_empty() { c.name.clone() } else { format!("{} · {}", c.name, c.phone) }
+}
+
+/// The customer a choice on the customer bar's list names ("Priya Rao · 9845077665"): one of
+/// those found, or, should the list have changed meanwhile, the customer with that mobile.
+fn chosen_customer(ctx: &Shared, st: &State, value: &str) -> Option<retail_store::parties::Customer> {
+    if let Some(x) = st.borrow().cust_found.iter().find(|x| customer_choice(x) == value) {
+        return Some(x.clone());
+    }
+    let phone = normalize_phone(value.rsplit(" · ").next().unwrap_or(""));
+    if phone.len() != 10 || !value.contains(" · ") {
+        return None;
+    }
+    ctx.store.borrow().customer_by_phone(&phone).ok().flatten()
+}
+
+/// What is typed in the customer bar is a mobile number, or digits scanned there.
+fn all_digits(t: &str) -> bool {
+    !t.is_empty() && t.chars().all(|ch| ch.is_ascii_digit() || matches!(ch, ' ' | '+' | '-'))
+}
+
+/// Puts the customer in Bill's cust- boxes on the bill (the details window, the customer
+/// bar's pick and its new customer): their name is needed, the mobile is 10 digits or none,
+/// and a GSTIN gives their state. False with the reason in `cust-error`.
+fn use_customer(ctx: &Shared, st: &State) -> bool {
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    let phone = normalize_phone(&b.get_cust_phone());
+    let name = b.get_cust_name().trim().to_string();
+    let gstin = b.get_cust_gstin().trim().to_ascii_uppercase();
+    if name.is_empty() {
+        b.set_cust_error("Enter the customer's name".into());
+        return false;
+    }
+    if !phone.is_empty() && phone.len() != 10 {
+        b.set_cust_error("Enter a 10-digit mobile number".into());
+        return false;
+    }
+    let state = if gstin.is_empty() {
+        String::new()
+    } else {
+        match validate_gstin(&gstin) {
+            Ok(st) => st,
+            Err(e) => {
+                b.set_cust_error(e.into());
+                return false;
+            }
+        }
+    };
+    let existing = if phone.len() == 10 { ctx.store.borrow().customer_by_phone(&phone).ok().flatten() } else { None };
+    st.borrow_mut().cart.customer = Some(CartCustomer { id: existing.map(|e| e.id), name, phone, gstin, state_code: state });
+    b.set_customer_open(false);
+    clear_customer_box(&b, st);
+    b.set_walk_in(false);
+    b.set_ask_who(false);
+    stay_on_scan(ctx, st);
+    bump_focus(st);
+    refresh(ctx, st);
+    true
+}
+
+/// A customer found in the customer bar goes on the bill.
+fn pick_customer(ctx: &Shared, st: &State, c: &retail_store::parties::Customer) {
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    b.set_cust_phone(c.phone.clone().into());
+    b.set_cust_name(c.name.clone().into());
+    b.set_cust_gstin(c.gstin.clone().into());
+    use_customer(ctx, st);
+}
+
+/// Finishes the bill. With `with_qr`, the UPI part is printed on the receipt as a QR and
+/// waits until the cashier sees it arrive (UPI QR PRD §5.2); otherwise UPI was received.
+fn finalize(ctx: &Shared, st: &State, stock_override: Option<OwnerOverride>, with_qr: bool) {
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    let cart = st.borrow().cart.clone();
+    let total = match ctx.store.borrow().preview_sale(&cart) {
+        Ok(p) => p.totals.grand_total,
+        Err(e) => return ctx.error(&e),
+    };
+    let (_, _, to_pay) = settle(ctx, &st.borrow(), total);
+    let editing = st.borrow().editing.clone();
+    let (mut pays, change, _due) = match payments(&b, to_pay) {
+        Ok(x) => x,
+        Err(e) => return ctx.toast(e, "danger"),
+    };
+    let upi_waiting: Paise = if with_qr { pays.iter().filter(|(m, _)| *m == PaymentMode::Upi).map(|(_, a)| *a).sum() } else { Paise::ZERO };
+    if with_qr {
+        pays.retain(|(m, _)| *m != PaymentMode::Upi);
+    }
+    let upi_id = chosen_upi(ctx, st);
+    let key = {
+        let mut s = st.borrow_mut();
+        if s.client_key.is_empty() {
+            s.client_key = new_client_key();
+        }
+        s.client_key.clone()
+    };
+    // The store works out the exchange credit and what was paid before.
+    let co = Checkout { upi_id, upi_waiting, payments: pays, client_key: key, stock_override: stock_override.clone(), tailoring_order_id: None, advance_applied: Paise::ZERO };
+    let user = ctx.actor();
+    let (result, given_back) = match &editing {
+        Some(e) => match ctx.store.borrow_mut().edit_bill(&e.owner, e.invoice_id, &cart, &co, "") {
+            Ok(r) => (Ok(r.sale), r.given_back.iter().map(|(_, a)| *a).sum::<Paise>()),
+            Err(err) => (Err(err), Paise::ZERO),
+        },
+        None => (ctx.store.borrow_mut().finalize_sale(&user, &cart, &co), Paise::ZERO),
+    };
+    match result {
+        Ok(sale) => {
+            let sale = if editing.is_some() { FinalizedSale { number: format!("{} (changed)", sale.number), ..sale } } else { sale };
+            b.set_done_number(format!("Bill number {}", sale.number).into());
+            b.set_done_total(fmt::money_short(sale.total));
+            b.set_done_change(if change.0 > 0 { format!("Give back {}", change.format_inr()).into() } else { "".into() });
+            b.set_done_due(if sale.due.0 > 0 { format!("{} is due", sale.due.format_inr()).into() } else { "".into() });
+            match crate::upi::wait_for_invoice(ctx, sale.invoice_id) {
+                Some(w) => {
+                    b.set_done_wait_id(w.id as i32);
+                    b.set_done_waiting(format!("Waiting for {} by UPI", w.left.format_inr()).into());
+                }
+                None => {
+                    b.set_done_wait_id(0);
+                    b.set_done_waiting("".into());
+                }
+            }
+            if given_back.0 > 0 {
+                b.set_done_change(format!("Give back {} (the bill now costs less than was paid)", (given_back + change).format_inr()).into());
+            }
+            let printed = with_qr.then_some(sale.invoice_id);
+            st.borrow_mut().last_sale = Some(sale);
+            b.set_finished(true);
+            reset(ctx, st);
+            crate::home::refresh_badges(ctx);
+            crate::upi::refresh_waiting(ctx);
+            if let Some(id) = printed {
+                crate::print::print_invoice(ctx, id, "thermal");
+            }
+        }
+        Err(StoreError::NeedsApproval(msg)) if stock_override.is_none() => {
+            let (c, s2) = (ctx.clone(), st.clone());
+            ctx.ask_owner_pin(
+                &format!("Owner approval: {msg}"),
+                "Why does the owner approve this bill?",
+                move |c2, owner, reason| {
+                    let _ = c;
+                    finalize(c2, &s2, Some(OwnerOverride { owner, reason }), with_qr);
+                },
+            );
+        }
+        Err(e) => ctx.error(&e),
+    }
+}
+
+pub fn wire(ctx: &Shared) -> State {
+    let st: State = Rc::new(RefCell::new(BillState { client_key: new_client_key(), flash: -1, ..Default::default() }));
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    b.set_reasons(fmt::strings(DISCOUNT_REASONS.iter().map(|s| s.to_string())));
+
+    let s2 = st.clone();
+    ctx.on_page("bill", move |c| {
+        bump_focus(&s2);
+        refresh(c, &s2);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_search_changed(move |text| {
+        let ui = c.ui();
+        let b = ui.global::<Bill>();
+        let t = text.trim();
+        // Scanners type digits, and long QR codes, very fast; wait for Enter instead of searching
+        // each character.
+        if t.chars().count() < 2 || t.chars().all(|ch| ch.is_ascii_digit()) || t.contains("://") || t.chars().count() > 40 {
+            b.set_results(fmt::model(vec![]));
+            return;
+        }
+        let found = c.store.borrow().search_variants(t, 30).unwrap_or_default();
+        b.set_results(fmt::model(found.iter().map(search_row).collect()));
+        b.set_result_index(0);
+        let _ = &s;
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_scan(move |code| {
+        let code = tidy_scan(&code);
+        if code.is_empty() {
+            return;
+        }
+        let found = c.store.borrow().find_by_code(&code);
+        match found {
+            Ok(Some(v)) => add_variant(&c, &s, &v),
+            Ok(None) => {
+                let ui = c.ui();
+                let b = ui.global::<Bill>();
+                // A barcode or a maker's QR code the shop does not have yet: offer to keep it.
+                if (code.chars().all(|ch| ch.is_ascii_alphanumeric()) && code.len() >= 6) || looks_scanned(&code) {
+                    s.borrow_mut().unknown_code = code.clone();
+                    b.set_unknown_code(fmt::short_code(&code).into());
+                    b.set_unknown_search("".into());
+                    b.set_unknown_results(fmt::model(vec![]));
+                    b.set_unknown_open(true);
+                    b.set_scan_text("".into());
+                } else {
+                    c.toast(format!("No item matches \"{code}\". Try fewer letters, or check the spelling."), "danger");
+                }
+            }
+            Err(e) => c.error(&e),
+        }
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_pick_result(move |id| {
+        let v = c.store.borrow().variant(id as i64);
+        match v {
+            Ok(v) => add_variant(&c, &s, &v),
+            Err(e) => c.error(&e),
+        }
+    });
+
+    // The quantity box: Enter or an arrow key keeps the number, and the keyboard goes where the
+    // box said (Nav), or back to the scan box when the line is gone.
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_set_qty(move |idx, text| {
+        if scanned_into_box(&c, &s, &text) {
+            return;
+        }
+        match Qty::parse(&text) {
+            Ok(q) if q.is_positive() => {
+                if let Some(l) = s.borrow_mut().cart.lines.get_mut(idx as usize) {
+                    if q.0 < l.qty {
+                        note_removed(&c, l, Qty(l.qty - q.0));
+                    }
+                    l.qty = q.0;
+                }
+            }
+            Ok(_) => {
+                {
+                    let mut b = s.borrow_mut();
+                    if (idx as usize) < b.cart.lines.len() {
+                        let gone = b.cart.lines.remove(idx as usize);
+                        note_removed(&c, &gone, Qty(gone.qty));
+                    }
+                }
+                stay_on_scan(&c, &s);
+            }
+            Err(e) => {
+                // The keyboard stays in the box to put it right.
+                c.ui().global::<crate::Nav>().set_target("".into());
+                c.toast(e.to_string(), "danger");
+            }
+        }
+        refresh(&c, &s);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_step_qty(move |idx, delta| {
+        {
+            let mut b = s.borrow_mut();
+            if let Some(l) = b.cart.lines.get_mut(idx as usize) {
+                let next = l.qty + delta as i64 * 1000;
+                if next < l.qty {
+                    note_removed(&c, l, Qty(l.qty - next.max(0)));
+                }
+                if next <= 0 {
+                    b.cart.lines.remove(idx as usize);
+                } else {
+                    l.qty = next;
+                }
+            }
+        }
+        refresh(&c, &s);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_set_discount(move |idx, text| {
+        if scanned_into_box(&c, &s, &text) {
+            return;
+        }
+        match parse_discount(&text) {
+            Ok(d) => {
+                if let Some(l) = s.borrow_mut().cart.lines.get_mut(idx as usize) {
+                    l.discount = d;
+                }
+                if d != CartDiscount::None {
+                    let ui = c.ui();
+                    let b = ui.global::<Bill>();
+                    if s.borrow().cart.discount_reason.is_empty() {
+                        s.borrow_mut().cart.discount_reason = DISCOUNT_REASONS[b.get_reason_index().max(0) as usize].into();
+                    }
+                }
+            }
+            Err(e) => {
+                c.ui().global::<crate::Nav>().set_target("".into());
+                c.toast(e, "danger");
+            }
+        }
+        refresh(&c, &s);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_remove(move |idx| {
+        {
+            let mut b = s.borrow_mut();
+            if (idx as usize) < b.cart.lines.len() {
+                let gone = b.cart.lines.remove(idx as usize);
+                note_removed(&c, &gone, Qty(gone.qty));
+            }
+        }
+        bump_focus(&s);
+        refresh(&c, &s);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_clear(move || {
+        reset(&c, &s);
+        c.toast("Bill cleared", "success");
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_payment_changed(move || refresh(&c, &s));
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_apply_discount(move || {
+        let ui = c.ui();
+        let b = ui.global::<Bill>();
+        let reason = DISCOUNT_REASONS[b.get_reason_index().max(0) as usize].to_string();
+        let parsed = parse_discount(&b.get_bill_discount());
+        let subtotal: Paise = {
+            let st = s.borrow();
+            match c.store.borrow().preview_sale(&Cart { bill_discount: 0, ..st.cart.clone() }) {
+                Ok(p) => p.totals.net,
+                Err(_) => Paise::ZERO,
+            }
+        };
+        match parsed {
+            Ok(d) => {
+                let amount = match d {
+                    CartDiscount::None => Paise::ZERO,
+                    CartDiscount::Percent(bps) => subtotal.mul_bps(bps),
+                    CartDiscount::Amount(p) => Paise(p),
+                };
+                if amount > subtotal {
+                    c.toast("The discount is more than the bill", "danger");
+                    return;
+                }
+                let mut st = s.borrow_mut();
+                st.cart.bill_discount = amount.0;
+                if amount.0 > 0 {
+                    st.cart.discount_reason = reason;
+                }
+            }
+            Err(e) => {
+                c.toast(e, "danger");
+                return;
+            }
+        }
+        bump_focus(&s);
+        refresh(&c, &s);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_finish(move || finalize(&c, &s, None, false));
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_print_with_qr(move || finalize(&c, &s, None, true));
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_show_qr(move || {
+        let ui = c.ui();
+        let b = ui.global::<Bill>();
+        let cart = s.borrow().cart.clone();
+        let total = match c.store.borrow().preview_sale(&cart) {
+            Ok(p) => p.totals.grand_total,
+            Err(e) => return c.error(&e),
+        };
+        let (_, _, to_pay) = settle(&c, &s.borrow(), total);
+        let upi: Paise = match payments(&b, to_pay) {
+            Ok((pays, _, _)) => pays.iter().filter(|(m, _)| *m == PaymentMode::Upi).map(|(_, a)| *a).sum(),
+            Err(e) => return c.toast(e, "danger"),
+        };
+        let shop = c.store.borrow().company().map(|co| co.name).unwrap_or_default();
+        let req = c.store.borrow().upi_request_for(chosen_upi(&c, &s), upi, &format!("Bill at {shop}"), "");
+        match req {
+            Ok(Some(req)) => crate::upi::show_qr(
+                &c,
+                &req,
+                "counter",
+                "Customer scans to pay",
+                "Turn the screen to the customer. When the money shows on the shop's phone (the bank's app or SMS), not the customer's, press UPI received.",
+            ),
+            Ok(None) => c.toast("Set up the shop's UPI ID in Settings first", "danger"),
+            Err(e) => c.error(&e),
+        }
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    ui.global::<crate::Upi>().on_qr_finish(move || {
+        c.ui().global::<crate::Upi>().set_qr_open(false);
+        finalize(&c, &s, None, false);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_new_bill(move || {
+        c.ui().global::<Bill>().set_finished(false);
+        reset(&c, &s);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_hold(move || {
+        let cart = s.borrow().cart.clone();
+        if cart.is_empty() {
+            return;
+        }
+        let r = c.store.borrow_mut().hold_bill(&c.actor(), "", &cart);
+        match r {
+            Ok(_) => {
+                reset(&c, &s);
+                c.toast("Bill held. Open it again from Held bills.", "success");
+            }
+            Err(e) => c.error(&e),
+        }
+    });
+
+    let c = ctx.clone();
+    b.on_open_held(move || {
+        let held = c.store.borrow().held_bills().unwrap_or_default();
+        let ui = c.ui();
+        let b = ui.global::<Bill>();
+        b.set_held(fmt::model(held.into_iter().map(|h| Choice { id: h.id as i32, label: held_label(&h).into() }).collect()));
+        b.set_held_open(true);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_resume(move |id| {
+        let current = s.borrow().cart.clone();
+        if !current.is_empty() {
+            let _ = c.store.borrow_mut().hold_bill(&c.actor(), "", &current);
+        }
+        let r = c.store.borrow_mut().resume_bill(id as i64);
+        match r {
+            Ok(cart) => {
+                {
+                    let mut st = s.borrow_mut();
+                    st.cart = cart;
+                    st.client_key = new_client_key();
+                    st.focus_tick += 1;
+                }
+                c.ui().global::<Bill>().set_held_open(false);
+                refresh(&c, &s);
+                if !current.is_empty() {
+                    c.toast("The bill you were on is now held", "success");
+                }
+            }
+            Err(e) => c.error(&e),
+        }
+    });
+
+    // Dues collected from the counter card, in the same window as Customers (§6.1).
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_card_collect(move || {
+        if let Some(id) = bill_customer(&c, &s) {
+            c.ui().global::<crate::People>().invoke_collect(id as i32);
+        }
+    });
+
+    // Customer
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_open_customer(move || {
+        let ui = c.ui();
+        let b = ui.global::<Bill>();
+        let cur = s.borrow().cart.customer.clone().unwrap_or_default();
+        b.set_cust_phone(cur.phone.into());
+        b.set_cust_name(cur.name.into());
+        b.set_cust_gstin(cur.gstin.into());
+        b.set_cust_error("".into());
+        b.set_cust_found("".into());
+        b.set_customer_open(true);
+    });
+
+    let c = ctx.clone();
+    b.on_customer_phone_changed(move |phone| {
+        let ui = c.ui();
+        let b = ui.global::<Bill>();
+        let p = normalize_phone(&phone);
+        if p.len() == 10 {
+            if let Ok(Some(cust)) = c.store.borrow().customer_by_phone(&p) {
+                b.set_cust_name(cust.name.clone().into());
+                b.set_cust_gstin(cust.gstin.clone().into());
+                let mut note = "Existing customer".to_string();
+                if cust.dues.0 > 0 {
+                    note.push_str(&format!(" · owes {}", cust.dues.format_inr()));
+                }
+                if cust.advance.0 > 0 {
+                    note.push_str(&format!(" · stitching advance {}", cust.advance.format_inr()));
+                }
+                b.set_cust_found(note.into());
+                return;
+            }
+        }
+        b.set_cust_found("".into());
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_customer_save(move || {
+        use_customer(&c, &s);
+    });
+
+    // The customer bar (the user, 2026-12-01): typing finds customers by mobile or name; a
+    // whole mobile no customer has offers to add them there with a name.
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_customer_typed(move |text| {
+        let ui = c.ui();
+        let b = ui.global::<Bill>();
+        let t = text.trim();
+        b.set_cust_error("".into());
+        if t.is_empty() {
+            clear_customer_box(&b, &s);
+            return;
+        }
+        // A choice taken from the list comes here first, just before `customer-picked`: it is
+        // no new search, and searching for it would empty the list the pick is looked up in
+        // (the shop, 2026-12-03: a customer picked from the list never went on the bill, so
+        // Finish and Print with QR kept asking who the bill was for).
+        if s.borrow().cust_found.iter().any(|x| customer_choice(x) == t) {
+            return;
+        }
+        let digits = all_digits(t);
+        let search = if digits { normalize_phone(t) } else { t.to_string() };
+        let found: Vec<_> = c.store.borrow().customers(&search, false).unwrap_or_default().into_iter().take(6).collect();
+        b.set_cust_matches(fmt::model(
+            found.iter().map(|x| Suggestion { value: customer_choice(x).into(), note: if x.dues.0 > 0 { format!("owes {}", x.dues.format_inr()).into() } else { "".into() } }).collect(),
+        ));
+        let whole = digits && search.len() == 10;
+        let new = whole && !found.iter().any(|x| x.phone == search);
+        b.set_cust_new(new);
+        if new {
+            b.set_cust_phone(search.clone().into());
+            b.set_cust_gstin("".into());
+        }
+        b.set_cust_note(if !found.is_empty() || new {
+            "".into()
+        } else if digits {
+            "No customer has this number yet. Type all 10 digits to add them.".into()
+        } else {
+            "No customer by this name. Type their mobile number to add them.".into()
+        });
+        s.borrow_mut().cust_found = found;
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_customer_picked(move |value| {
+        if let Some(x) = chosen_customer(&c, &s, &value) {
+            pick_customer(&c, &s, &x);
+        }
+    });
+
+    // Enter in the customer bar's box: a mobile already known puts that customer on the bill,
+    // a new one goes on to their name, and part of a name only one customer has takes them.
+    // Digits that are no mobile were scanned there: they go on the bill as an item.
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_customer_enter(move |text| {
+        let ui = c.ui();
+        let b = ui.global::<Bill>();
+        let t = text.trim().to_string();
+        if t.is_empty() {
+            return;
+        }
+        if let Some(x) = chosen_customer(&c, &s, &t) {
+            pick_customer(&c, &s, &x);
+            return;
+        }
+        let digits = all_digits(&t);
+        let phone = normalize_phone(&t);
+        if digits && phone.len() == 10 {
+            let known = c.store.borrow().customer_by_phone(&phone).ok().flatten();
+            match known {
+                Some(x) => pick_customer(&c, &s, &x),
+                None => ui.global::<crate::Nav>().invoke_go("bill-cust-name".into()),
+            }
+            return;
+        }
+        let only = {
+            let st = s.borrow();
+            if st.cust_found.len() == 1 { st.cust_found.first().cloned() } else { None }
+        };
+        if let Some(x) = only {
+            pick_customer(&c, &s, &x);
+        } else if digits {
+            clear_customer_box(&b, &s);
+            stay_on_scan(&c, &s);
+            b.invoke_scan(t.into());
+        }
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_customer_add(move || {
+        use_customer(&c, &s);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_card_offers(move |yes| {
+        let Some(id) = bill_customer(&c, &s) else { return };
+        let user = c.actor();
+        let r = c.store.borrow_mut().set_offers(&user, id, yes);
+        match r {
+            Ok(()) => c.toast(if yes { "Noted: OK to send offers" } else { "Noted: no offers" }, "success"),
+            Err(e) => c.error(&e),
+        }
+        s.borrow_mut().card = None;
+        bump_focus(&s);
+        refresh(&c, &s);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_customer_walkin(move || {
+        s.borrow_mut().cart.customer = None;
+        c.ui().global::<Bill>().set_customer_open(false);
+        bump_focus(&s);
+        refresh(&c, &s);
+    });
+
+    // Unknown barcode
+    let c = ctx.clone();
+    b.on_unknown_search_changed(move |t| {
+        let found = if t.trim().len() < 2 { vec![] } else { c.store.borrow().search_variants(&t, 12).unwrap_or_default() };
+        c.ui().global::<Bill>().set_unknown_results(fmt::model(found.iter().map(search_row).collect()));
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_unknown_attach(move |vid| {
+        let code = s.borrow().unknown_code.clone();
+        let user = c.actor();
+        let r = c.store.borrow_mut().attach_barcode(&user, vid as i64, &code);
+        match r {
+            Ok(()) => {
+                c.ui().global::<Bill>().set_unknown_open(false);
+                if let Ok(v) = c.store.borrow().variant(vid as i64) {
+                    drop(v.clone());
+                }
+                let v = c.store.borrow().variant(vid as i64);
+                if let Ok(v) = v {
+                    add_variant(&c, &s, &v);
+                }
+                c.toast("Barcode saved. It will scan straight away next time.", "success");
+            }
+            Err(e) => c.error(&e),
+        }
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_unknown_new_product(move || {
+        let code = s.borrow().unknown_code.clone();
+        c.ui().global::<Bill>().set_unknown_open(false);
+        let open = move |c: &Shared, by_owner: Option<retail_store::setup::User>| {
+            *c.product_by_owner.borrow_mut() = by_owner;
+            *c.pending_barcode.borrow_mut() = Some(code);
+            c.return_to_bill.set(true);
+            go(c, "product-new");
+        };
+        // Without the allowance the owner approves this one product (Users and Access PRD §5.3).
+        if crate::access::may(&c, retail_store::people::Allow::AddProducts) {
+            open(&c, None);
+        } else {
+            c.ask_owner_pin("Owner approval to add a new product", "", move |c2, owner, _| open(c2, Some(owner)));
+        }
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_print(move |kind| {
+        let sale = s.borrow().last_sale.clone();
+        if let Some(sale) = sale {
+            crate::print::print_invoice(&c, sale.invoice_id, &kind);
+        }
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_share(move || {
+        let sale = s.borrow().last_sale.clone();
+        if let Some(sale) = sale {
+            crate::print::save_invoice_pdf(&c, sale.invoice_id);
+        }
+    });
+
+    st
+}
+
+/// Pieces taken off the bill before it is finished, recorded with who (Users and Access PRD
+/// §11); a bill cleared or held is not counted.
+fn note_removed(ctx: &Shared, line: &CartLine, qty: Qty) {
+    if let Some(u) = ctx.user() {
+        let _ = ctx.store.borrow().note_line_removed(&u, line, qty);
+    }
+}
+
+/// "Bill with 3 items · held by Ravi at 14:20 when the app locked", or "Priya Rao, 2 items ·
+/// held by Ramesh at 22:00".
+fn held_label(h: &retail_store::sales::HeldBill) -> String {
+    let at = h.at.get(11..16).unwrap_or("");
+    let by = if h.by.is_empty() { String::new() } else { format!(" by {}", h.by) };
+    let when = if h.at_lock { format!("held{by} at {at} when the app locked") } else { format!("held{by} at {at}") };
+    format!("{} · {when}", h.label)
+}
+
+/// When the app locks: the bill being made is held under `by`'s name and the counter cleared,
+/// with its windows closed. Returns whether there was a bill to hold.
+pub fn hold_at_lock(ctx: &Shared, st: &State, by: &retail_store::setup::User) -> bool {
+    let cart = st.borrow().cart.clone();
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    b.set_customer_open(false);
+    b.set_unknown_open(false);
+    b.set_held_open(false);
+    ui.global::<crate::Upi>().set_qr_open(false);
+    b.set_finished(false);
+    if cart.is_empty() {
+        return false;
+    }
+    let r = ctx.store.borrow_mut().hold_bill_at_lock(by, &cart);
+    match r {
+        Ok(_) => {
+            reset(ctx, st);
+            true
+        }
+        // Kept on the counter rather than lost.
+        Err(_) => false,
+    }
+}
+
+/// Adds a just-created product to the bill (unknown-barcode → new product flow).
+pub fn add_after_new_product(ctx: &Shared, st: &State, variant_id: i64) {
+    let v = ctx.store.borrow().variant(variant_id);
+    if let Ok(v) = v {
+        add_variant(ctx, st, &v);
+    }
+}
+
+/// Replaces the bill on screen with `cart` (a cancelled bill made again). A bill already
+/// being made is held first; returns whether one was.
+pub fn load_cart(ctx: &Shared, st: &State, cart: retail_store::sales::Cart) -> bool {
+    let current = st.borrow().cart.clone();
+    let held = !current.is_empty();
+    if held {
+        let _ = ctx.store.borrow_mut().hold_bill(&ctx.actor(), "", &current);
+    }
+    {
+        let mut s = st.borrow_mut();
+        s.cart = cart;
+        s.client_key = new_client_key();
+        s.focus_tick += 1;
+    }
+    ctx.ui().global::<Bill>().set_finished(false);
+    refresh(ctx, st);
+    held
+}
+
+/// Puts an exchange credit on the bill being made. Hand discounts come off: an exchange bill
+/// takes none (the owner, 2026-11-26).
+pub fn add_credit(ctx: &Shared, st: &State, credit_id: i64) {
+    let mut dropped = false;
+    {
+        let mut s = st.borrow_mut();
+        if !s.cart.credits.contains(&credit_id) {
+            s.cart.credits.push(credit_id);
+        }
+        // The credit's customer comes onto a bill that has none yet.
+        if s.cart.customer.is_none() {
+            if let Ok(cr) = ctx.store.borrow().store_credit(credit_id) {
+                if cr.customer_id.is_some() {
+                    s.cart.customer = Some(CartCustomer { id: cr.customer_id, name: cr.customer_name.clone(), phone: cr.customer_phone.clone(), ..Default::default() });
+                }
+            }
+        }
+        if s.cart.bill_discount > 0 {
+            s.cart.bill_discount = 0;
+            dropped = true;
+        }
+        for l in &mut s.cart.lines {
+            if l.discount != CartDiscount::None {
+                l.discount = CartDiscount::None;
+                dropped = true;
+            }
+        }
+        s.focus_tick += 1;
+    }
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    b.set_finished(false);
+    b.set_bill_discount("".into());
+    b.set_discount_open(false);
+    if dropped {
+        ctx.toast("The discount came off: an exchange bill takes no hand discount", "info");
+    }
+    refresh(ctx, st);
+}
+
+/// New bill for a customer, from their page (the user, 2026-11-27: easier to use): an empty
+/// bill, or one being made with no customer yet, gets them. A bill being made for someone else
+/// is left as it is; the error says so.
+pub fn start_for_customer(ctx: &Shared, st: &State, customer_id: i64) -> Result<(), String> {
+    let c = ctx.store.borrow().customer(customer_id).map_err(|e| e.to_string())?;
+    {
+        let mut s = st.borrow_mut();
+        if let Some(e) = &s.editing {
+            return Err(format!("Bill {} is being edited. Save or drop the changes on New bill first.", e.number));
+        }
+        match &s.cart.customer {
+            Some(other) if !s.cart.lines.is_empty() && other.id != Some(customer_id) && !(other.id.is_none() && other.phone == c.phone) => {
+                let who = if other.name.trim().is_empty() { "another customer".to_string() } else { other.name.clone() };
+                return Err(format!("A bill is being made for {who}. Finish it or hold it on New bill first."));
+            }
+            _ => {}
+        }
+        s.cart.customer = Some(CartCustomer { id: Some(c.id), name: c.name, phone: c.phone, gstin: c.gstin, state_code: c.state_code });
+    }
+    bump_focus(st);
+    refresh(ctx, st);
+    Ok(())
+}
+
+/// Opens a bill on New bill for the owner to change; it keeps its number. A bill already being
+/// made is held first; returns whether one was.
+pub fn start_edit(ctx: &Shared, st: &State, invoice_id: i64, owner: retail_store::setup::User) -> Result<bool, String> {
+    let check = ctx.store.borrow().edit_check(invoice_id).map_err(|e| e.to_string())?;
+    if let Some(why) = check.blocked {
+        return Err(why);
+    }
+    let cart = ctx.store.borrow().cart_for_edit(invoice_id).map_err(|e| e.to_string())?;
+    let held = load_cart(ctx, st, cart);
+    st.borrow_mut().editing = Some(Editing { invoice_id, number: check.number, paid_before: check.paid_before, owner });
+    refresh(ctx, st);
+    Ok(held)
+}
+
+pub fn wire_credit(ctx: &Shared, st: &State) {
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_undo_exchange(move |id| {
+        let r = c.store.borrow_mut().undo_exchange(&c.actor(), id as i64);
+        match r {
+            Ok(number) => {
+                s.borrow_mut().cart.credits.retain(|x| *x != id as i64);
+                refresh(&c, &s);
+                crate::returns::refresh_credits(&c);
+                c.toast(format!("Exchange {number} undone: the items are the customer's again, as on their bill"), "success");
+            }
+            Err(e) => c.error(&e),
+        }
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_remove_credit(move |id| {
+        let number = c.store.borrow().store_credit(id as i64).map(|x| x.number).unwrap_or_default();
+        s.borrow_mut().cart.credits.retain(|x| *x != id as i64);
+        refresh(&c, &s);
+        c.toast(format!("{number} is off this bill. Its credit waits on Returns & exchanges"), "info");
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_use_customer_credit(move || {
+        let Some(id) = bill_customer(&c, &s) else { return };
+        let theirs = c.store.borrow().open_credits(Some(id)).unwrap_or_default();
+        for cr in theirs {
+            add_credit(&c, &s, cr.id);
+        }
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_stop_editing(move || {
+        let number = s.borrow().editing.as_ref().map(|e| e.number.clone()).unwrap_or_default();
+        reset(&c, &s);
+        c.toast(format!("Bill {number} stays as it was"), "info");
+    });
+}

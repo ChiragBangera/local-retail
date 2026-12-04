@@ -1,0 +1,39 @@
+// The window shown instead of the app when it cannot start safely (PRD §24 Release
+// hardening): already open, data from a newer version, damaged data, or data that could not be
+// copied before an update. It says what happened and what to do, in plain words.
+import { Theme } from "../theme.slint";
+import { Button, Muted, Banner, Icons, Icon } from "../components.slint";
+
+export component ProblemWindow inherits Window {
+    title: "Local Retail";
+    preferred-width: 600px;
+    min-width: 420px;
+    min-height: 300px;
+    background: Theme.canvas;
+    in property <string> heading;
+    in property <string> text;
+    in property <string> detail;
+    in property <string> done;
+    in property <bool> can-restore;
+    callback restore();
+    callback close-window();
+    VerticalLayout {
+        padding: Theme.s8;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Icon { source: Icons.info; width: 28px; height: 28px; colorize: Theme.accent; }
+            Text { text: root.heading; font-size: Theme.fs-section; font-weight: 600; color: Theme.text-primary; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+        }
+        Text { text: root.text; color: Theme.text-primary; wrap: word-wrap; font-size: Theme.fs-body; }
+        if root.detail != "": Muted { text: "What the app saw: " + root.detail; wrap: word-wrap; }
+        if root.done != "": Banner { kind: "success"; text: root.done; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            if root.can-restore: Button { text: "Restore a backup…"; kind: "secondary"; clicked => { root.restore(); } }
+            Button { text: "Close"; kind: "primary"; clicked => { root.close-window(); } }
+        }
+    }
+}

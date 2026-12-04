@@ -1,0 +1,19 @@
+[package]
+name = "retail_docs"
+description = "Invoice, receipt, and tailoring slip documents rendered to PDF with Typst."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+retail_domain.workspace = true
+typst-as-lib = { version = "0.18", features = ["typst-kit-fonts"] }
+typst-pdf = "0.15"
+typst = "0.15"
+typst-layout = "0.15"
+qrcodegen = "1.8"
+serde.workspace = true
+serde_json.workspace = true
+typst-render = "0.15"
+image.workspace = true

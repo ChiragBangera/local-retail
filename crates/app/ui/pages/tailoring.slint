@@ -1,0 +1,867 @@
+// Tailoring and stitching orders (modules/tailoring-orders.md).
+
+import { ScrollView, ListView, LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { TextBox, DateField, Button, IconButton, Field, TextArea, Select, Segmented, Check, Banner, Pill, Muted, Icons, Icon, Divider, VDivider, Panel, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, FieldLabel, Metric, RowButton } from "../components.slint";
+import { App, ListRow } from "../state.slint";
+import { ListTable } from "people.slint";
+
+export struct OrderRow {
+    id: int,
+    number: string,
+    customer: string,
+    phone: string,
+    jobs: string,
+    status: string,
+    status-kind: string,
+    due: string,
+    due-kind: string,
+    balance: string,
+}
+
+// A stitching bill: listed only here, never in the shop's Bills (Tailoring module §9).
+export struct StitchBill {
+    id: int,
+    order-id: int,
+    number: string,
+    order: string,
+    date: string,
+    customer: string,
+    amount: string,
+    due: string,
+    cancelled: bool,
+}
+
+export struct Measure {
+    name: string,
+    value: string,
+}
+
+export struct JobForm {
+    type-index: int,
+    description: string,
+    fabric: int,         // 0 customer's cloth, 1 from our shop
+    charge: string,      // for one piece
+    pieces: string,      // how many of the same, on the same measurements
+    instructions: string,
+    measures: [Measure],
+    note: string,
+}
+
+export struct JobView {
+    id: int,
+    title: string,
+    fabric: string,
+    charge: string,
+    pieces: int,
+    measures: [Measure],
+    instructions: string,
+}
+
+export struct EventRow {
+    when: string,
+    what: string,
+}
+
+export global Tailor {
+    // Worklist
+    in-out property <int> filter: 0;
+    in-out property <string> search;
+    in property <[OrderRow]> orders;
+    in property <string> counts;
+    callback filter-changed();
+    callback open(int);
+
+    // Tailoring's own money, kept apart from the shop (owner only).
+    in property <bool> money-shown;
+    in property <string> m-taken;
+    in property <string> m-taken-note;
+    in property <string> m-cash;
+    in property <string> m-owed;
+    in property <string> m-billed;
+    in property <string> m-billed-note;
+    in property <[StitchBill]> bills;
+    // The tailoring business's own tabs (Tailoring module §9): 0 orders, 1 stitching bills,
+    // 2 dues, 3 reports, 4 tailors and cutters.
+    in-out property <int> view: 0;
+    // Tailors and cutters only while one is still owed for older orders: the order page no
+    // longer records their work or cost (the user, 2026-12-01).
+    in property <bool> show-workers;
+    in property <string> business;
+    in property <[ListRow]> dues;
+    in property <string> dues-total;
+    in property <[ListRow]> tailors;
+    in property <string> tailors-total;
+    callback collect(int);
+    callback pay(int);
+    in-out property <bool> pay-open;
+    in property <string> pay-title;
+    in property <bool> pay-collect;
+    in-out property <string> pay-amount;
+    in-out property <int> pay-mode: 0;
+    callback save-pay();
+    in-out property <int> r-period: 0;
+    in property <string> r-orders;
+    in property <string> r-bills;
+    in property <string> r-bills-note;
+    in property <string> r-taken;
+    in property <string> r-taken-note;
+    in property <string> r-paid;
+    in property <bool> r-paid-shown;
+    in property <string> r-profit;
+    in property <[ListRow]> r-pl;
+    in property <[ListRow]> r-now;
+    callback r-changed();
+    callback save-book();
+    in-out property <bool> bz-open;
+    in-out property <string> b-name;
+    in-out property <string> b-phone;
+    in-out property <string> b-address;
+    callback open-business();
+    callback save-business();
+    callback print-bill(int);
+    callback print-bill-a4(int);
+    callback pdf-bill(int);
+    in-out property <bool> mv-open;
+    in-out property <int> mv-how: 0;
+    // The shop's UPI IDs tailoring may take money on ("UPI to"), and which one; the business's
+    // own is chosen in the business dialog.
+    in property <[string]> upi-choices;
+    in-out property <int> upi-index: 0;
+    in-out property <int> b-upi-index: 0;
+    in-out property <string> mv-amount;
+    in-out property <string> mv-note;
+    callback move-cash();
+
+    // New order
+    in property <[string]> job-types;
+    in-out property <string> phone;
+    in-out property <string> name;
+    in property <string> found;
+    in-out property <bool> own-use;
+    in property <[JobForm]> jobs;
+    in-out property <string> trial;
+    in-out property <string> due;
+    in-out property <string> advance;
+    in-out property <int> advance-mode: 0;
+    in-out property <string> notes;
+    in property <string> total;
+    in property <string> error;
+    callback phone-changed(string);
+    callback job-type-changed(int, int);
+    callback edit-job(int, string, string);
+    // Job, +1 or -1 piece.
+    callback step-pieces(int, int);
+    callback edit-measure(int, int, string);
+    callback add-job();
+    callback remove-job(int);
+    callback quick-date(int);
+    callback save(bool);
+
+    // Detail
+    in property <int> order-id;
+    in property <string> d-number;
+    in property <string> d-customer;
+    in property <string> d-phone;
+    in property <string> d-status;
+    in property <string> d-status-code;
+    in property <string> d-status-kind;
+    in property <string> d-dates;
+    in property <string> d-total;
+    in property <string> d-advance;
+    in property <string> d-balance;
+    in property <bool> d-own-use;
+    in property <bool> d-free;
+    in property <bool> d-open;
+    in property <string> d-notes;
+    in property <[JobView]> d-jobs;
+    in property <[EventRow]> d-events;
+    callback set-status(string);
+    callback print-slip();
+    callback message-customer();
+    callback open-invoice();
+
+    in-out property <bool> deliver-open;
+    in-out property <int> deliver-mode: 0;
+    in-out property <string> deliver-amount;
+    callback deliver();
+    // The stitching bill just made at Hand over (0 before it): the window then shows it with
+    // its print buttons, as the counter does after Finish bill (the user's dad, 2026-11-28:
+    // no print bill button).
+    in-out property <int> deliver-bill-id;
+    in property <string> deliver-bill-number;
+    in property <string> deliver-bill-total;
+
+    in-out property <bool> advance-open;
+    in-out property <string> more-advance;
+    // Print the slip again after an advance, so the customer has the new balance (the user,
+    // 2026-12-01: the slip from booking still said no advance).
+    in-out property <bool> advance-print: true;
+    in-out property <int> more-mode: 0;
+    callback add-advance();
+
+    in-out property <bool> date-open;
+    in-out property <string> new-due;
+    callback change-date();
+
+    in-out property <bool> cancel-open;
+    in-out property <string> cancel-reason;
+    in-out property <int> refund-mode: 0;
+    callback cancel-order();
+    in-out property <string> dialog-error;
+
+    in-out property <bool> workers-open;
+    in-out property <string> w-name;
+    in-out property <string> w-phone;
+    in-out property <int> w-role: 0;
+    callback save-worker();
+}
+
+export component TailoringPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PageTitle { text: "Tailoring"; }
+                Muted { text: Tailor.business != "" ? Tailor.business + " · " + Tailor.counts : Tailor.counts; }
+            }
+            Button { text: "New stitching order"; shortcut: "F3"; kind: "primary"; has-icon: true; icon: Icons.plus; clicked => { App.navigate("tailoring-new"); } }
+        }
+        if App.is-owner && Tailor.business == "": HorizontalLayout {
+            spacing: Theme.s3;
+            Banner {
+                horizontal-stretch: 1;
+                kind: "warning";
+                title: "Give the tailoring business its name";
+                text: "It prints on stitching bills and order slips, apart from the shop. Until then they carry the shop's name.";
+            }
+            VerticalLayout { alignment: center; Button { text: "Name it…"; kind: "primary"; clicked => { Tailor.open-business(); } } }
+        }
+        // Tailoring's money: never in the shop's sales, takings or drawer count.
+        if Tailor.money-shown && Tailor.view != 3: Panel {
+            HorizontalLayout {
+                padding: Theme.s5;
+                spacing: Theme.s8;
+                Metric { label: "Taken today"; value: Tailor.m-taken; note: Tailor.m-taken-note; }
+                Metric { label: "Stitching bills today"; value: Tailor.m-billed; note: Tailor.m-billed-note; }
+                if Tailor.show-workers: Metric { label: "Owed to tailors"; value: Tailor.m-owed; }
+                Rectangle { horizontal-stretch: 1; }
+                VDivider { }
+                Metric { label: "Tailoring cash in hand"; value: Tailor.m-cash; note: "Kept apart from the shop drawer"; }
+                VerticalLayout {
+                    alignment: center;
+                    Button { text: "Move cash…"; clicked => { Tailor.dialog-error = ""; Tailor.mv-amount = ""; Tailor.mv-note = ""; Tailor.mv-open = true; } }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Segmented {
+                label: "Tailoring";
+                show-label: false;
+                options: !App.is-owner ? ["Orders", "Stitching bills", "Dues"] : Tailor.show-workers ? ["Orders", "Stitching bills", "Dues", "Reports", "Tailors and cutters"] : ["Orders", "Stitching bills", "Dues", "Reports"];
+                current <=> Tailor.view;
+                changed => { Tailor.filter-changed(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if Tailor.view == 3: VerticalLayout { alignment: center; Button { text: "Tailoring business…"; clicked => { Tailor.open-business(); } } }
+            if Tailor.view == 3: VerticalLayout { alignment: center; Button { text: "Save the book for the CA"; has-icon: true; icon: Icons.file; clicked => { Tailor.save-book(); } } }
+            if Tailor.view <= 1: Field { placeholder: Tailor.view == 1 ? "Search name, mobile or bill number" : "Search name, mobile or order number"; text <=> Tailor.search; width: 320px; edited => { Tailor.filter-changed(); } }
+        }
+        if Tailor.view == 0: HorizontalLayout {
+            Segmented {
+                label: "Orders";
+                show-label: false;
+                options: ["Open", "Due today", "Late", "Ready to hand over", "All"];
+                current <=> Tailor.filter;
+                changed => { Tailor.filter-changed(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if Tailor.view == 2: ListTable {
+            vertical-stretch: 1;
+            rows: Tailor.dues;
+            h-title: "Customer and bill";
+            h-a: "Bill date";
+            h-c: "Still owed";
+            action: "Collect";
+            empty-icon: Icons.scissors;
+            empty-title: "No stitching dues";
+            empty-text: "When an order is handed over with money left to pay, it waits here until it is collected. These dues are the tailoring business's own, not the shop's.";
+            act(id) => { Tailor.collect(id); }
+        }
+        if Tailor.view == 4: ListTable {
+            vertical-stretch: 1;
+            rows: Tailor.tailors;
+            h-title: "Name";
+            h-c: "You owe";
+            action: "Pay";
+            empty-icon: Icons.scissors;
+            empty-title: "Nothing owed to tailors";
+            empty-text: "What was owed to the cutting master and the stitching tailors for older orders is paid.";
+            act(id) => { Tailor.pay(id); }
+        }
+        if Tailor.view == 3: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: Theme.s4;
+            HorizontalLayout {
+                Segmented {
+                    label: "Period";
+                    show-label: false;
+                    options: ["This month", "Last month", "This year", "Last year", "All time"];
+                    current <=> Tailor.r-period;
+                    changed => { Tailor.r-changed(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Panel {
+                HorizontalLayout {
+                    padding: Theme.s5;
+                    spacing: Theme.s8;
+                    Metric { label: "Orders booked"; value: Tailor.r-orders; }
+                    Metric { label: "Stitching bills"; value: Tailor.r-bills; note: Tailor.r-bills-note; }
+                    Metric { label: "Money taken"; value: Tailor.r-taken; note: Tailor.r-taken-note; }
+                    if Tailor.r-paid-shown: Metric { label: "Paid to tailors"; value: Tailor.r-paid; }
+                    Metric { label: "Profit"; value: Tailor.r-profit; note: "Income less costs"; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: Theme.s4;
+                ListTable {
+                    horizontal-stretch: 1;
+                    rows: Tailor.r-pl;
+                    h-title: "Income and costs";
+                    h-c: "Amount";
+                    empty-icon: Icons.file;
+                    empty-title: "Nothing in this period";
+                    empty-text: "Stitching bills and the tailoring business's costs appear here.";
+                }
+                ListTable {
+                    horizontal-stretch: 1;
+                    rows: Tailor.r-now;
+                    h-title: "Where the tailoring money is now";
+                    h-c: "Amount";
+                    empty-icon: Icons.file;
+                    empty-title: "No money yet";
+                    empty-text: "";
+                }
+            }
+        }
+        if Tailor.view == 1: Panel {
+            vertical-stretch: 1;
+            if Tailor.bills.length == 0: EmptyState {
+                icon: Icons.scissors;
+                title: "No stitching bills yet";
+                text: "A bill is made when an order is handed over. Stitching bills have their own numbers and are kept here, not in the shop's Bills.";
+            }
+            if Tailor.bills.length > 0: VerticalLayout {
+                HorizontalLayout {
+                    padding-left: Theme.s4;
+                    padding-right: Theme.s4;
+                    height: 36px;
+                    spacing: Theme.s3;
+                    Th { text: "Bill"; width: 150px; }
+                    Th { text: "Date"; width: 110px; }
+                    Th { text: "Customer"; horizontal-stretch: 1; }
+                    Th { text: "Order"; width: 130px; }
+                    Th { text: "Amount"; width: 110px; horizontal-alignment: right; }
+                    Th { text: "Due"; width: 100px; horizontal-alignment: right; }
+                    Rectangle { width: 200px; }
+                }
+                Divider { }
+                // Only the rows on screen are made (2026-11-28).
+                ListView {
+                    for b in Tailor.bills: Rectangle {
+                        height: 52px;
+                        RowButton {
+                            width: parent.width;
+                            height: parent.height;
+                            label: b.number + ", " + b.date + ", " + b.customer + ", " + b.amount + (b.cancelled ? ", cancelled" : "") + ". Open the order";
+                            clicked => { Tailor.open(b.order-id); }
+                        }
+                        HorizontalLayout {
+                            padding-left: Theme.s4;
+                            padding-right: Theme.s4;
+                            spacing: Theme.s3;
+                            Td { text: b.number; width: 150px; font-weight: 600; }
+                            Td { text: b.date; width: 110px; }
+                            Td { text: b.customer; horizontal-stretch: 1; }
+                            Td { text: b.order; width: 130px; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                            Td { text: b.amount; width: 110px; horizontal-alignment: right; }
+                            Td { text: b.due; width: 100px; horizontal-alignment: right; color: b.due == "–" ? Theme.text-muted : Theme.warning; }
+                            // As on the shop's Bills: A4 / PDF, and the receipt printer.
+                            HorizontalLayout {
+                                width: 200px;
+                                alignment: end;
+                                spacing: Theme.s1;
+                                if b.cancelled: VerticalLayout { alignment: center; Pill { text: "Cancelled"; } }
+                                if !b.cancelled: VerticalLayout { alignment: center; Button { text: "A4 / PDF"; kind: "subtle"; clicked => { Tailor.pdf-bill(b.id); } } }
+                                if !b.cancelled: VerticalLayout { alignment: center; Button { text: "Receipt"; clicked => { Tailor.print-bill(b.id); } } }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    }
+                }
+            }
+        }
+        if Tailor.view == 0: Panel {
+            vertical-stretch: 1;
+            if Tailor.orders.length == 0: EmptyState {
+                icon: Icons.scissors;
+                title: "No orders here";
+                text: Tailor.filter == 0 ? "Book a stitching order with the customer's measurements, the promised date, and any advance." : "Nothing in this list right now.";
+            }
+            if Tailor.orders.length > 0: VerticalLayout {
+                HorizontalLayout {
+                    padding-left: Theme.s4;
+                    padding-right: Theme.s4;
+                    height: 36px;
+                    spacing: Theme.s3;
+                    Th { text: "Order"; width: 130px; }
+                    Th { text: "Customer"; width: 220px; }
+                    Th { text: "Work"; horizontal-stretch: 1; }
+                    Th { text: "Where it is"; width: 200px; }
+                    Th { text: "Ready by"; width: 150px; }
+                    Th { text: "Balance"; width: 100px; horizontal-alignment: right; }
+                }
+                Divider { }
+                // Only the rows on screen are made (2026-11-28): All lists every order ever.
+                ListView {
+                    for o in Tailor.orders: Rectangle {
+                        height: 56px;
+                        RowButton {
+                            width: parent.width;
+                            height: parent.height;
+                            label: o.number + ", " + o.customer + ", " + o.jobs + ", " + o.status + ", ready by " + o.due + ", balance " + o.balance;
+                            clicked => { Tailor.open(o.id); }
+                        }
+                        HorizontalLayout {
+                            padding-left: Theme.s4;
+                            padding-right: Theme.s4;
+                            spacing: Theme.s3;
+                            Td { text: o.number; width: 130px; font-size: Theme.fs-small; }
+                            VerticalLayout {
+                                width: 220px;
+                                alignment: center;
+                                Td { text: o.customer; font-weight: 600; }
+                                Text { text: o.phone; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                            }
+                            Td { text: o.jobs; horizontal-stretch: 1; }
+                            HorizontalLayout { width: 200px; alignment: start; Pill { y: (parent.height - self.height) / 2; text: o.status; kind: o.status-kind; } }
+                            HorizontalLayout { width: 150px; alignment: start; Pill { y: (parent.height - self.height) / 2; text: o.due; kind: o.due-kind; } }
+                            Td { text: o.balance; width: 100px; horizontal-alignment: right; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    }
+                }
+            }
+        }
+    }
+
+    if Tailor.pay-open: Dialog {
+        title: Tailor.pay-title;
+        close => { Tailor.pay-open = false; }
+        Field { label: "Amount ₹"; text <=> Tailor.pay-amount; init => { self.focus-input(); } }
+        Segmented { label: Tailor.pay-collect ? "Received by" : "Paid by"; options: ["Cash", "UPI", "Bank"]; current <=> Tailor.pay-mode; }
+        if Tailor.pay-collect && Tailor.pay-mode == 1 && Tailor.upi-choices.length > 1: Select { label: "UPI to"; options: Tailor.upi-choices; current-index <=> Tailor.upi-index; }
+        Muted { text: "Cash is the tailoring cash, apart from the shop drawer. UPI and bank go through the shop's account and are kept as tailoring's money there."; }
+        if Tailor.dialog-error != "": Banner { kind: "danger"; text: Tailor.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Close"; kind: "subtle"; clicked => { Tailor.pay-open = false; } }
+            Button { text: Tailor.pay-collect ? "Collect" : "Pay"; kind: "primary"; clicked => { Tailor.save-pay(); } }
+        }
+    }
+
+    if Tailor.bz-open: Dialog {
+        title: "The tailoring business";
+        close => { Tailor.bz-open = false; }
+        Muted { text: "Stitching bills and order slips print this name, with no GSTIN and no GST. The shop's name stays on the shop's bills."; }
+        Field { label: "Name"; placeholder: "e.g. City Tailors"; text <=> Tailor.b-name; init => { self.focus-input(); } }
+        Field { label: "Phone (optional)"; text <=> Tailor.b-phone; }
+        Field { label: "Address (optional, else the shop's)"; text <=> Tailor.b-address; }
+        if Tailor.upi-choices.length > 1: Select { label: "UPI for tailoring (and the QR on its bills)"; options: Tailor.upi-choices; current-index <=> Tailor.b-upi-index; }
+        if Tailor.dialog-error != "": Banner { kind: "danger"; text: Tailor.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Close"; kind: "subtle"; clicked => { Tailor.bz-open = false; } }
+            Button { text: "Save"; kind: "primary"; clicked => { Tailor.save-business(); } }
+        }
+    }
+
+    if Tailor.mv-open: Dialog {
+        title: "Move tailoring cash";
+        dialog-width: 560px;
+        close => { Tailor.mv-open = false; }
+        Muted { text: "Tailoring cash in hand: " + Tailor.m-cash + ". It is kept apart from the shop drawer, so the shop's day-end count never expects it."; }
+        Segmented { label: "Move"; options: ["To the owner", "To the bank", "To shop drawer", "From shop drawer"]; current <=> Tailor.mv-how; }
+        Field { label: "Amount"; placeholder: "₹"; text <=> Tailor.mv-amount; init => { self.focus-input(); } }
+        Field { label: "Note (optional)"; text <=> Tailor.mv-note; }
+        if Tailor.dialog-error != "": Banner { kind: "danger"; text: Tailor.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Close"; kind: "subtle"; clicked => { Tailor.mv-open = false; } }
+            Button { text: "Move it"; kind: "primary"; clicked => { Tailor.move-cash(); } }
+        }
+    }
+
+    if Tailor.workers-open: Dialog {
+        title: "Add a tailor or cutter";
+        close => { Tailor.workers-open = false; }
+        Muted { text: "They do not use the app. The app keeps track of what they have and what the shop owes them."; }
+        Field { label: "Name"; text <=> Tailor.w-name; init => { self.focus-input(); } }
+        Field { label: "Phone"; text <=> Tailor.w-phone; }
+        Segmented { label: "Work they do"; options: ["Cutting", "Stitching", "Both"]; current <=> Tailor.w-role; }
+        if Tailor.dialog-error != "": Banner { kind: "danger"; text: Tailor.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Close"; kind: "subtle"; clicked => { Tailor.workers-open = false; } }
+            Button { text: "Save"; kind: "primary"; clicked => { Tailor.save-worker(); } }
+        }
+    }
+}
+
+component JobEditor inherits Panel {
+    in property <JobForm> job;
+    in property <int> index;
+    VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s3;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Text { text: "Job " + (index + 1); font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+            if index > 0: Button { text: "Remove job"; kind: "subtle"; clicked => { Tailor.remove-job(index); } }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Select {
+                label: "What to stitch";
+                options: Tailor.job-types;
+                current-index: job.type-index;
+                horizontal-stretch: 1;
+                selected(i) => { Tailor.job-type-changed(index, i); }
+            }
+            VerticalLayout {
+                horizontal-stretch: 2;
+                min-width: 120px;
+                spacing: Theme.s1;
+                FieldLabel { text: "Details (optional)"; }
+                TextBox { text: job.description; placeholder-text: "e.g. from the indigo saree's blouse piece"; min-height: Theme.control; edited(t) => { Tailor.edit-job(index, "description", t); } }
+            }
+            VerticalLayout {
+                spacing: Theme.s1;
+                FieldLabel { text: "Pieces"; }
+                HorizontalLayout {
+                    spacing: 2px;
+                    IconButton { icon: Icons.minus; label: "One piece less"; size: 32px; y: (parent.height - self.height) / 2; clicked => { Tailor.step-pieces(index, -1); } }
+                    TextBox {
+                        text: job.pieces;
+                        width: 52px;
+                        min-height: Theme.control;
+                        horizontal-alignment: center;
+                        input-type: InputType.number;
+                        a11y-label: "Pieces of job " + (index + 1);
+                        edited(t) => { Tailor.edit-job(index, "pieces", t); }
+                    }
+                    IconButton { icon: Icons.plus; label: "One piece more"; size: 32px; y: (parent.height - self.height) / 2; clicked => { Tailor.step-pieces(index, 1); } }
+                }
+            }
+            VerticalLayout {
+                width: 160px;
+                spacing: Theme.s1;
+                FieldLabel { text: job.pieces == "1" || job.pieces == "" ? "Charge ₹" : "Charge ₹ each"; }
+                TextBox { text: job.charge; input-type: InputType.decimal; min-height: Theme.control; edited(t) => { Tailor.edit-job(index, "charge", t); } }
+            }
+        }
+        Segmented {
+            label: "Whose cloth?";
+            options: ["Customer's own", "Bought in our shop"];
+            current: job.fabric;
+            changed(i) => { Tailor.edit-job(index, "fabric", i == 1 ? "shop" : "customer"); }
+        }
+        if job.measures.length > 0: VerticalLayout {
+            spacing: Theme.s2;
+            HorizontalLayout {
+                FieldLabel { text: "Measurements (inches)"; horizontal-stretch: 1; }
+                if job.note != "": Text { text: job.note; font-size: Theme.fs-small; color: Theme.success; }
+            }
+            GridLayout {
+                spacing: Theme.s2;
+                for m[mi] in job.measures: VerticalLayout {
+                    col: mod(mi, 5);
+                    row: floor(mi / 5);
+                    spacing: 2px;
+                    Text { text: m.name; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                    TextBox {
+                        text: m.value;
+                        input-type: InputType.decimal;
+                        min-height: 36px;
+                        a11y-label: m.name;
+                        edited(t) => { Tailor.edit-measure(index, mi, t); }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: Theme.s1;
+            FieldLabel { text: "Instructions for the tailor"; }
+            TextBox { text: job.instructions; placeholder-text: "e.g. boat neck, cotton lining, hooks at front"; min-height: Theme.control; edited(t) => { Tailor.edit-job(index, "instructions", t); } }
+        }
+    }
+}
+
+export component TailoringNewPage inherits Rectangle {
+    background: Theme.canvas;
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.s6;
+            spacing: Theme.s4;
+            alignment: start;
+            HorizontalLayout {
+                spacing: Theme.s3;
+                IconButton { icon: Icons.arrow-left; label: "Back to tailoring"; clicked => { App.navigate("tailoring"); } }
+                PageTitle { text: "New stitching order"; vertical-alignment: center; }
+            }
+            Panel {
+                VerticalLayout {
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
+                    SectionTitle { text: "Customer"; }
+                    if !Tailor.own-use: HorizontalLayout {
+                        spacing: Theme.s3;
+                        Field { label: "Mobile number"; input-type: InputType.number; text <=> Tailor.phone; width: 220px; edited(t) => { Tailor.phone-changed(t); } init => { self.focus-input(); } }
+                        Field { label: "Name"; text <=> Tailor.name; horizontal-stretch: 1; }
+                        if Tailor.found != "": VerticalLayout { alignment: end; padding-bottom: 8px; Pill { text: Tailor.found; kind: "success"; } }
+                    }
+                    if App.is-owner: Check { text: "Own use (family clothes – no customer bill)"; checked <=> Tailor.own-use; }
+                }
+            }
+            for job[i] in Tailor.jobs: JobEditor { job: job; index: i; }
+            HorizontalLayout {
+                alignment: start;
+                Button { text: "Add another job"; has-icon: true; icon: Icons.plus; clicked => { Tailor.add-job(); } }
+            }
+            Panel {
+                VerticalLayout {
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
+                    SectionTitle { text: "Dates and advance"; }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        DateField { label: "Trial (optional)"; text <=> Tailor.trial; width: 204px * Theme.scale; }
+                        DateField { label: "Ready by (promised date)"; text <=> Tailor.due; width: 244px * Theme.scale; }
+                        VerticalLayout {
+                            alignment: end;
+                            HorizontalLayout {
+                                spacing: Theme.s1;
+                                Button { text: "+3 days"; kind: "subtle"; clicked => { Tailor.quick-date(3); } }
+                                Button { text: "+1 week"; kind: "subtle"; clicked => { Tailor.quick-date(7); } }
+                                Button { text: "+2 weeks"; kind: "subtle"; clicked => { Tailor.quick-date(14); } }
+                            }
+                        }
+                    }
+                    if !Tailor.own-use: HorizontalLayout {
+                        spacing: Theme.s3;
+                        Field { label: "Advance paid now ₹"; input-type: InputType.decimal; text <=> Tailor.advance; width: 180px; }
+                        Segmented { label: "Paid by"; options: ["Cash", "UPI", "Card"]; current <=> Tailor.advance-mode; }
+                        if Tailor.advance-mode == 1 && Tailor.upi-choices.length > 1: Select { label: "UPI to"; options: Tailor.upi-choices; current-index <=> Tailor.upi-index; width: 240px; }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: end;
+                            Text { text: "Total charge"; font-size: Theme.fs-table; color: Theme.text-secondary; horizontal-alignment: right; }
+                            Text { text: Tailor.total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; horizontal-alignment: right; }
+                        }
+                    }
+                    Field { label: "Note (optional)"; text <=> Tailor.notes; }
+                }
+            }
+            if Tailor.error != "": Banner { kind: "danger"; title: "Please check this"; text: Tailor.error; }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                alignment: end;
+                Button { text: "Cancel"; clicked => { App.navigate("tailoring"); } }
+                Button { text: "Save"; has-icon: true; icon: Icons.save; clicked => { Tailor.save(false); } }
+                Button { text: "Save and print slip"; kind: "primary"; large: true; has-icon: true; icon: Icons.printer; clicked => { Tailor.save(true); } }
+            }
+        }
+    }
+}
+
+export component TailoringDetailPage inherits Rectangle {
+    background: Theme.canvas;
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.s6;
+            spacing: Theme.s4;
+            alignment: start;
+            HorizontalLayout {
+                spacing: Theme.s3;
+                IconButton { icon: Icons.arrow-left; label: "Back to tailoring"; clicked => { App.navigate("tailoring"); } }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        alignment: start;
+                        PageTitle { text: Tailor.d-customer; }
+                        VerticalLayout { alignment: center; Pill { text: Tailor.d-status; kind: Tailor.d-status-kind; } }
+                    }
+                    Muted { text: Tailor.d-number + " · " + Tailor.d-phone + " · " + Tailor.d-dates; }
+                }
+                Button { text: "Print slip"; has-icon: true; icon: Icons.printer; clicked => { Tailor.print-slip(); } }
+                if Tailor.d-phone != "": Button { text: "WhatsApp customer"; has-icon: true; icon: Icons.message; clicked => { Tailor.message-customer(); } }
+            }
+
+            if Tailor.d-open: Panel {
+                VerticalLayout {
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
+                    // One step only (the user, 2026-12-01): Mark ready, which can be undone; Hand
+                    // over closes the order.
+                    HorizontalLayout {
+                        spacing: Theme.s8;
+                        VerticalLayout { Text { text: "Total"; font-size: Theme.fs-table; color: Theme.text-secondary; } Text { text: Tailor.d-total; font-size: 20px; font-weight: 600; color: Theme.text-primary; } }
+                        VerticalLayout { Text { text: "Advance paid"; font-size: Theme.fs-table; color: Theme.text-secondary; } Text { text: Tailor.d-advance; font-size: 20px; font-weight: 600; color: Theme.text-primary; } }
+                        VerticalLayout { Text { text: "Balance to collect"; font-size: Theme.fs-table; color: Theme.text-secondary; } Text { text: Tailor.d-balance; font-size: 20px; font-weight: 700; color: Theme.text-primary; } }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                if !Tailor.d-own-use: Button { text: "Take advance"; kind: "subtle"; clicked => { Tailor.advance-open = true; } }
+                                Button { text: "Change date"; kind: "subtle"; has-icon: true; icon: Icons.calendar; clicked => { Tailor.date-open = true; } }
+                                if App.is-owner: Button { text: "Cancel order"; kind: "subtle"; clicked => { Tailor.cancel-open = true; } }
+                                if Tailor.d-status-code != "ready": Button { text: "Mark ready"; large: true; has-icon: true; icon: Icons.check; clicked => { Tailor.set-status("ready"); } }
+                                if Tailor.d-status-code == "ready": Button { text: "Not ready yet"; kind: "subtle"; clicked => { Tailor.set-status("booked"); } }
+                                Button { text: "Hand over"; kind: "primary"; large: true; has-icon: true; icon: Icons.bag; clicked => { Tailor.deliver-bill-id = 0; Tailor.deliver-open = true; } }
+                            }
+                        }
+                    }
+                }
+            }
+            if !Tailor.d-open && !Tailor.d-own-use && Tailor.d-status-code == "delivered": HorizontalLayout {
+                alignment: start;
+                Button { text: "Open the stitching bill"; has-icon: true; icon: Icons.file; clicked => { Tailor.open-invoice(); } }
+            }
+
+            for j[ji] in Tailor.d-jobs: Panel {
+                VerticalLayout {
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
+                    HorizontalLayout {
+                        Text { text: j.title; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; horizontal-stretch: 1; }
+                        Text { text: j.charge; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; }
+                    }
+                    Muted { text: j.fabric; }
+                    if j.measures.length > 0: GridLayout {
+                        spacing: Theme.s2;
+                        for m[mi] in j.measures: HorizontalLayout {
+                            col: mod(mi, 5);
+                            row: floor(mi / 5);
+                            spacing: Theme.s1;
+                            Text { text: m.name; font-size: Theme.fs-table; color: Theme.text-secondary; }
+                            Text { text: m.value; font-size: Theme.fs-table; font-weight: 600; color: Theme.text-primary; }
+                        }
+                    }
+                    if j.instructions != "": Text { text: "Instructions: " + j.instructions; font-size: Theme.fs-table; color: Theme.text-primary; wrap: word-wrap; }
+                }
+            }
+
+            if Tailor.d-notes != "": Muted { text: "Note: " + Tailor.d-notes; }
+            SectionTitle { text: "History"; }
+            for e in Tailor.d-events: HorizontalLayout {
+                spacing: Theme.s3;
+                Text { text: e.when; width: 160px; font-size: Theme.fs-table; color: Theme.text-secondary; }
+                Text { text: e.what; font-size: Theme.fs-table; color: Theme.text-primary; wrap: word-wrap; horizontal-stretch: 1; }
+            }
+        }
+    }
+
+    if Tailor.deliver-open && Tailor.deliver-bill-id > 0: Dialog {
+        title: "Stitching bill saved";
+        close => { Tailor.deliver-open = false; Tailor.deliver-bill-id = 0; }
+        Text { text: "Bill " + Tailor.deliver-bill-number + " · " + Tailor.deliver-bill-total; font-size: Theme.fs-section; font-weight: 600; color: Theme.text-primary; }
+        Muted { text: "The receipt is printing. Print it again only if it did not come out."; }
+        Button { text: "Print receipt (thermal)"; has-icon: true; icon: Icons.printer; large: true; clicked => { Tailor.print-bill(Tailor.deliver-bill-id); } }
+        Button { text: "Print A4 bill"; has-icon: true; icon: Icons.file; clicked => { Tailor.print-bill-a4(Tailor.deliver-bill-id); } }
+        Button { text: "Save PDF to share"; has-icon: true; icon: Icons.message; clicked => { Tailor.pdf-bill(Tailor.deliver-bill-id); } }
+        HorizontalLayout {
+            alignment: end;
+            Button { text: "Done"; kind: "primary"; clicked => { Tailor.deliver-open = false; Tailor.deliver-bill-id = 0; } }
+        }
+    }
+
+    if Tailor.deliver-open && Tailor.deliver-bill-id == 0: Dialog {
+        title: "Hand over " + Tailor.d-number;
+        close => { Tailor.deliver-open = false; }
+        if Tailor.d-own-use: Muted { text: "Own-use order: no bill is made."; }
+        if !Tailor.d-own-use && Tailor.d-free: Muted { text: "Free of charge: no bill is made."; }
+        if !Tailor.d-own-use && !Tailor.d-free: VerticalLayout {
+            spacing: Theme.s3;
+            Text { text: "Collect " + Tailor.d-balance + " (total " + Tailor.d-total + ", advance " + Tailor.d-advance + "). A stitching bill from " + (Tailor.business != "" ? Tailor.business : "the tailoring business") + " is made, with no GST."; wrap: word-wrap; font-size: Theme.fs-body; color: Theme.text-primary; }
+            Segmented { label: "Paid by"; options: ["Cash", "UPI", "Card"]; current <=> Tailor.deliver-mode; }
+            if Tailor.deliver-mode == 1 && Tailor.upi-choices.length > 1: Select { label: "UPI to"; options: Tailor.upi-choices; current-index <=> Tailor.upi-index; }
+            Field { label: "Amount received ₹"; input-type: InputType.decimal; text <=> Tailor.deliver-amount; help: "Less than the balance? The rest waits under Tailoring › Dues."; }
+        }
+        if Tailor.dialog-error != "": Banner { kind: "danger"; text: Tailor.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Go back"; kind: "subtle"; clicked => { Tailor.deliver-open = false; } }
+            Button { text: "Hand over"; kind: "primary"; has-icon: true; icon: Icons.check; clicked => { Tailor.deliver(); } }
+        }
+    }
+
+    if Tailor.advance-open: Dialog {
+        title: "Take advance";
+        close => { Tailor.advance-open = false; }
+        Field { label: "Amount ₹"; input-type: InputType.decimal; text <=> Tailor.more-advance; init => { self.focus-input(); } }
+        Segmented { label: "Paid by"; options: ["Cash", "UPI", "Card"]; current <=> Tailor.more-mode; }
+        if Tailor.more-mode == 1 && Tailor.upi-choices.length > 1: Select { label: "UPI to"; options: Tailor.upi-choices; current-index <=> Tailor.upi-index; }
+        Check { text: "Print the slip again with the new balance"; checked <=> Tailor.advance-print; }
+        if Tailor.dialog-error != "": Banner { kind: "danger"; text: Tailor.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Tailor.advance-open = false; } }
+            Button { text: "Save advance"; kind: "primary"; clicked => { Tailor.add-advance(); } }
+        }
+    }
+
+    if Tailor.date-open: Dialog {
+        title: "Change the promised date";
+        close => { Tailor.date-open = false; }
+        DateField { label: "New ready-by date"; text <=> Tailor.new-due; init => { self.focus-input(); } }
+        if Tailor.dialog-error != "": Banner { kind: "danger"; text: Tailor.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Tailor.date-open = false; } }
+            Button { text: "Save date"; kind: "primary"; clicked => { Tailor.change-date(); } }
+        }
+    }
+
+    if Tailor.cancel-open: Dialog {
+        title: "Cancel " + Tailor.d-number + "?";
+        close => { Tailor.cancel-open = false; }
+        Muted { text: "The advance of " + Tailor.d-advance + " is refunded to the customer, the way it came in unless you choose another. Cash the tailoring cash does not have comes from the shop drawer."; }
+        Field { label: "Why is it cancelled?"; text <=> Tailor.cancel-reason; }
+        Segmented { label: "Refund by"; options: ["Cash", "UPI", "Bank"]; current <=> Tailor.refund-mode; }
+        if Tailor.dialog-error != "": Banner { kind: "danger"; text: Tailor.dialog-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Keep the order"; kind: "subtle"; clicked => { Tailor.cancel-open = false; } }
+            Button { text: "Cancel order and refund"; kind: "danger"; clicked => { Tailor.cancel-order(); } }
+        }
+    }
+}

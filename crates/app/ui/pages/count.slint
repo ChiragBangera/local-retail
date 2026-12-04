@@ -1,0 +1,448 @@
+// Stock count: the owner corrects the app's stock to match the shelf (PRD §9.4, §10.1, §10.5).
+// Stock is never edited directly; each correction is a document with a reason. "A few
+// items" corrects what was scanned; "An item or the whole shop" lists everything the app
+// expects there, saves the count as it goes, and posts one reviewed correction at the end.
+
+import { ScrollView, ListView, LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { TextBox, Button, IconButton, Field, Select, Segmented, Banner, Pill, Muted, Icons, Divider, Panel, EmptyState, Th, Td, PageTitle, SectionTitle, Dialog } from "../components.slint";
+import { SearchRow } from "bill.slint";
+
+export struct CountRow {
+    index: int,
+    name: string,
+    detail: string,
+    expected: string,
+    counted: string,
+    // "down" | "up" | "same" | "bad"
+    kind: string,
+    change: string,
+    value: string,
+}
+
+// One size or colour on an item or whole-shop count.
+export struct FullRow {
+    id: int,
+    name: string,
+    detail: string,
+    // Shown instead of the detail, in the warning colour, when the item needs attention.
+    note: string,
+    expected: string,
+    counted: string,
+    // "not" | "same" | "down" | "up" | "again" | "bad"
+    kind: string,
+    change: string,
+    value: string,
+}
+
+export global Count {
+    // 0: a few items; 1: an item or the whole shop.
+    in-out property <int> mode: 0;
+    callback mode-changed();
+    in-out property <string> search;
+    in property <[SearchRow]> results;
+    in property <[CountRow]> lines;
+    in-out property <int> reason: 0;
+    in-out property <string> note;
+    in property <string> summary;
+    in property <bool> can-save;
+    in property <string> error;
+    in property <string> result;
+    callback search-changed(string);
+    callback scan(string);
+    callback add(int);
+    callback edit(int, string);
+    callback remove(int);
+    callback reason-changed();
+    callback save();
+
+    // An item or the whole shop (f-: the count, fr-: its review, fd-: discarding it).
+    in property <bool> f-open;
+    in property <[string]> f-scopes;
+    in-out property <int> f-scope: 0;
+    in property <string> f-start-error;
+    in property <string> f-result-title;
+    in property <string> f-result;
+    in property <string> f-title;
+    in property <string> f-sub;
+    in-out property <string> f-search;
+    in property <string> f-msg;
+    // success | info | warning | danger
+    in property <string> f-msg-kind: "info";
+    in property <string> f-filter;
+    in-out property <int> f-view: 0;
+    in property <[string]> f-views;
+    in property <[FullRow]> f-rows;
+    in property <string> f-empty-title;
+    in property <string> f-empty;
+    in property <string> f-summary;
+    callback f-start();
+    callback f-scan(string);
+    callback f-clear-filter();
+    callback f-view-changed();
+    callback f-edit(int, string);
+    callback f-review();
+    in-out property <bool> fr-open;
+    in property <string> fr-title;
+    in property <string> fr-text;
+    in property <bool> fr-ask;
+    in property <string> fr-ask-label;
+    // 0: count them as missing; 1: leave them as they are; -1: not chosen yet.
+    in-out property <int> fr-missing: -1;
+    in property <string> fr-effect;
+    in property <string> fr-error;
+    in property <bool> fr-can-post;
+    in property <string> fr-button: "Correct stock";
+    in-out property <string> fr-note;
+    callback fr-changed();
+    callback fr-post();
+    in-out property <bool> fd-open;
+    in property <string> fd-text;
+    callback f-open-discard();
+    callback f-discard();
+}
+
+// Choosing what to count. Nothing is written until Start counting.
+component FullStart inherits VerticalLayout {
+    spacing: Theme.s4;
+    alignment: start;
+    if Count.f-result != "": Banner { kind: "success"; title: Count.f-result-title; text: Count.f-result; }
+    Panel {
+        VerticalLayout {
+            padding: Theme.s6;
+            spacing: Theme.s4;
+            SectionTitle { text: "What will you count?"; }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                alignment: start;
+                Select { width: 440px; a11y-label: "What will you count"; options: Count.f-scopes; current-index <=> Count.f-scope; }
+                Button { text: "Start counting"; kind: "primary"; has-icon: true; icon: Icons.clipboard-check; enabled: Count.f-scopes.length > 0; clicked => { Count.f-start(); } }
+            }
+            VerticalLayout {
+                spacing: Theme.s2;
+                for line in [
+                    "The app lists every item it expects there. Scan each piece, or type how many you count on the item's row.",
+                    "Nothing changes until you review the count and correct stock. The count is saved as you go, so you can stop and come back later, even after closing the app.",
+                    "Count when the shop is closed or quiet. An item sold or returned after you count it has to be counted again.",
+                ]: HorizontalLayout {
+                    spacing: Theme.s2;
+                    Text { text: "•"; font-size: Theme.fs-body; color: Theme.text-secondary; }
+                    Text { text: line; font-size: Theme.fs-body; color: Theme.text-primary; wrap: word-wrap; horizontal-stretch: 1; }
+                }
+            }
+            if Count.f-start-error != "": Banner { kind: "danger"; text: Count.f-start-error; }
+        }
+    }
+}
+
+// The open count: scan or type, see what is left, then review.
+component FullCounting inherits VerticalLayout {
+    spacing: Theme.s3;
+    HorizontalLayout {
+        spacing: Theme.s3;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            SectionTitle { text: Count.f-title; }
+            Muted { text: Count.f-sub; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button { text: "Discard count"; has-icon: true; icon: Icons.trash; clicked => { Count.f-open-discard(); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.s3;
+        scan := Field {
+            label: "Scan each piece";
+            placeholder: "Scan a tag, or type a name and press Enter to find it";
+            text <=> Count.f-search;
+            horizontal-stretch: 1;
+            accepted(t) => { Count.f-scan(t); }
+            init => { self.focus-input(); }
+        }
+        Segmented {
+            label: "Show";
+            options: Count.f-views;
+            current <=> Count.f-view;
+            changed => { Count.f-view-changed(); }
+        }
+    }
+    // Always shown, so the table does not move when a scan's message changes.
+    Banner { kind: Count.f-msg-kind; text: Count.f-msg; }
+    if Count.f-filter != "": HorizontalLayout {
+        spacing: Theme.s2;
+        Muted { text: Count.f-filter; vertical-alignment: center; horizontal-stretch: 1; }
+        Button { text: "Show all items"; kind: "subtle"; clicked => { Count.f-clear-filter(); scan.focus-input(); } }
+    }
+    Panel {
+        vertical-stretch: 1;
+        if Count.f-rows.length == 0: EmptyState {
+            icon: Icons.clipboard-check;
+            title: Count.f-empty-title;
+            text: Count.f-empty;
+        }
+        if Count.f-rows.length > 0: VerticalLayout {
+            HorizontalLayout {
+                padding-left: Theme.s3;
+                padding-right: Theme.s4;
+                height: 34px;
+                spacing: Theme.s3;
+                Th { text: "Item"; horizontal-stretch: 1; }
+                Th { text: "App says"; width: 100px; horizontal-alignment: right; }
+                Th { text: "Counted"; width: 110px; }
+                Th { text: "Change"; width: 140px; }
+                Th { text: "Value at cost"; width: 110px; horizontal-alignment: right; }
+            }
+            Divider { }
+            ListView {
+                for r in Count.f-rows: HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s4;
+                    spacing: Theme.s3;
+                    height: 52px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Td { text: r.name; font-weight: 600; }
+                        Text {
+                            text: r.note != "" ? r.note : r.detail;
+                            font-size: Theme.fs-small;
+                            color: r.note != "" ? Theme.warning : Theme.text-secondary;
+                            overflow: elide;
+                        }
+                    }
+                    Td { text: r.expected; width: 100px; horizontal-alignment: right; }
+                    TextBox {
+                        text: r.counted;
+                        width: 110px;
+                        height: 36px;
+                        y: 8px;
+                        placeholder-text: "–";
+                        input-type: InputType.decimal;
+                        a11y-label: "How many " + r.name + " " + r.detail + " you counted";
+                        edited(t) => { Count.f-edit(r.id, t); }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        width: 140px;
+                        HorizontalLayout {
+                            alignment: start;
+                            Pill {
+                                text: r.change;
+                                kind: r.kind == "down" ? "danger" : r.kind == "up" ? "success" : r.kind == "again" || r.kind == "bad" ? "warning" : "neutral";
+                            }
+                        }
+                    }
+                    Td { text: r.value; width: 110px; horizontal-alignment: right; font-weight: 600; }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.s4;
+        Text {
+            text: Count.f-summary;
+            font-size: Theme.fs-body;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Button { text: "Review and correct stock"; kind: "primary"; large: true; has-icon: true; icon: Icons.check; clicked => { Count.f-review(); } }
+    }
+}
+
+export component StockCountPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s4;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PageTitle { text: "Stock count"; }
+                Muted {
+                    text: Count.mode == 0
+                        ? "When the shelf does not match the app, scan each item and type how many are really there. Use it for missing or found pieces, and for lost, stolen, or damaged goods. Only the owner can do this."
+                        : "Count everything the app expects of one item (every Saree, every Vest), or in the whole shop, and correct stock once at the end. Only the owner can do this.";
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                Segmented {
+                    label: "What to count";
+                    options: ["A few items", "An item or the whole shop"];
+                    current <=> Count.mode;
+                    changed => { Count.mode-changed(); }
+                }
+            }
+        }
+        if Count.mode == 0: VerticalLayout {
+            spacing: Theme.s4;
+            vertical-stretch: 1;
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Field {
+                    label: "Scan or search the item you counted";
+                    placeholder: "Scan a tag, or type name, colour, size";
+                    text <=> Count.search;
+                    horizontal-stretch: 1;
+                    edited(t) => { Count.search-changed(t); }
+                    accepted(t) => { Count.scan(t); }
+                }
+                Segmented {
+                    label: "Reason";
+                    options: ["Shelf count", "Lost or stolen", "Damaged, thrown away"];
+                    current <=> Count.reason;
+                    changed => { Count.reason-changed(); }
+                }
+            }
+            if Count.results.length > 0: Panel {
+                max-height: 200px;
+                ScrollView {
+                    VerticalLayout {
+                        for r in Count.results: Rectangle {
+                            height: 44px;
+                            background: rt.has-hover ? Theme.surface-hover : transparent;
+                            accessible-role: AccessibleRole.button;
+                            accessible-label: "Add " + r.name + " " + r.detail;
+                            rt := TouchArea { mouse-cursor: pointer; clicked => { Count.add(r.id); } }
+                            HorizontalLayout {
+                                padding-left: Theme.s3;
+                                spacing: Theme.s3;
+                                Td { text: r.name; font-weight: 600; }
+                                Td { text: r.detail; horizontal-stretch: 1; color: Theme.text-secondary; }
+                                Td { text: "App says " + r.stock; width: 130px; }
+                            }
+                        }
+                    }
+                }
+            }
+            Panel {
+                vertical-stretch: 1;
+                if Count.lines.length == 0: EmptyState {
+                    icon: Icons.clipboard-check;
+                    title: "No items counted yet";
+                    text: "Scan one piece of an item, then type how many of it are on the shelf. The app works out what changes.";
+                }
+                if Count.lines.length > 0: VerticalLayout {
+                    HorizontalLayout {
+                        padding-left: Theme.s3;
+                        padding-right: Theme.s2;
+                        height: 34px;
+                        spacing: Theme.s3;
+                        Th { text: "Item"; horizontal-stretch: 1; }
+                        Th { text: "App says"; width: 90px; horizontal-alignment: right; }
+                        Th { text: "On the shelf"; width: 110px; }
+                        Th { text: "Change"; width: 120px; }
+                        Th { text: "Value at cost"; width: 120px; horizontal-alignment: right; }
+                        Rectangle { width: 40px; }
+                    }
+                    Divider { }
+                    ScrollView {
+                        VerticalLayout {
+                            for l in Count.lines: HorizontalLayout {
+                                padding-left: Theme.s3;
+                                padding-right: Theme.s2;
+                                spacing: Theme.s3;
+                                height: 52px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Td { text: l.name; font-weight: 600; }
+                                    Text { text: l.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                                }
+                                Td { text: l.expected; width: 90px; horizontal-alignment: right; }
+                                TextBox {
+                                    text: l.counted;
+                                    width: 110px;
+                                    height: 36px;
+                                    y: 8px;
+                                    input-type: InputType.decimal;
+                                    a11y-label: "How many " + l.name + " are on the shelf";
+                                    edited(t) => { Count.edit(l.index, t); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    width: 120px;
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Pill {
+                                            text: l.change;
+                                            kind: l.kind == "down" ? "danger" : l.kind == "up" ? "success" : l.kind == "bad" ? "warning" : "neutral";
+                                        }
+                                    }
+                                }
+                                Td { text: l.value; width: 120px; horizontal-alignment: right; font-weight: 600; }
+                                IconButton { icon: Icons.x; label: "Remove " + l.name; y: 6px; clicked => { Count.remove(l.index); } }
+                            }
+                        }
+                    }
+                }
+            }
+            if Count.error != "": Banner { kind: "danger"; text: Count.error; }
+            if Count.result != "": Banner { kind: "success"; title: "Stock corrected"; text: Count.result; }
+            HorizontalLayout {
+                spacing: Theme.s4;
+                Field { label: "Note (optional)"; placeholder: "e.g. monthly count, torn while folding"; text <=> Count.note; horizontal-stretch: 1; }
+                // Fixed width so the button never moves as the summary changes.
+                VerticalLayout {
+                    alignment: end;
+                    width: 440px;
+                    Text {
+                        text: Count.summary;
+                        font-size: Theme.fs-body;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                        horizontal-alignment: right;
+                    }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    Button { text: "Correct stock"; kind: "primary"; large: true; has-icon: true; icon: Icons.check; enabled: Count.can-save; clicked => { Count.save(); } }
+                }
+            }
+        }
+        if Count.mode == 1 && !Count.f-open: FullStart { vertical-stretch: 1; }
+        if Count.mode == 1 && Count.f-open: FullCounting { vertical-stretch: 1; }
+    }
+    if Count.fr-open: Dialog {
+        title: Count.fr-title;
+        dialog-width: 620px;
+        close => { Count.fr-open = false; }
+        Text { text: Count.fr-text; wrap: word-wrap; font-size: Theme.fs-body; color: Theme.text-primary; }
+        if Count.fr-ask: VerticalLayout {
+            spacing: Theme.s2;
+            Text { text: Count.fr-ask-label; wrap: word-wrap; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; }
+            Segmented {
+                label: "Items not counted";
+                options: ["Count them as missing", "Leave them as they are"];
+                current <=> Count.fr-missing;
+                changed => { Count.fr-changed(); }
+            }
+        }
+        if Count.fr-effect != "": Text { text: Count.fr-effect; wrap: word-wrap; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; }
+        Field { label: "Note (optional)"; placeholder: "e.g. year-end count"; text <=> Count.fr-note; }
+        if Count.fr-error != "": Banner { kind: "warning"; text: Count.fr-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Keep counting"; kind: "subtle"; clicked => { Count.fr-open = false; } }
+            Button { text: Count.fr-button; kind: "primary"; has-icon: true; icon: Icons.check; enabled: Count.fr-can-post; clicked => { Count.fr-post(); } }
+        }
+    }
+    if Count.fd-open: Dialog {
+        title: "Discard this count?";
+        dialog-width: 520px;
+        close => { Count.fd-open = false; }
+        Text { text: Count.fd-text; wrap: word-wrap; font-size: Theme.fs-body; color: Theme.text-primary; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Keep counting"; kind: "subtle"; clicked => { Count.fd-open = false; } }
+            Button { text: "Discard count"; kind: "danger"; has-icon: true; icon: Icons.trash; clicked => { Count.f-discard(); } }
+        }
+    }
+}

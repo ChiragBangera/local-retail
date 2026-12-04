@@ -1,0 +1,72 @@
+import { Theme } from "../theme.slint";
+import { PinPad, Muted, Icons, Icon, Button, Dialog, Field, Banner } from "../components.slint";
+import { App, SignIn } from "../state.slint";
+
+export component SignInPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 360px;
+                background: Theme.surface;
+                border-width: Theme.border-width;
+                border-color: Theme.border;
+                border-radius: Theme.radius-lg;
+                VerticalLayout {
+                    padding: Theme.s8;
+                    spacing: Theme.s4;
+                    HorizontalLayout {
+                        alignment: center;
+                        Icon { source: Icons.lock; width: 28px; height: 28px; colorize: Theme.accent; }
+                    }
+                    Text {
+                        text: App.company-name;
+                        font-size: Theme.fs-section;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if SignIn.note != "": Muted { text: SignIn.note; horizontal-alignment: center; }
+                    pad := PinPad {
+                        title: "Enter your PIN";
+                        pin <=> SignIn.pin;
+                        error: SignIn.error;
+                        submit(p) => { SignIn.submit(p); }
+                        init => { self.focus(); }
+                    }
+                    Muted { text: "Forgot your PIN? An employee asks the owner for a new one. An owner uses their recovery code."; horizontal-alignment: center; font-size: Theme.fs-small; wrap: word-wrap; }
+                    HorizontalLayout {
+                        alignment: center;
+                        Button { text: "Forgot your PIN?"; kind: "subtle"; clicked => { SignIn.fg-code = ""; SignIn.fg-pin = ""; SignIn.fg-pin2 = ""; SignIn.fg-error = ""; SignIn.fg-open = true; } }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            padding-top: Theme.s3;
+            Muted { text: "Local Retail " + App.version; font-size: Theme.fs-small; }
+        }
+    }
+
+    // An owner chooses a new PIN with their recovery code (Users and Access PRD §15 Q7).
+    if SignIn.fg-open: Dialog {
+        title: "Choose a new owner's PIN";
+        dialog-width: 480px;
+        close => { SignIn.fg-open = false; }
+        Muted { text: "Type the recovery code you kept at home, then a new PIN. Without the code, the only way back in is restoring a backup."; wrap: word-wrap; }
+        Field { label: "Recovery code"; placeholder: "Like K7QM-4PXR-9TWD"; text <=> SignIn.fg-code; init => { self.focus-input(); } }
+        Field { label: "New PIN"; input-type: InputType.password; text <=> SignIn.fg-pin; }
+        Field { label: "The new PIN again"; input-type: InputType.password; text <=> SignIn.fg-pin2; accepted => { SignIn.fg-submit(); } }
+        if SignIn.fg-error != "": Banner { kind: "danger"; text: SignIn.fg-error; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { SignIn.fg-open = false; } }
+            Button { text: "Save my PIN and sign in"; kind: "primary"; clicked => { SignIn.fg-submit(); } }
+        }
+    }
+}

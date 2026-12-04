@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/domain", "crates/store", "crates/docs", "crates/app"]
+
+[workspace.package]
+version = "1.0.17"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+retail_domain = { path = "crates/domain" }
+retail_store = { path = "crates/store" }
+retail_docs = { path = "crates/docs" }
+time = { version = "0.3", features = ["macros", "formatting", "parsing", "local-offset"] }
+thiserror = "2"
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+argon2 = "0.6"
+getrandom = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `~`: the app uses Slint's winit window events (auto-lock), which may change in a minor release.
+slint = "~1.19"
+slint-build = "1.19"
+rfd = "0.18"
+# Already built for Slint; used to make bill photos smaller before they are kept.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+# Keep target/ small: little debug info in dev builds, none for dependencies.
+[profile.dev]
+# No debug info and no incremental cache: target/ stays small (the incremental cache alone
+# was 24 GB). Each build of a changed crate starts from scratch instead.
+debug = 0
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+strip = "none"
+opt-level = 1
+
+# Proc macros and build scripts: keep them loadable (stripping breaks proc-macro dylibs on macOS).
+[profile.dev.build-override]
+debug = false
+strip = "none"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 4

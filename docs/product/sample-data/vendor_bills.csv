@@ -1,0 +1,4 @@
+purchase_id,vendor_id,supplier_bill_number,bill_date,received_date,status,payment_status,notes
+PB001,V001,MAW-2604-014,2026-04-05,2026-04-06,POSTED,UNPAID,Initial T-shirt stock
+PB002,V002,CGD-2604-087,2026-04-08,2026-04-09,POSTED,PARTIAL,Trousers dresses and cardigans
+PB003,V003,LFS-2604-011,2026-04-12,2026-04-12,DRAFT,UNPAID,Must not affect stock until owner approval

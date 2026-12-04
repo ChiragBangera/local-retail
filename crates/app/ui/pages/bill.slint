@@ -1,0 +1,1014 @@
+// Counter billing workbench (UI foundation §6.2): scan/search, bill lines, checkout.
+
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { TextBox, Button, IconButton, Field, Select, Segmented, Check, CheckChip, SuggestField, Suggestion, Banner, Pill, Muted, Icons, Icon, Divider, VDivider, Panel, EmptyState, Th, Td, Dialog, PageTitle, Nav } from "../components.slint";
+import { App, Choice, ListRow } from "../state.slint";
+import { Upi, WaitingStrip } from "upi.slint";
+
+export struct BillRow {
+    index: int,
+    name: string,
+    detail: string,
+    qty: string,
+    price: string,
+    discount: string,
+    amount: string,
+    note: string,
+    warn: bool,
+    service: bool,
+    // A scheduled sale is on this line (the note names it).
+    sale: bool,
+}
+
+// A credit used on this bill: what came back, from which bill, and its credit note.
+export struct ExchangeRow {
+    id: int,
+    number: string,
+    from: string,
+    items: string,
+    amount: string,
+    can-undo: bool,
+}
+
+export struct SearchRow {
+    id: int,
+    name: string,
+    detail: string,
+    stock: string,
+    price: string,
+    low: bool,
+}
+
+export global Bill {
+    in-out property <string> scan-text;
+    in property <[BillRow]> rows;
+    in property <[SearchRow]> results;
+    in-out property <int> result-index: 0;
+    in property <int> flash-index: -1;
+    in property <int> focus-tick;
+    in property <string> item-count;
+    in property <string> gross;
+    in property <string> discount;
+    in property <string> taxable;
+    in property <string> cgst;
+    in property <string> sgst;
+    in property <string> igst;
+    in property <bool> inter-state;
+    // False under the Composition Scheme or not registered: no GST lines (a bill of supply).
+    in property <bool> charges-gst: true;
+    in property <string> round-off;
+    in property <string> total;
+    // Exchange credit on this bill (the owner, 2026-11-26): what came back, the credit it
+    // gives, what is left of it, and the customer's own credit waiting to be used.
+    in property <[ExchangeRow]> exchanges;
+    in property <string> credit-applied;
+    in property <string> credit-left;
+    in property <string> customer-credit;
+    in property <string> new-items-total;
+    // The owner editing a bill: its number and what was paid on it already.
+    in property <string> editing;
+    in property <string> paid-before;
+    in property <bool> can-finish;
+    in property <string> customer-label: "Walk-in customer";
+    // The bill is for a named customer, not a walk-in.
+    in property <bool> has-customer;
+    // The customer bar (the user, 2026-12-01): the mobile number (or part of a name) typed to
+    // find the customer, the customers it matches, a note when none does, a whole mobile no
+    // customer has (added there with a name), Walk-in ticked, and Finish waiting to know who
+    // the bill is for.
+    in-out property <string> cust-search;
+    in property <[Suggestion]> cust-matches;
+    in property <string> cust-note;
+    in property <bool> cust-new;
+    in-out property <bool> walk-in;
+    in-out property <bool> ask-who;
+    callback customer-typed(string);
+    callback customer-picked(string);
+    callback customer-enter(string);
+    callback customer-add();
+    in property <string> customer-detail;
+    in property <string> message;
+    in property <string> message-kind: "info";
+    in-out property <int> pay-mode: 0;
+    in-out property <string> cash-given;
+    in-out property <string> split-cash;
+    in-out property <string> split-upi;
+    in-out property <string> split-card;
+    in property <string> change-text;
+    in property <string> due-text;
+    in property <int> held-count;
+    in-out property <bool> discount-open;
+    in-out property <string> bill-discount;
+    in-out property <int> reason-index: 0;
+    in property <[string]> reasons;
+    // After finishing
+    in property <bool> finished;
+    in property <string> done-number;
+    in property <string> done-total;
+    in property <string> done-change;
+    in property <string> done-due;
+    // UPI QR (UPI QR PRD §5): the shop has a UPI ID, the payment has a UPI part, the UPI IDs
+    // this person may use, and bills still waiting for UPI.
+    in property <bool> upi-ready;
+    in property <bool> upi-part;
+    in property <[string]> upi-choices;
+    in-out property <int> upi-index;
+    in property <int> waiting-count;
+    in property <string> waiting-text;
+    // After a bill printed with a UPI QR: what is still waiting on it.
+    in property <string> done-waiting;
+    in property <int> done-wait-id;
+    // The customer's counter card (Customers PRD §4): dues, stitching, usual sizes,
+    // birthday; and whether to ask about offers. Never blocks the bill.
+    in property <[ListRow]> card-lines;
+    in property <bool> card-ask;
+    // The customer owes money and this person may collect it (Users and Access PRD §6.1).
+    in property <bool> card-dues;
+    callback card-collect();
+    callback card-offers(bool);
+    // Customer dialog
+    in-out property <bool> customer-open;
+    in-out property <string> cust-phone;
+    in-out property <string> cust-name;
+    in-out property <string> cust-gstin;
+    in property <string> cust-error;
+    in property <string> cust-found;
+    // Unknown barcode dialog
+    in-out property <bool> unknown-open;
+    in property <string> unknown-code;
+    in-out property <string> unknown-search;
+    in property <[SearchRow]> unknown-results;
+    // Held bills dialog
+    in-out property <bool> held-open;
+    in property <[Choice]> held;
+
+    callback scan(string);
+    callback search-changed(string);
+    callback pick-result(int);
+    callback set-qty(int, string);
+    callback step-qty(int, int);
+    callback set-discount(int, string);
+    callback remove(int);
+    callback clear();
+    callback hold();
+    callback open-held();
+    callback resume(int);
+    callback finish();
+    callback new-bill();
+    callback print(string);
+    callback share();
+    callback payment-changed();
+    callback apply-discount();
+    callback open-customer();
+    callback customer-phone-changed(string);
+    callback customer-save();
+    callback customer-walkin();
+    callback unknown-search-changed(string);
+    callback unknown-attach(int);
+    callback unknown-new-product();
+    callback undo-exchange(int);
+    callback remove-credit(int);
+    callback use-customer-credit();
+    callback stop-editing();
+    callback show-qr();
+    callback print-with-qr();
+}
+
+component SummaryLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> strong;
+    height: 26px;
+    Text { text: root.label; font-size: Theme.fs-table; color: root.strong ? Theme.text-primary : Theme.text-secondary; font-weight: root.strong ? 600 : 400; horizontal-stretch: 1; vertical-alignment: center; }
+    Text { text: root.value; font-size: Theme.fs-table; color: Theme.text-primary; font-weight: root.strong ? 600 : 400; horizontal-alignment: right; vertical-alignment: center; }
+}
+
+component QtyCell inherits HorizontalLayout {
+    in property <BillRow> line;
+    // Where ↓ and Enter take the keyboard (Nav): the next line's quantity or the payment, and
+    // the line's discount or the scan box.
+    in property <string> below;
+    in property <string> after;
+    spacing: 2px;
+    alignment: center;
+    IconButton { icon: Icons.minus; label: "One less " + line.name; size: 32px; y: (parent.height - self.height) / 2; clicked => { Bill.step-qty(line.index, -1); } }
+    TextBox {
+        text: line.qty;
+        width: 56px;
+        height: 34px;
+        y: (parent.height - self.height) / 2;
+        horizontal-alignment: center;
+        font-size: Theme.fs-body;
+        input-type: InputType.decimal;
+        a11y-label: "Quantity of " + line.name;
+        nav-name: "bill-qty-" + line.index;
+        nav-up: line.index == 0 ? "bill-scan" : "bill-qty-" + (line.index - 1);
+        nav-down: root.below;
+        nav-next: root.after;
+        // The number is kept on Enter or when an arrow key leaves, so typing "1" then "2"
+        // does not bill 1 first.
+        accepted(t) => { Bill.set-qty(line.index, t); }
+        moving => {
+            if (self.text != line.qty) {
+                Bill.set-qty(line.index, self.text);
+            }
+        }
+        // The line's quantity as the bill has it, also after this box was typed in (+ and −).
+        property <string> shown: line.qty;
+        changed shown => { self.text = self.shown; }
+    }
+    IconButton { icon: Icons.plus; label: "One more " + line.name; size: 32px; y: (parent.height - self.height) / 2; clicked => { Bill.step-qty(line.index, 1); } }
+}
+
+// Who the bill is for, where the eye starts (the user, 2026-12-01: in a corner above the
+// totals, the walk-in customer was missed most of the time). It leads the bill, above the
+// scan box and as wide. Its first view is the customer's mobile number: typing finds them,
+// a whole mobile no customer has is added right there with a name, and Walk-in is a tick of
+// its own. Finish waits until one or the other is chosen. Once chosen, their name and
+// mobile, what to know about them (the counter card, Customers PRD §4), Edit and remove. The
+// scan box keeps the keyboard until this box is clicked or F4 is pressed.
+component CustomerBar inherits Rectangle {
+    // Its list is open: where it is used, the bar rises over the boxes after it.
+    out property <bool> list-open;
+    property <bool> asking: Bill.ask-who && !Bill.has-customer && !Bill.walk-in;
+    border-radius: Theme.radius;
+    border-width: Bill.has-customer || root.asking ? 2px : Theme.border-width;
+    border-color: root.asking ? Theme.warning : Bill.has-customer ? Theme.accent : Theme.border-strong;
+    background: Bill.has-customer ? Theme.accent-soft : Theme.surface;
+    accessible-role: groupbox;
+    accessible-label: Bill.has-customer ? "Customer: " + Bill.customer-label : "Customer";
+    VerticalLayout {
+        padding-left: Theme.s4;
+        padding-right: Theme.s3;
+        padding-top: Theme.s3;
+        padding-bottom: Theme.s3;
+        spacing: Theme.s2;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                y: Bill.has-customer ? (parent.height - self.height) / 2 : parent.height - self.height;
+                border-radius: 20px;
+                background: Bill.has-customer ? Theme.accent : Theme.surface-sunken;
+                Icon { source: Icons.user; colorize: Bill.has-customer ? Theme.on-accent : Theme.text-secondary; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+            }
+            // Find the customer by mobile (or part of the name): as wide as a mobile number,
+            // its list wide enough for names.
+            if !Bill.has-customer: find := SuggestField {
+                width: 260px * Theme.scale;
+                list-width: 440px * Theme.scale;
+                label: "Customer's mobile number";
+                placeholder: "Type to find the customer";
+                has-list: false;
+                nav-name: "bill-customer";
+                nav-next: "bill-scan";
+                text <=> Bill.cust-search;
+                suggestions: Bill.cust-matches;
+                note: Bill.cust-note;
+                edited(t) => { Bill.customer-typed(t); }
+                picked(v) => { Bill.customer-picked(v); }
+                accepted(t) => { Bill.customer-enter(t); }
+                changed open => { root.list-open = self.open; }
+            }
+            // A whole mobile no customer has: their name right beside it, to add them.
+            if !Bill.has-customer && Bill.cust-new: Field {
+                horizontal-stretch: 1;
+                label: "New customer's name";
+                placeholder: "Name as they say it";
+                nav-name: "bill-cust-name";
+                text <=> Bill.cust-name;
+                error: Bill.cust-error;
+                accepted => { Bill.customer-add(); }
+            }
+            if !Bill.has-customer && Bill.cust-new: VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: start;
+                padding-top: 22px * Theme.scale;
+                Button { text: "Add to bill"; kind: "primary"; has-icon: true; icon: Icons.plus; clicked => { Bill.customer-add(); } }
+            }
+            // Or no customer: Walk-in, chosen on purpose.
+            if !Bill.has-customer && !Bill.cust-new: VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: end;
+                padding-bottom: 10px * Theme.scale;
+                Text { text: "or"; font-size: Theme.fs-body; color: Theme.text-secondary; }
+            }
+            if !Bill.has-customer && !Bill.cust-new: VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: end;
+                CheckChip {
+                    text: "Walk-in customer";
+                    checked <=> Bill.walk-in;
+                    toggled(on) => {
+                        if (on) {
+                            Bill.ask-who = false;
+                            Bill.cust-search = "";
+                            Bill.customer-typed("");
+                            Nav.go("bill-scan");
+                        }
+                    }
+                }
+            }
+            if !Bill.has-customer && !Bill.cust-new: Rectangle { horizontal-stretch: 1; }
+            if Bill.has-customer: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text { text: Bill.customer-label; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; overflow: elide; }
+                Text { text: Bill.customer-detail; font-size: Theme.fs-table; color: Theme.text-secondary; overflow: elide; }
+            }
+            if Bill.has-customer && Bill.card-dues && App.can-collect-dues: VerticalLayout {
+                alignment: center;
+                Button { text: "Collect dues…"; kind: "subtle"; enabled: !Bill.finished; clicked => { Bill.card-collect(); } }
+            }
+            if Bill.has-customer: VerticalLayout {
+                alignment: center;
+                Button { text: "Edit"; shortcut: "F4"; enabled: !Bill.finished; clicked => { Bill.open-customer(); } }
+            }
+            if Bill.has-customer: VerticalLayout {
+                alignment: center;
+                IconButton { icon: Icons.x; label: "Take " + Bill.customer-label + " off this bill"; size: 36px; enabled: !Bill.finished; clicked => { Bill.customer-walkin(); } }
+            }
+        }
+        // Finish was pressed before choosing.
+        if root.asking: HorizontalLayout {
+            padding-left: 40px + Theme.s3;
+            spacing: Theme.s1;
+            Icon { source: Icons.alert; colorize: Theme.warning; width: 16px; height: 16px; y: 2px; }
+            Text { text: "Who is this bill for? Type their mobile number, or choose Walk-in customer."; font-size: Theme.fs-table; font-weight: 600; color: Theme.warning; wrap: word-wrap; horizontal-stretch: 1; }
+        }
+        // What to know about them: dues, stitching, usual sizes, birthday; and whether to
+        // ask about offers. Never blocks the bill.
+        if Bill.has-customer && (Bill.card-lines.length > 0 || Bill.card-ask): HorizontalLayout {
+            padding-left: 40px + Theme.s3;
+            spacing: Theme.s3;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+                alignment: center;
+                for l in Bill.card-lines: HorizontalLayout {
+                    spacing: Theme.s1;
+                    if l.kind == "warning": Icon { source: Icons.alert; width: 14px; height: 14px; colorize: Theme.warning; y: 2px; }
+                    Text { text: l.title; font-size: Theme.fs-table; color: l.kind == "warning" ? Theme.warning : Theme.text-primary; font-weight: l.kind == "warning" ? 600 : 400; overflow: elide; horizontal-stretch: 1; }
+                }
+            }
+            if Bill.card-ask: VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text { text: "OK to send offers on WhatsApp?"; font-size: Theme.fs-small; color: Theme.text-secondary; horizontal-alignment: right; }
+                HorizontalLayout {
+                    spacing: Theme.s1;
+                    alignment: end;
+                    Button { text: "Yes"; kind: "subtle"; clicked => { Bill.card-offers(true); } }
+                    Button { text: "No"; kind: "subtle"; clicked => { Bill.card-offers(false); } }
+                }
+            }
+        }
+    }
+}
+
+export component BillPage inherits Rectangle {
+    background: Theme.canvas;
+    // ↓ ↑ through the items found and Esc to clear the search; ↓ with no search open goes to
+    // the first line's quantity (Nav).
+    function scan-keys(e: KeyEvent) -> EventResult {
+        if (e.modifiers.shift || e.modifiers.control || e.modifiers.alt || e.modifiers.meta) {
+            return reject;
+        }
+        if (e.text == Key.DownArrow && Bill.results.length > 0) {
+            Bill.result-index = min(Bill.result-index + 1, Bill.results.length - 1);
+            return accept;
+        }
+        if (e.text == Key.UpArrow && Bill.results.length > 0) {
+            Bill.result-index = max(Bill.result-index - 1, 0);
+            return accept;
+        }
+        if (e.text == Key.DownArrow && Bill.rows.length > 0 && !Bill.finished) {
+            Nav.go("bill-qty-0");
+            return accept;
+        }
+        if (e.text == Key.Escape) {
+            Bill.scan-text = "";
+            Bill.search-changed("");
+            return accept;
+        }
+        return reject;
+    }
+    // Below the last line (Nav): Cash received, or Finish bill when paid another way.
+    property <string> pay-box: Bill.pay-mode == 0 ? "bill-cash" : "bill-finish";
+    property <int> nav-tick: Nav.tick;
+    changed nav-tick => {
+        if (Nav.target == "bill-scan") {
+            scan.focus();
+        }
+    }
+
+    // Finish only once the bill says who it is for: a customer, or Walk-in ticked (an edited
+    // bill already has its own). Otherwise the customer bar asks and takes the keyboard.
+    function finish-or-ask(how: string) {
+        if (Bill.has-customer || Bill.walk-in || Bill.editing != "") {
+            if (how == "show-qr") {
+                Bill.show-qr();
+            } else if (how == "print-qr") {
+                Bill.print-with-qr();
+            } else {
+                Bill.finish();
+            }
+        } else {
+            Bill.ask-who = true;
+            Nav.go("bill-customer");
+        }
+    }
+
+    // Keyboard: F9 finishes the bill, F8 holds it, F4 goes to the customer, Esc clears the
+    // search.
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.F9 && Bill.can-finish && !Bill.finished) {
+                root.finish-or-ask("finish");
+                return accept;
+            }
+            if (e.text == Key.F8 && !Bill.finished) {
+                Bill.hold();
+                return accept;
+            }
+            if (e.text == Key.F4 && !Bill.finished) {
+                if (Bill.has-customer) {
+                    Bill.open-customer();
+                } else {
+                    Nav.go("bill-customer");
+                }
+                return accept;
+            }
+            if (e.text == Key.Return && Bill.finished) {
+                Bill.new-bill();
+                return accept;
+            }
+            return reject;
+        }
+
+        HorizontalLayout {
+            // Bill workspace
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding: Theme.s5;
+                spacing: Theme.s4;
+
+                HorizontalLayout {
+                    spacing: Theme.s3;
+                    PageTitle { text: "New bill"; vertical-alignment: center; horizontal-stretch: 1; }
+                    Button {
+                        text: Bill.held-count > 0 ? "Held bills (\{Bill.held-count})" : "Held bills";
+                        has-icon: true;
+                        icon: Icons.pause;
+                        kind: "subtle";
+                        enabled: Bill.held-count > 0;
+                        clicked => { Bill.open-held(); }
+                    }
+                    Button {
+                        text: "Hold";
+                        shortcut: "F8";
+                        has-icon: true;
+                        icon: Icons.pause;
+                        enabled: Bill.rows.length > 0 && !Bill.finished;
+                        clicked => { Bill.hold(); }
+                    }
+                    Button {
+                        text: "Clear";
+                        has-icon: true;
+                        icon: Icons.trash;
+                        enabled: Bill.rows.length > 0 && !Bill.finished;
+                        clicked => { Bill.clear(); }
+                    }
+                }
+
+                if Bill.waiting-count > 0: WaitingStrip { text: Bill.waiting-text; }
+
+                CustomerBar { z: self.list-open ? 100 : 0; }
+
+                // Scanner / search
+                // The keys reach the scan box itself first (`scan-keys`): a text box takes ↑ and
+                // ↓ for itself, so they never came up here (2026-11-29).
+                scan-box := FocusScope {
+                    key-pressed(e) => {
+                        return reject;
+                    }
+                    VerticalLayout {
+                        spacing: Theme.s1;
+                        Text { text: "Scan barcode, or type item name or code"; font-size: Theme.fs-table; font-weight: 600; color: Theme.text-primary; }
+                        Rectangle {
+                            height: 48px;
+                            border-radius: Theme.radius;
+                            border-width: scan.has-focus ? 2px : Theme.border-width;
+                            border-color: scan.has-focus ? Theme.accent : Theme.border-strong;
+                            background: Theme.surface;
+                            HorizontalLayout {
+                                padding-left: Theme.s3;
+                                padding-right: Theme.s2;
+                                spacing: Theme.s2;
+                                Icon { source: Icons.scan; width: 22px; height: 22px; colorize: Theme.accent; y: (parent.height - self.height) / 2; }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    if Bill.scan-text == "": Text {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: "Waiting for scanner…";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-sub;
+                                        vertical-alignment: center;
+                                    }
+                                    scan := TextInput {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text <=> Bill.scan-text;
+                                        font-size: Theme.fs-sub;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        enabled: !Bill.finished;
+                                        accessible-role: text-input;
+                                        accessible-label: "Scan barcode, or type item name or code";
+                                        edited => { Bill.search-changed(self.text); }
+                                        key-pressed(e) => {
+                                            return root.scan-keys(e);
+                                        }
+                                        accepted => {
+                                            if (Bill.results.length > 0 && Bill.result-index >= 0) {
+                                                Bill.pick-result(Bill.results[Bill.result-index].id);
+                                            } else {
+                                                Bill.scan(self.text);
+                                            }
+                                        }
+                                        init => { self.focus(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if Bill.editing != "": Banner {
+                    kind: "warning";
+                    title: Bill.editing;
+                    text: "Change the items, prices or customer, then Save changes. The bill keeps its number; what was paid counts.";
+                }
+                if Bill.editing != "": HorizontalLayout {
+                    alignment: start;
+                    Button { text: "Stop editing"; kind: "subtle"; has-icon: true; icon: Icons.x; clicked => { Bill.stop-editing(); } }
+                }
+
+                if Bill.customer-credit != "": Rectangle {
+                    border-radius: Theme.radius;
+                    border-width: Theme.border-width;
+                    border-color: Theme.accent;
+                    background: Theme.accent-soft;
+                    HorizontalLayout {
+                        padding: Theme.s3;
+                        spacing: Theme.s3;
+                        Icon { source: Icons.gift; colorize: Theme.accent; y: (parent.height - self.height) / 2; }
+                        Text { text: Bill.customer-credit; font-size: Theme.fs-table; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; Button { text: "Use it on this bill"; clicked => { Bill.use-customer-credit(); } } }
+                    }
+                }
+
+                if Bill.exchanges.length > 0: Rectangle {
+                    border-radius: Theme.radius;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-strong;
+                    background: Theme.surface;
+                    accessible-role: groupbox;
+                    accessible-label: "Exchange: items coming back";
+                    VerticalLayout {
+                        padding: Theme.s3;
+                        spacing: Theme.s2;
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            Icon { source: Icons.rotate; colorize: Theme.text-secondary; width: 16px; height: 16px; y: 2px; }
+                            Text { text: "Exchange: coming back"; font-size: Theme.fs-table; font-weight: 600; color: Theme.text-primary; horizontal-stretch: 1; }
+                            Text { text: "No hand discount on an exchange bill"; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                        }
+                        for x in Bill.exchanges: HorizontalLayout {
+                            spacing: Theme.s3;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: x.items; font-size: Theme.fs-table; font-weight: 600; color: Theme.text-primary; overflow: elide; }
+                                Text { text: x.from; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                            }
+                            Text { text: x.amount; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-alignment: right; }
+                            if x.can-undo: VerticalLayout { alignment: center; Button { text: "Undo exchange"; kind: "subtle"; clicked => { Bill.undo-exchange(x.id); } } }
+                            VerticalLayout { alignment: center; IconButton { icon: Icons.x; label: "Take credit " + x.number + " off this bill"; size: 32px; clicked => { Bill.remove-credit(x.id); } } }
+                        }
+                    }
+                }
+
+                // Lines, or search results while typing a name
+                Panel {
+                    vertical-stretch: 1;
+                    if Bill.results.length > 0: VerticalLayout {
+                        HorizontalLayout {
+                            padding-left: Theme.s4;
+                            padding-right: Theme.s4;
+                            height: 36px;
+                            Th { text: "Matching items · ↑ ↓ to choose, Enter to add"; horizontal-stretch: 1; }
+                            Th { text: "In stock"; width: 90px; horizontal-alignment: right; }
+                            Th { text: "Price"; width: 110px; horizontal-alignment: right; }
+                        }
+                        Divider { }
+                        ScrollView {
+                            VerticalLayout {
+                                for r[i] in Bill.results: Rectangle {
+                                    height: 52px;
+                                    background: i == Bill.result-index ? Theme.accent-soft : rt.has-hover ? Theme.surface-hover : transparent;
+                                    accessible-role: list-item;
+                                    accessible-label: r.name + ", " + r.detail + ", " + r.stock + " in stock, " + r.price;
+                                    accessible-action-default => { Bill.pick-result(r.id); }
+                                    rt := TouchArea { mouse-cursor: pointer; clicked => { Bill.pick-result(r.id); } }
+                                    HorizontalLayout {
+                                        padding-left: Theme.s4;
+                                        padding-right: Theme.s4;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            Td { text: r.name; font-weight: 600; }
+                                            Text { text: r.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                                        }
+                                        Td { text: r.stock; width: 90px; horizontal-alignment: right; color: r.low ? Theme.danger : Theme.text-primary; }
+                                        Td { text: r.price; width: 110px; horizontal-alignment: right; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if Bill.results.length == 0 && Bill.rows.length == 0: EmptyState {
+                        icon: Icons.scan;
+                        title: "Scan the first item";
+                        text: "Point the scanner at the price tag. Scanning the same item again adds one more. You can also type part of the name, like \"kurti teal\".";
+                    }
+                    if Bill.results.length == 0 && Bill.rows.length > 0: VerticalLayout {
+                        HorizontalLayout {
+                            padding-left: Theme.s4;
+                            padding-right: Theme.s2;
+                            height: 36px;
+                            spacing: Theme.s2;
+                            Th { text: "#"; width: 24px; }
+                            Th { text: "Item"; horizontal-stretch: 1; }
+                            Th { text: "Quantity"; width: 136px; horizontal-alignment: center; }
+                            Th { text: "Price"; width: 96px; horizontal-alignment: right; }
+                            Th { text: "Discount"; width: 96px; horizontal-alignment: center; }
+                            Th { text: "Amount"; width: 104px; horizontal-alignment: right; }
+                            Rectangle { width: 40px; }
+                        }
+                        Divider { }
+                        ScrollView {
+                            VerticalLayout {
+                                for row in Bill.rows: Rectangle {
+                                    // A long item name takes a second line rather than being cut off
+                                    // (2026-11-28: the counter could not see which Jockey vest it was).
+                                    min-height: Theme.bill-row + (row.note != "" ? 22px : 0px);
+                                    background: row.index == Bill.flash-index ? Theme.flash : transparent;
+                                    animate background { duration: Theme.t-flash; }
+                                    accessible-role: list-item;
+                                    accessible-label: row.name + ", " + row.detail + ", quantity " + row.qty + ", amount " + row.amount;
+                                    HorizontalLayout {
+                                        padding-left: Theme.s4;
+                                        padding-right: Theme.s2;
+                                        spacing: Theme.s2;
+                                        Td { text: row.index + 1; width: 24px; color: Theme.text-muted; }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            padding-top: 6px;
+                                            padding-bottom: 6px;
+                                            Td { text: row.name; font-weight: 600; wrap: word-wrap; }
+                                            Text { text: row.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                                            // A short chip under the item: warnings need the owner (the banner below
+                                            // says so), a sale on the line is good news, anything else is a plain note.
+                                            if row.note != "": HorizontalLayout {
+                                                padding-top: 3px;
+                                                Rectangle {
+                                                    horizontal-stretch: 0;
+                                                    height: 18px;
+                                                    border-radius: 9px;
+                                                    background: row.warn ? Theme.warning-soft : row.sale ? Theme.success-soft : Theme.surface-sunken;
+                                                    accessible-role: text;
+                                                    accessible-label: row.note;
+                                                    HorizontalLayout {
+                                                        padding-left: 6px;
+                                                        padding-right: 8px;
+                                                        spacing: 4px;
+                                                        Icon { source: row.warn ? Icons.alert : row.sale ? Icons.gift : Icons.info; width: 12px; height: 12px; y: 3px; colorize: row.warn ? Theme.warning : row.sale ? Theme.success : Theme.text-secondary; }
+                                                        Text { text: row.note; font-size: Theme.fs-caption; font-weight: 600; vertical-alignment: center; color: row.warn ? Theme.warning : row.sale ? Theme.success : Theme.text-secondary; overflow: elide; }
+                                                    }
+                                                }
+                                                Rectangle { horizontal-stretch: 1; }
+                                            }
+                                        }
+                                        QtyCell {
+                                            line: row;
+                                            width: 136px;
+                                            below: row.index == Bill.rows.length - 1 ? root.pay-box : "bill-qty-" + (row.index + 1);
+                                            after: Bill.exchanges.length == 0 ? "bill-disc-" + row.index : "bill-scan";
+                                        }
+                                        Td { text: row.price; width: 96px; horizontal-alignment: right; }
+                                        TextBox {
+                                            text: row.discount;
+                                            width: 96px;
+                                            height: 34px;
+                                            y: (parent.height - self.height) / 2;
+                                            placeholder-text: Bill.exchanges.length > 0 ? "–" : "₹ or %";
+                                            enabled: Bill.exchanges.length == 0;
+                                            horizontal-alignment: center;
+                                            font-size: Theme.fs-table;
+                                            a11y-label: "Discount on " + row.name + ". Type 10% or a rupee amount";
+                                            // Enter keeps it and goes back to the scan box for the
+                                            // next item; ↑ ↓ to the line above or below (Nav).
+                                            nav-name: "bill-disc-" + row.index;
+                                            nav-up: row.index == 0 ? "bill-scan" : "bill-disc-" + (row.index - 1);
+                                            nav-down: row.index == Bill.rows.length - 1 ? root.pay-box : "bill-disc-" + (row.index + 1);
+                                            nav-next: "bill-scan";
+                                            accepted(t) => { Bill.set-discount(row.index, t); }
+                                            moving => {
+                                                if (self.text != row.discount) {
+                                                    Bill.set-discount(row.index, self.text);
+                                                }
+                                            }
+                                            property <string> shown: row.discount;
+                                            changed shown => { self.text = self.shown; }
+                                        }
+                                        Td { text: row.amount; width: 104px; horizontal-alignment: right; font-weight: 600; }
+                                        IconButton {
+                                            icon: Icons.x;
+                                            label: "Remove " + row.name;
+                                            size: 36px;
+                                            y: (parent.height - self.height) / 2;
+                                            clicked => { Bill.remove(row.index); }
+                                        }
+                                    }
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if Bill.message != "": Banner {
+                    kind: Bill.message-kind;
+                    text: Bill.message;
+                }
+            }
+
+            VDivider { }
+
+            // Checkout
+            Rectangle {
+                width: 344px;
+                background: Theme.surface;
+                if !Bill.finished: VerticalLayout {
+                    padding: Theme.s5;
+                    spacing: Theme.s3;
+
+                    VerticalLayout {
+                        spacing: 0;
+                        SummaryLine { label: "Items"; value: Bill.item-count; }
+                        SummaryLine { label: "Price before discount"; value: Bill.gross; }
+                        SummaryLine { label: "Discount"; value: Bill.discount; }
+                        if Bill.charges-gst: SummaryLine { label: "Value before GST"; value: Bill.taxable; }
+                        if Bill.charges-gst && !Bill.inter-state: SummaryLine { label: "CGST"; value: Bill.cgst; }
+                        if Bill.charges-gst && !Bill.inter-state: SummaryLine { label: "SGST"; value: Bill.sgst; }
+                        if Bill.charges-gst && Bill.inter-state: SummaryLine { label: "IGST (other state)"; value: Bill.igst; }
+                        SummaryLine { label: "Round off"; value: Bill.round-off; }
+                    }
+                    if Bill.credit-applied != "" || Bill.paid-before != "": VerticalLayout {
+                        spacing: 0;
+                        Divider { }
+                        SummaryLine { label: "Bill total"; value: Bill.new-items-total; strong: true; }
+                        if Bill.credit-applied != "": SummaryLine { label: "Exchange credit"; value: Bill.credit-applied; }
+                        if Bill.paid-before != "": SummaryLine { label: "Paid before"; value: Bill.paid-before; }
+                    }
+                    if Bill.credit-left != "": Text { text: Bill.credit-left; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+                    Divider { }
+                    HorizontalLayout {
+                        Text { text: "To pay"; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: Bill.total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; horizontal-alignment: right; }
+                    }
+
+                    if !Bill.discount-open && Bill.exchanges.length == 0: Button {
+                        text: "Discount on whole bill";
+                        kind: "subtle";
+                        enabled: Bill.rows.length > 0;
+                        clicked => { Bill.discount-open = true; }
+                    }
+                    if Bill.discount-open: VerticalLayout {
+                        spacing: Theme.s2;
+                        if App.discount-note != "": Muted { text: App.discount-note; }
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            Field { label: "Bill discount"; placeholder: "₹ or %"; text <=> Bill.bill-discount; accepted => { Bill.apply-discount(); } }
+                            Select { label: "Reason"; options: Bill.reasons; current-index <=> Bill.reason-index; }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            alignment: end;
+                            Button { text: "Remove"; kind: "subtle"; clicked => { Bill.bill-discount = ""; Bill.apply-discount(); Bill.discount-open = false; } }
+                            Button { text: "Apply"; clicked => { Bill.apply-discount(); } }
+                        }
+                    }
+
+                    Segmented {
+                        label: "Payment";
+                        options: ["Cash", "UPI", "Card", "Split / later"];
+                        current <=> Bill.pay-mode;
+                        changed => { Bill.payment-changed(); }
+                    }
+                    if Bill.pay-mode == 0: Field {
+                        label: "Cash received (optional)";
+                        placeholder: "Exact amount if empty";
+                        input-type: InputType.decimal;
+                        text <=> Bill.cash-given;
+                        // Enter: on to Finish bill, and Enter again finishes it (Nav).
+                        nav-name: "bill-cash";
+                        nav-next: "bill-finish";
+                        nav-down: "bill-finish";
+                        nav-up: Bill.rows.length > 0 ? "bill-qty-" + (Bill.rows.length - 1) : "bill-scan";
+                        edited => { Bill.payment-changed(); }
+                    }
+                    if Bill.pay-mode == 3: VerticalLayout {
+                        spacing: Theme.s2;
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            Field { label: "Cash"; input-type: InputType.decimal; text <=> Bill.split-cash; edited => { Bill.payment-changed(); } }
+                            Field { label: "UPI"; input-type: InputType.decimal; text <=> Bill.split-upi; edited => { Bill.payment-changed(); } }
+                            Field { label: "Card"; input-type: InputType.decimal; text <=> Bill.split-card; edited => { Bill.payment-changed(); } }
+                        }
+                    }
+                    if Bill.upi-part && Bill.upi-ready && Bill.upi-choices.length > 1: Select {
+                        label: "UPI to";
+                        options: Bill.upi-choices;
+                        current-index <=> Bill.upi-index;
+                    }
+                    if Bill.upi-part && Bill.upi-ready: HorizontalLayout {
+                        spacing: Theme.s2;
+                        Button { text: "Show QR"; kind: "subtle"; has-icon: true; icon: Icons.qr; enabled: Bill.can-finish; clicked => { root.finish-or-ask("show-qr"); } }
+                        Button { text: "Print with QR"; has-icon: true; icon: Icons.printer; enabled: Bill.can-finish; horizontal-stretch: 1; clicked => { root.finish-or-ask("print-qr"); } }
+                    }
+                    if Bill.change-text != "": Pill { text: Bill.change-text; kind: "info"; }
+                    if Bill.due-text != "": Pill { text: Bill.due-text; kind: "warning"; }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    Button {
+                        // With UPI, finishing means the money was seen on the shop's phone.
+                        text: Bill.editing != "" ? (Bill.upi-part && Bill.upi-ready ? "UPI received · Save changes" : "Save changes") : Bill.upi-part && Bill.upi-ready ? "UPI received · Finish bill" : "Finish bill";
+                        shortcut: "F9";
+                        kind: "primary";
+                        large: true;
+                        has-icon: true;
+                        icon: Icons.check;
+                        enabled: Bill.can-finish;
+                        nav-name: "bill-finish";
+                        clicked => { root.finish-or-ask("finish"); }
+                    }
+                }
+
+                if Bill.finished: VerticalLayout {
+                    padding: Theme.s5;
+                    spacing: Theme.s4;
+                    alignment: start;
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Icon { source: Icons.circle-check; width: 28px; height: 28px; colorize: Theme.success; }
+                        Text { text: "Bill saved"; font-size: Theme.fs-section; font-weight: 600; color: Theme.success; vertical-alignment: center; }
+                    }
+                    Text { text: Bill.done-number; font-size: Theme.fs-body; color: Theme.text-secondary; }
+                    Text { text: Bill.done-total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; }
+                    if Bill.done-change != "": Banner { kind: "info"; title: Bill.done-change; }
+                    if Bill.done-due != "": Banner { kind: "warning"; title: Bill.done-due; text: "Added to the customer's dues."; }
+                    if Bill.done-waiting != "": Banner { kind: "warning"; title: Bill.done-waiting; text: "Check the shop's phone, not the customer's."; }
+                    if Bill.done-waiting != "": HorizontalLayout {
+                        spacing: Theme.s2;
+                        Button { text: "Not paid"; kind: "subtle"; horizontal-stretch: 1; clicked => { Upi.not-paid(Bill.done-wait-id); } }
+                        Button { text: "Money received"; kind: "primary"; horizontal-stretch: 1; clicked => { Upi.received(Bill.done-wait-id); } }
+                    }
+                    Divider { }
+                    Button { text: "Print receipt (thermal)"; has-icon: true; icon: Icons.printer; large: true; clicked => { Bill.print("thermal"); } }
+                    Button { text: "Print A4 bill"; has-icon: true; icon: Icons.file; clicked => { Bill.print("a4"); } }
+                    Button { text: "Save PDF to share"; has-icon: true; icon: Icons.message; clicked => { Bill.share(); } }
+                    Rectangle { height: Theme.s4; }
+                    Button {
+                        text: "Start next bill";
+                        shortcut: "Enter";
+                        kind: "primary";
+                        large: true;
+                        has-icon: true;
+                        icon: Icons.plus;
+                        clicked => { Bill.new-bill(); }
+                        init => { self.focus(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Refocus the scanner after every change so the next scan always lands in it.
+    property <int> tick: Bill.focus-tick;
+    changed tick => {
+        scan.focus();
+    }
+
+    if Bill.customer-open: Dialog {
+        title: "Customer details";
+        dialog-width: 460px;
+        close => { Bill.customer-open = false; }
+        // Enter on a mobile already known uses that customer; otherwise it goes on to the name,
+        // and Enter there uses it (the user, 2026-12-01).
+        Field {
+            label: "Mobile number";
+            placeholder: "10 digits";
+            input-type: InputType.number;
+            text <=> Bill.cust-phone;
+            edited(t) => { Bill.customer-phone-changed(t); }
+            accepted => {
+                if (Bill.cust-found != "") {
+                    Bill.customer-save();
+                } else {
+                    cust-name.focus-input();
+                }
+            }
+            init => { self.focus-input(); }
+        }
+        if Bill.cust-found != "": Pill { text: Bill.cust-found; kind: "success"; }
+        cust-name := Field { label: "Name"; text <=> Bill.cust-name; accepted => { Bill.customer-save(); } }
+        Field {
+            label: "GSTIN (only for business customers)";
+            caps: true;
+            help: "A customer from another state pays IGST instead of CGST + SGST.";
+            text <=> Bill.cust-gstin;
+            accepted => { Bill.customer-save(); }
+        }
+        if Bill.cust-error != "": Banner { kind: "danger"; text: Bill.cust-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Bill.customer-open = false; } }
+            Button { text: "Save"; kind: "primary"; clicked => { Bill.customer-save(); } }
+        }
+    }
+
+    if Bill.unknown-open: Dialog {
+        title: "This code is not in your products";
+        dialog-width: 560px;
+        close => { Bill.unknown-open = false; }
+        Muted { text: "Code " + Bill.unknown-code + ". If the item is already in your products with a different tag, find it below and the app will remember this barcode or QR code. Otherwise add it as a new product. The bill stays as it is."; wrap: word-wrap; }
+        Field {
+            label: "Find the item";
+            placeholder: "Type name, colour or size";
+            text <=> Bill.unknown-search;
+            edited(t) => { Bill.unknown-search-changed(t); }
+            init => { self.focus-input(); }
+        }
+        VerticalLayout {
+            max-height: 260px;
+            for r in Bill.unknown-results: Rectangle {
+                height: 48px;
+                background: ut.has-hover ? Theme.surface-hover : transparent;
+                accessible-role: button;
+                accessible-label: "Attach barcode to " + r.name + " " + r.detail;
+                accessible-action-default => { Bill.unknown-attach(r.id); }
+                ut := TouchArea { mouse-cursor: pointer; clicked => { Bill.unknown-attach(r.id); } }
+                HorizontalLayout {
+                    padding-left: Theme.s2;
+                    padding-right: Theme.s2;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Td { text: r.name; font-weight: 600; }
+                        Text { text: r.detail; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                    }
+                    Td { text: r.price; horizontal-alignment: right; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Bill.unknown-open = false; } }
+            Button { text: "Add as new product"; kind: "primary"; has-icon: true; icon: Icons.plus; clicked => { Bill.unknown-new-product(); } }
+        }
+    }
+
+    if Bill.held-open: Dialog {
+        title: "Held bills";
+        dialog-width: 560px;
+        close => { Bill.held-open = false; }
+        Muted { text: "Held bills do not change stock. Open one to continue billing."; }
+        for h in Bill.held: HorizontalLayout {
+            spacing: Theme.s2;
+            // Whose it is and when can take two lines (Users and Access PRD §8).
+            Td { text: h.label; horizontal-stretch: 1; wrap: word-wrap; overflow: clip; }
+            Button { text: "Open"; clicked => { Bill.resume(h.id); } }
+        }
+    }
+}

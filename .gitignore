@@ -1,0 +1,48 @@
+# macOS and editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Dependencies and generated application output
+target/
+node_modules/
+dist/
+out/
+release/
+coverage/
+*.log
+logs/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# The maintainer's private product docs: a separate private repository
+docs/private/
+
+# User-owned application data must never enter source control
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+data/
+backups/
+exports/
+attachments/
+
+# Test and packaging caches
+.cache/
+playwright-report/
+test-results/
+*.pdf
+!docs/**/*.pdf

@@ -1,0 +1,5 @@
+product_id,name,brand,department,category,hsn_code,unit,tax_rule,variant_axes,reorder_level
+P001,Everyday Cotton T-Shirt,Demo Basics,Menswear,T-Shirts,610910,PCS,APPAREL_SALE_VALUE_RULE,SIZE|COLOR,4
+P002,Classic Cotton Trouser,Demo Formal,Menswear,Trousers,620342,PCS,APPAREL_SALE_VALUE_RULE,SIZE|COLOR,3
+P003,Festive Printed Dress,Demo Occasion,Womenswear,Dresses,620443,PCS,APPAREL_SALE_VALUE_RULE,SIZE|COLOR,2
+P004,Cotton Cardigan,Demo Winter,Womenswear,Cardigans,611020,PCS,APPAREL_SALE_VALUE_RULE,SIZE|COLOR,2

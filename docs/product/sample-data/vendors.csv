@@ -1,0 +1,4 @@
+vendor_id,name,state_code,gstin,payment_terms_days,phone,email,preferred_notes
+V001,Metro Apparel Wholesale,29,29BBBBB0000B1ZP,30,,,Primary shirts and T-shirts supplier
+V002,Classic Garments Distribution,27,27CCCCC0000C1ZK,21,,,Trousers and dresses supplier
+V003,Local Fashion Supply,29,,0,,,Small cash purchases and seasonal stock

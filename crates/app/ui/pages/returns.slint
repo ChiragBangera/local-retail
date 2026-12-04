@@ -1,0 +1,459 @@
+// Returns and exchanges (modules/returns-exchanges-damage.md).
+
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { TextBox, Button, IconButton, Field, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, PageTitle, SectionTitle, Dialog } from "../components.slint";
+import { App, ListRow } from "../state.slint";
+import { ListTable } from "people.slint";
+
+export struct ReturnLine {
+    id: int,
+    name: string,
+    sold: string,
+    left: string,
+    each: string,
+    qty: string,
+    service: bool,
+}
+
+export global Returns {
+    in-out property <string> find;
+    in property <[ListRow]> matches;
+    callback find-changed(string);
+    callback choose(int);
+
+    in property <bool> has-bill;
+    in property <string> bill-title;
+    in property <string> return-by;
+    in property <string> return-kind;
+    in property <string> exchange-by;
+    in property <string> exchange-kind;
+    in property <[ReturnLine]> lines;
+    in property <[string]> reasons;
+    in property <[string]> conditions;
+    in property <[string]> responsibilities;
+    in-out property <int> reason: 0;
+    in-out property <int> condition: 0;
+    in-out property <int> responsibility: 0;
+    in-out property <int> settle: 0;
+    in-out property <int> refund-mode: 0;
+    // After the return window: a defect or service claim (Returns PRD §5.3).
+    in-out property <bool> lc-open;
+    in property <string> lc-message;
+    in property <[string]> lc-kinds;
+    in-out property <int> lc-kind;
+    in-out property <string> lc-found;
+    in property <string> lc-error;
+    callback lc-submit();
+    // Returns without a bill (§6.3), when the owner allows them.
+    in property <bool> nb-allowed;
+    in property <string> nb-hint;
+    callback nb-start();
+    in-out property <bool> nb-open;
+    in property <string> nb-title;
+    in property <string> nb-price;
+    in-out property <string> nb-qty;
+    in-out property <int> nb-reason;
+    in-out property <int> nb-condition;
+    in-out property <string> nb-phone;
+    in-out property <string> nb-name;
+    in-out property <string> nb-why;
+    in property <string> nb-preview;
+    in property <string> nb-error;
+    callback nb-changed();
+    callback nb-save();
+    // Where the item goes, in words, and whether that is back on sale.
+    in property <string> dest-text;
+    in property <bool> dest-sale: true;
+    callback reason-changed();
+    callback condition-changed();
+    // The money value only; the line below says where it goes for the chosen settlement.
+    in property <string> amount;
+    // For a refund on a bill not fully paid: what only comes off the dues ("" when nothing),
+    // and what is paid back.
+    in property <string> off-dues;
+    in property <string> paid-back;
+    in property <string> error;
+    in property <string> done;
+    in property <bool> done-exchange;
+    // The credit the exchange just made, to undo while it is unused.
+    in property <int> done-credit;
+    // Exchange credit waiting for a new bill (the owner, 2026-11-26: it is saved, never lost).
+    in property <[ListRow]> credits;
+    // Returns and exchanges done before (the user, 2026-11-27): Today, Last 7 days, This
+    // month, All. A row opens the bill the items came from.
+    in property <[ListRow]> done-list;
+    in property <string> done-total;
+    in-out property <int> done-range: 1;
+    callback done-changed();
+    callback done-open(int);
+    callback credit-use(int);
+    callback credit-undo(int);
+    callback set-qty(int, string);
+    callback submit();
+    callback start-exchange();
+    callback clear();
+
+    in property <[ListRow]> held;
+    callback held-open(int);
+    // What happens to a held item (Returns PRD §11).
+    in-out property <bool> hd-open;
+    in property <string> hd-title;
+    in property <string> hd-sub;
+    in property <[string]> hd-options;
+    in-out property <int> hd-option;
+    in property <bool> hd-seconds;
+    in-out property <string> hd-qty;
+    in-out property <string> hd-worth;
+    in-out property <string> hd-note;
+    in property <string> hd-note-hint;
+    in property <string> hd-preview;
+    in property <string> hd-error;
+    // Claim from the vendor (Returns PRD §11.2): which vendor bill it came on.
+    in property <bool> hd-claim;
+    in property <[string]> hd-sources;
+    in-out property <int> hd-source;
+    callback hd-changed();
+    callback hd-save();
+
+    // Vendor claims still waiting, and the vendor's answer.
+    in property <[ListRow]> claims;
+    callback claim-open(int);
+    in-out property <bool> cd-open;
+    in property <string> cd-title;
+    in property <string> cd-sub;
+    in-out property <int> cd-outcome;
+    in-out property <string> cd-rate;
+    in-out property <string> cd-gst;
+    in-out property <int> cd-settle;
+    in-out property <string> cd-note;
+    in property <string> cd-preview;
+    in property <string> cd-error;
+    callback cd-changed();
+    callback cd-save();
+}
+
+component ClaimDialog inherits Dialog {
+    title: Returns.cd-title;
+    dialog-width: 640px;
+    close => { Returns.cd-open = false; }
+    Muted { text: Returns.cd-sub; }
+    Select { label: "What did the vendor do?"; options: ["They took it back (debit note)", "They sent a new piece instead", "They refused the claim"]; current-index <=> Returns.cd-outcome; selected => { Returns.cd-changed(); } }
+    if Returns.cd-outcome == 0: HorizontalLayout {
+        spacing: Theme.s3;
+        Field { label: "Cost price ₹ before GST"; input-type: InputType.decimal; text <=> Returns.cd-rate; width: 230px * Theme.scale; edited => { Returns.cd-changed(); } }
+        Field { label: "GST %"; input-type: InputType.decimal; text <=> Returns.cd-gst; width: 100px * Theme.scale; edited => { Returns.cd-changed(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Returns.cd-outcome == 0: Segmented { label: "How"; options: ["Take off what we owe them", "They paid cash", "They paid to the bank"]; current <=> Returns.cd-settle; changed => { Returns.cd-changed(); } }
+    Field { label: "Note"; placeholder: Returns.cd-outcome == 2 ? "What the vendor said (needed)" : "Optional"; text <=> Returns.cd-note; }
+    if Returns.cd-preview != "": Banner { kind: "info"; text: Returns.cd-preview; }
+    if Returns.cd-error != "": Banner { kind: "danger"; text: Returns.cd-error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { Returns.cd-open = false; } }
+        Button { text: "Save"; kind: "primary"; clicked => { Returns.cd-save(); } }
+    }
+}
+
+component LateClaimDialog inherits Dialog {
+    title: "Defect or service claim";
+    dialog-width: 600px;
+    close => { Returns.lc-open = false; }
+    Banner { kind: "warning"; text: Returns.lc-message; }
+    Select { label: "What kind of claim"; options: Returns.lc-kinds; current-index <=> Returns.lc-kind; }
+    Field { label: "What was found"; placeholder: "e.g. Seam opened on the first wash; checked at the counter"; text <=> Returns.lc-found; }
+    Muted { text: "The bill's return and exchange dates stay as they are. The claim is recorded with what was found and who approved it."; }
+    if Returns.lc-error != "": Banner { kind: "danger"; text: Returns.lc-error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { Returns.lc-open = false; } }
+        Button { text: App.is-owner ? "Take it back as a claim" : "Owner approves…"; kind: "primary"; clicked => { Returns.lc-submit(); } }
+    }
+}
+
+component NoBillDialog inherits Dialog {
+    title: Returns.nb-title;
+    dialog-width: 640px;
+    close => { Returns.nb-open = false; }
+    Banner { kind: "info"; text: Returns.nb-price; }
+    HorizontalLayout {
+        spacing: Theme.s3;
+        Field { label: "How many"; input-type: InputType.number; text <=> Returns.nb-qty; width: 140px * Theme.scale; edited => { Returns.nb-changed(); } }
+        Select { label: "Why is it coming back?"; options: Returns.reasons; current-index <=> Returns.nb-reason; horizontal-stretch: 1; }
+        Select { label: "Condition of the item"; options: Returns.conditions; current-index <=> Returns.nb-condition; horizontal-stretch: 1; selected => { Returns.nb-changed(); } }
+    }
+    HorizontalLayout {
+        spacing: Theme.s3;
+        Field { label: "Customer's mobile (optional)"; input-type: InputType.number; text <=> Returns.nb-phone; horizontal-stretch: 1; }
+        Field { label: "Name (optional)"; text <=> Returns.nb-name; horizontal-stretch: 1; }
+    }
+    Field { label: "Why it is taken back without a bill (needed)"; placeholder: "e.g. Regular customer, bought it last week, lost the bill"; text <=> Returns.nb-why; }
+    if Returns.nb-preview != "": Muted { text: Returns.nb-preview; }
+    if Returns.nb-error != "": Banner { kind: "danger"; text: Returns.nb-error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { Returns.nb-open = false; } }
+        Button { text: App.is-owner ? "Take back and start new bill" : "Owner approves…"; kind: "primary"; clicked => { Returns.nb-save(); } }
+    }
+}
+
+component HeldDialog inherits Dialog {
+    title: Returns.hd-title;
+    dialog-width: 620px;
+    close => { Returns.hd-open = false; }
+    Muted { text: Returns.hd-sub; }
+    Select { label: "What happens to it?"; options: Returns.hd-options; current-index <=> Returns.hd-option; selected => { Returns.hd-changed(); } }
+    if Returns.hd-claim: Select { label: "Which vendor bill it came on"; options: Returns.hd-sources; current-index <=> Returns.hd-source; selected => { Returns.hd-changed(); } }
+    HorizontalLayout {
+        spacing: Theme.s3;
+        Field { label: "How many"; input-type: InputType.decimal; text <=> Returns.hd-qty; width: 130px * Theme.scale; edited => { Returns.hd-changed(); } }
+        if Returns.hd-seconds: Field { label: "Still worth at cost ₹"; input-type: InputType.decimal; text <=> Returns.hd-worth; width: 190px * Theme.scale; edited => { Returns.hd-changed(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Field { label: "Note"; placeholder: Returns.hd-note-hint; text <=> Returns.hd-note; }
+    if Returns.hd-preview != "": Banner { kind: "info"; text: Returns.hd-preview; }
+    if Returns.hd-error != "": Banner { kind: "danger"; text: Returns.hd-error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { Returns.hd-open = false; } }
+        Button { text: "Save"; kind: "primary"; clicked => { Returns.hd-save(); } }
+    }
+}
+
+export component ReturnsPage inherits Rectangle {
+    background: Theme.canvas;
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.s6;
+            spacing: Theme.s4;
+            alignment: start;
+            VerticalLayout {
+                PageTitle { text: "Returns and exchanges"; }
+                Muted { text: "Find the bill, choose what is coming back, and how to settle. The original bill is never changed; a credit note is made and linked to it."; }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Field {
+                    label: "Find the bill";
+                    placeholder: "Scan the item's tag, or type the bill number or customer's mobile";
+                    text <=> Returns.find;
+                    horizontal-stretch: 1;
+                    edited(t) => { Returns.find-changed(t); }
+                    accepted(t) => { Returns.find-changed(t); }
+                    init => { self.focus-input(); }
+                }
+                if Returns.has-bill: VerticalLayout { alignment: end; Button { text: "Start again"; kind: "subtle"; clicked => { Returns.clear(); } } }
+            }
+            if !Returns.has-bill && Returns.matches.length > 0: VerticalLayout {
+                spacing: Theme.s2;
+                Muted { text: "More than one bill can match an item. Check the date and customer with them before choosing."; }
+                ListTable {
+                    min-height: 200px;
+                    rows: Returns.matches;
+                    h-title: "Bill";
+                    h-b: "Found by";
+                    h-c: "Total";
+                    action: "Choose";
+                    act(id) => { Returns.choose(id); }
+                }
+            }
+            if !Returns.has-bill && Returns.matches.length == 0 && Returns.find != "": Panel {
+                VerticalLayout {
+                    EmptyState {
+                        icon: Icons.search;
+                        title: "No bill found";
+                        text: "Try the bill number printed at the top of the bill, or the customer's mobile number. Bills older than the exchange period are not shown.";
+                    }
+                    if Returns.nb-allowed: HorizontalLayout {
+                        alignment: center;
+                        padding-bottom: Theme.s4;
+                        spacing: Theme.s3;
+                        VerticalLayout { alignment: center; Muted { text: Returns.nb-hint; } }
+                        Button { text: "Exchange without a bill…"; clicked => { Returns.nb-start(); } }
+                    }
+                }
+            }
+
+            if Returns.has-bill: Panel {
+                VerticalLayout {
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        SectionTitle { text: Returns.bill-title; horizontal-stretch: 1; }
+                        Pill { text: Returns.return-by; kind: Returns.return-kind; }
+                        Pill { text: Returns.exchange-by; kind: Returns.exchange-kind; }
+                    }
+                    HorizontalLayout {
+                        height: 32px;
+                        spacing: Theme.s3;
+                        Th { text: "Item"; horizontal-stretch: 1; }
+                        Th { text: "Bought"; width: 70px; horizontal-alignment: right; }
+                        Th { text: "Can return"; width: 90px; horizontal-alignment: right; }
+                        Th { text: "Paid each"; width: 100px; horizontal-alignment: right; }
+                        Th { text: "Coming back"; width: 110px; horizontal-alignment: center; }
+                    }
+                    Divider { }
+                    for l in Returns.lines: HorizontalLayout {
+                        height: 48px;
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Td { text: l.name; font-weight: 600; }
+                            if l.service: Text { text: "Stitching service – not returnable here"; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                        }
+                        Td { text: l.sold; width: 70px; horizontal-alignment: right; }
+                        Td { text: l.left; width: 90px; horizontal-alignment: right; }
+                        Td { text: l.each; width: 100px; horizontal-alignment: right; }
+                        TextBox {
+                            text: l.qty;
+                            width: 110px;
+                            height: 36px;
+                            y: 6px;
+                            enabled: !l.service && l.left != "0";
+                            horizontal-alignment: center;
+                            input-type: InputType.decimal;
+                            a11y-label: "How many " + l.name + " are coming back";
+                            edited(t) => { Returns.set-qty(l.id, t); }
+                        }
+                    }
+                    Divider { }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Select { label: "Why is it coming back?"; options: Returns.reasons; current-index <=> Returns.reason; width: 270px * Theme.scale; selected => { Returns.reason-changed(); } }
+                        Select { label: "Condition of the item"; options: Returns.conditions; current-index <=> Returns.condition; width: 280px * Theme.scale; selected => { Returns.condition-changed(); } }
+                        Select { label: "Who is responsible?"; options: Returns.responsibilities; current-index <=> Returns.responsibility; width: 250px * Theme.scale; }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Banner { kind: Returns.dest-sale ? "success" : "warning"; text: Returns.dest-text; }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Segmented {
+                            label: "How to settle";
+                            options: ["Refund", "Exchange for another item", "Take off customer's dues"];
+                            current <=> Returns.settle;
+                        }
+                        if Returns.settle == 0: Segmented {
+                            label: "Refund by";
+                            options: ["Cash", "UPI", "Card", "Bank transfer"];
+                            current <=> Returns.refund-mode;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if Returns.error != "": Banner { kind: "danger"; text: Returns.error; }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: Returns.settle <= 1 && Returns.off-dues != "" ? "About " + Returns.paid-back + (Returns.settle == 1 ? " credit for the new bill" : " back to the customer") : "About " + Returns.amount + (Returns.settle == 1 ? " credit for the new bill" : Returns.settle == 2 ? " off the customer's dues" : " back to the customer"); font-size: Theme.fs-section; font-weight: 700; color: Theme.text-primary; }
+                            if Returns.settle <= 1 && Returns.off-dues != "": Muted { text: Returns.off-dues + " of this bill was not paid yet, so it comes off what they owe instead of being " + (Returns.settle == 1 ? "given as credit." : "paid back."); }
+                        }
+                        Button { text: Returns.settle == 1 ? "Take back and start new bill" : "Take back items"; kind: "primary"; large: true; has-icon: true; icon: Icons.check; clicked => { Returns.submit(); } }
+                    }
+                }
+            }
+            if Returns.done != "": Banner {
+                kind: "success";
+                title: Returns.done;
+                if Returns.done-exchange: HorizontalLayout {
+                    alignment: end;
+                    spacing: Theme.s2;
+                    if Returns.done-credit > 0: VerticalLayout { alignment: center; Button { text: "Undo exchange"; kind: "subtle"; clicked => { Returns.credit-undo(Returns.done-credit); } } }
+                    VerticalLayout { alignment: center; Button { text: "Go to new bill"; kind: "primary"; clicked => { Returns.start-exchange(); } } }
+                }
+            }
+
+            if Returns.credits.length > 0: VerticalLayout {
+                spacing: Theme.s2;
+                SectionTitle { text: "Exchange credit waiting for a new bill"; }
+                Muted { text: "Credit from items that came back. Use it on a new bill, or undo an exchange whose credit is not used yet: the items go back to the customer as on their bill."; wrap: word-wrap; }
+                ListTable {
+                    min-height: 120px;
+                    rows: Returns.credits;
+                    h-title: "Came back";
+                    h-a: "Customer";
+                    h-c: "Credit left";
+                    h-tag: "Note";
+                    action: "Use on bill";
+                    action2: "Undo";
+                    act(id) => { Returns.credit-use(id); }
+                    act2(id) => { Returns.credit-undo(id); }
+                    open(id) => { Returns.credit-use(id); }
+                }
+            }
+
+            if !Returns.has-bill && Returns.find == "": VerticalLayout {
+                spacing: Theme.s2;
+                HorizontalLayout {
+                    spacing: Theme.s3;
+                    VerticalLayout {
+                        alignment: center;
+                        SectionTitle { text: "Returns and exchanges done"; }
+                        if Returns.done-total != "": Muted { text: Returns.done-total; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if !App.is-employee: Segmented { label: "Period"; show-label: false; options: ["Today", "Last 7 days", "This month", "All"]; current <=> Returns.done-range; changed => { Returns.done-changed(); } }
+                }
+                ListTable {
+                    min-height: 240px;
+                    rows: Returns.done-list;
+                    drill: true;
+                    h-title: "Came back";
+                    h-a: "From bill";
+                    h-b: "Credit used on";
+                    h-c: "Amount";
+                    h-tag: "Money";
+                    empty-icon: Icons.rotate;
+                    empty-title: "No returns or exchanges in this period";
+                    empty-text: "Each return or exchange shows here with its credit note, the bill it came from, and what became of the money.";
+                    open(id) => { Returns.done-open(id); }
+                }
+            }
+
+            if App.is-owner && Returns.held.length > 0: VerticalLayout {
+                spacing: Theme.s2;
+                SectionTitle { text: "Held items (returned, not on sale)"; }
+                Muted { text: "Returned pieces that are not on sale. Decide what happens to each: back on sale, as seconds at a lower value, cleaning, repair, or written off. Every decision is recorded."; }
+                ListTable {
+                    min-height: 160px;
+                    rows: Returns.held;
+                    h-title: "Item";
+                    h-a: "Quantity";
+                    h-c: "Value at cost";
+                    h-tag: "State";
+                    action: "Decide…";
+                    act(id) => { Returns.held-open(id); }
+                    open(id) => { Returns.held-open(id); }
+                }
+            }
+
+            if App.is-owner && Returns.claims.length > 0: VerticalLayout {
+                spacing: Theme.s2;
+                SectionTitle { text: "Vendor claims waiting for an answer"; }
+                ListTable {
+                    min-height: 120px;
+                    rows: Returns.claims;
+                    h-title: "Item";
+                    h-a: "Quantity";
+                    h-c: "Value at cost";
+                    h-tag: "Waiting";
+                    action: "Vendor answered…";
+                    act(id) => { Returns.claim-open(id); }
+                    open(id) => { Returns.claim-open(id); }
+                }
+            }
+        }
+    }
+
+    if Returns.hd-open: HeldDialog { }
+    if Returns.lc-open: LateClaimDialog { }
+    if Returns.nb-open: NoBillDialog { }
+    if Returns.cd-open: ClaimDialog { }
+}

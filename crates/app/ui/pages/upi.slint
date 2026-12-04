@@ -1,0 +1,404 @@
+// UPI QR on bills and bank accounts (UPI QR PRD): Settings → Bank accounts and UPI, the QR
+// shown on screen, and bills waiting for UPI with Money received and Not paid. The dialogs
+// sit at the window level so New bill, Home, and Settings all use the same ones.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Button, HelpTip, Field, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, Dialog, SectionTitle, Check, Td } from "../components.slint";
+import { App, ListRow } from "../state.slint";
+
+// One line in Settings → Bank accounts and UPI: a bank account, or a UPI ID under it.
+export struct BankUpiRow {
+    id: int,
+    is-bank: bool,
+    title: string,
+    sub: string,
+    // A bank account's balance; a UPI ID's money still to reach the bank, if any.
+    value: string,
+    is-default: bool,
+    cashier: bool,
+    // "Tested on 19 Nov 2026" or "Not tested yet".
+    test-note: string,
+    tested: bool,
+    can-settle: bool,
+}
+
+export global Upi {
+    // Settings
+    in property <[BankUpiRow]> rows;
+    in property <[string]> bank-names;
+    in property <string> old-upi;
+    in-out property <bool> walkin-dues;
+    // Bank account dialog (edit-id 0 adds a new one)
+    in-out property <bool> bank-open;
+    in-out property <int> bank-edit-id;
+    in-out property <string> b-name;
+    in-out property <string> b-bank;
+    in-out property <string> b-number;
+    in-out property <string> b-last4;
+    in-out property <string> b-ifsc;
+    in property <string> b-error;
+    // UPI ID dialog
+    in-out property <bool> id-open;
+    in property <string> id-bank-name;
+    in-out property <string> id-upi;
+    in-out property <string> id-payee;
+    in-out property <int> id-kind;
+    in-out property <int> id-arrives;
+    in-out property <string> id-mc;
+    in-out property <bool> id-cashier: true;
+    in property <string> id-error;
+    // Moving old UPI money
+    in-out property <bool> move-open;
+    in-out property <int> move-bank;
+    in property <string> move-error;
+    // A payment app's settlement reaching the bank
+    in-out property <bool> settle-open;
+    in property <string> settle-title;
+    in property <string> settle-waiting;
+    in-out property <string> settle-amount;
+    in-out property <string> settle-fee;
+    in property <string> settle-error;
+    // The QR on screen: "test" (Settings) or "counter" (New bill)
+    in-out property <bool> qr-open;
+    in property <string> qr-mode;
+    in property <image> qr;
+    in property <string> qr-title;
+    in property <string> qr-amount;
+    in property <string> qr-payee;
+    in property <string> qr-note;
+    in property <string> qr-hint;
+    // Bills waiting for UPI
+    in property <[ListRow]> waiting;
+    in-out property <bool> waiting-open;
+    in-out property <bool> recv-open;
+    in property <string> recv-title;
+    in property <string> recv-hint;
+    in-out property <string> recv-amount;
+    in-out property <string> recv-utr;
+    in property <string> recv-error;
+    in-out property <bool> np-open;
+    in property <string> np-title;
+    in-out property <int> np-how;
+    in property <[string]> np-other-ids;
+    in-out property <int> np-other;
+    in property <bool> np-walkin;
+    in-out property <string> np-name;
+    in-out property <string> np-phone;
+    in property <string> np-error;
+
+    callback add-bank();
+    callback edit-bank(int);
+    callback save-bank();
+    callback default-bank(int);
+    callback add-id(int);
+    callback save-id();
+    callback default-id(int);
+    callback cashier-changed(int, bool);
+    callback test-qr(int);
+    callback mark-tested();
+    callback remove-id(int);
+    callback open-move();
+    callback confirm-move();
+    callback open-settle(int);
+    callback save-settle();
+    callback walkin-changed(bool);
+    callback open-waiting();
+    callback received(int);
+    callback confirm-received();
+    callback not-paid(int);
+    callback confirm-not-paid();
+    // A waiting bill's receipt printed again with its QR, when the first print was missed.
+    callback print-again(int);
+    callback qr-finish();
+}
+
+// Settings → Bank accounts and UPI (owner only).
+export component BankUpiPanel inherits Panel {
+    VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s3;
+        HorizontalLayout {
+            spacing: Theme.s2;
+            SectionTitle { text: "Bank accounts and UPI"; vertical-alignment: center; }
+            VerticalLayout { alignment: center; HelpTip { label: "Bank accounts and UPI"; text: "Each bank account keeps its own book, so it matches the bank's statement. Bills with money still to pay print a UPI QR for exactly that amount, on the counter's default UPI ID. Scan each UPI ID's test QR with your own phone before using it with customers."; } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Add bank account"; has-icon: true; icon: Icons.plus; clicked => { Upi.add-bank(); } }
+        }
+        if Upi.old-upi != "": Banner {
+            kind: "info";
+            title: "UPI money from before is not in a bank account yet";
+            text: Upi.old-upi;
+        }
+        if Upi.old-upi != "": HorizontalLayout {
+            alignment: start;
+            Button { text: "Move it to a bank account…"; clicked => { Upi.open-move(); } }
+        }
+        for r in Upi.rows: VerticalLayout {
+            spacing: 0;
+            if r.is-bank: Divider { }
+            Rectangle {
+                height: (r.is-bank ? 64px : 72px) * Theme.scale;
+                HorizontalLayout {
+                    padding-left: r.is-bank ? 0px : Theme.s6;
+                    padding-top: Theme.s2;
+                    padding-bottom: Theme.s2;
+                    spacing: Theme.s3;
+                    Icon { source: r.is-bank ? Icons.wallet : Icons.qr; colorize: Theme.text-secondary; y: (parent.height - self.height) / 2; }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            Td { text: r.title; font-weight: 600; overflow: elide; }
+                            if r.is-default: Pill { text: r.is-bank ? "Bank transfers" : "Counter default"; kind: "info"; }
+                            if !r.is-bank: Pill { text: r.test-note; kind: r.tested ? "success" : "warning"; }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                        if !r.is-bank && !r.is-default: Check {
+                            text: "Cashiers may take UPI on it";
+                            checked: r.cashier;
+                            toggled(v) => { Upi.cashier-changed(r.id, v); }
+                        }
+                    }
+                    if r.value != "": VerticalLayout {
+                        alignment: center;
+                        Td { text: r.value; horizontal-alignment: right; }
+                        if !r.is-bank: Text { text: "to reach the bank"; font-size: Theme.fs-caption; color: Theme.text-muted; horizontal-alignment: right; }
+                    }
+                    if r.is-bank: HorizontalLayout {
+                        spacing: Theme.s2;
+                        alignment: end;
+                        VerticalLayout { alignment: center; Button { text: "Edit"; kind: "subtle"; clicked => { Upi.edit-bank(r.id); } } }
+                        if !r.is-default: VerticalLayout { alignment: center; Button { text: "Use for bank transfers"; kind: "subtle"; clicked => { Upi.default-bank(r.id); } } }
+                        VerticalLayout { alignment: center; Button { text: "Add UPI ID"; has-icon: true; icon: Icons.plus; clicked => { Upi.add-id(r.id); } } }
+                    }
+                    if !r.is-bank: HorizontalLayout {
+                        spacing: Theme.s2;
+                        alignment: end;
+                        if r.can-settle: VerticalLayout { alignment: center; Button { text: "Settlement arrived"; kind: "subtle"; clicked => { Upi.open-settle(r.id); } } }
+                        VerticalLayout { alignment: center; Button { text: "Test QR"; has-icon: true; icon: Icons.qr; clicked => { Upi.test-qr(r.id); } } }
+                        if !r.is-default: VerticalLayout { alignment: center; Button { text: "Make default"; kind: "subtle"; clicked => { Upi.default-id(r.id); } } }
+                        VerticalLayout { alignment: center; Button { text: "Remove"; kind: "subtle"; clicked => { Upi.remove-id(r.id); } } }
+                    }
+                }
+            }
+        }
+        Divider { }
+        Check {
+            text: "Cashiers may keep a walk-in customer's unpaid UPI as dues (otherwise it needs the owner's PIN)";
+            checked <=> Upi.walkin-dues;
+            toggled(v) => { Upi.walkin-changed(v); }
+        }
+    }
+}
+
+// A thin strip on New bill while bills wait for UPI.
+export component WaitingStrip inherits Rectangle {
+    in property <string> text;
+    height: 44px;
+    border-radius: Theme.radius;
+    background: Theme.warning-soft;
+    border-width: Theme.border-width;
+    border-color: Theme.warning;
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s1;
+        spacing: Theme.s2;
+        Icon { source: Icons.qr; colorize: Theme.warning; y: (parent.height - self.height) / 2; }
+        Text { text: root.text; color: Theme.text-primary; font-size: Theme.fs-table; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        VerticalLayout { alignment: center; Button { text: "Check"; kind: "subtle"; clicked => { Upi.open-waiting(); } } }
+    }
+}
+
+export component UpiDialogs inherits Rectangle {
+    if Upi.bank-open: Dialog {
+        title: Upi.bank-edit-id == 0 ? "Add a bank account" : "Bank account";
+        dialog-width: 560px;
+        close => { Upi.bank-open = false; }
+        Field { label: "Name the shop uses"; placeholder: "e.g. SBI current account"; text <=> Upi.b-name; init => { self.focus-input(); } }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Bank"; placeholder: "e.g. State Bank of India"; text <=> Upi.b-bank; horizontal-stretch: 2; }
+            Field { label: "Last 4 digits"; input-type: InputType.number; text <=> Upi.b-last4; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Account number (optional)"; help: "Only for bills that ask for a bank transfer."; input-type: InputType.number; text <=> Upi.b-number; horizontal-stretch: 2; }
+            Field { label: "IFSC (optional)"; placeholder: "SBIN0001234"; text <=> Upi.b-ifsc; horizontal-stretch: 1; }
+        }
+        if Upi.b-error != "": Banner { kind: "danger"; text: Upi.b-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Upi.bank-open = false; } }
+            Button { text: "Save"; kind: "primary"; clicked => { Upi.save-bank(); } }
+        }
+    }
+
+    if Upi.id-open: Dialog {
+        title: "Add a UPI ID to " + Upi.id-bank-name;
+        dialog-width: 600px;
+        close => { Upi.id-open = false; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "UPI ID"; placeholder: "e.g. demosilks@sbi"; text <=> Upi.id-upi; horizontal-stretch: 1; init => { self.focus-input(); } }
+            Field { label: "Name the customer's app shows"; placeholder: "e.g. Demo Silks"; text <=> Upi.id-payee; horizontal-stretch: 1; }
+        }
+        Segmented { label: "Kind"; options: ["Business (merchant) UPI ID", "Personal UPI ID"]; current <=> Upi.id-kind; }
+        if Upi.id-kind == 1: Banner { kind: "warning"; text: "Some UPI apps limit or warn on payments to a personal UPI ID from a QR with an amount. Test it with Google Pay, PhonePe, Paytm, and BHIM before using it."; }
+        Segmented { label: "Where the money arrives"; options: ["Straight into this bank account", "In a settlement from a payment app"]; current <=> Upi.id-arrives; }
+        if Upi.id-kind == 0: Field { label: "Merchant category code (optional)"; help: "Only if the bank gave one, 4 digits. Leave it empty otherwise."; input-type: InputType.number; text <=> Upi.id-mc; }
+        Check { text: "Cashiers may take UPI on it (the counter's default is always open to them)"; checked <=> Upi.id-cashier; }
+        if Upi.id-error != "": Banner { kind: "danger"; text: Upi.id-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Upi.id-open = false; } }
+            Button { text: "Add UPI ID"; kind: "primary"; clicked => { Upi.save-id(); } }
+        }
+    }
+
+    if Upi.move-open: Dialog {
+        title: "Move old UPI money to a bank account";
+        dialog-width: 520px;
+        close => { Upi.move-open = false; }
+        Muted { text: Upi.old-upi + " Choose the account it actually went to. This is one entry in the books and is recorded in the activity log."; }
+        Select { label: "Bank account"; options: Upi.bank-names; current-index <=> Upi.move-bank; }
+        if Upi.move-error != "": Banner { kind: "danger"; text: Upi.move-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Upi.move-open = false; } }
+            Button { text: "Move it"; kind: "primary"; clicked => { Upi.confirm-move(); } }
+        }
+    }
+
+    if Upi.settle-open: Dialog {
+        title: Upi.settle-title;
+        dialog-width: 480px;
+        close => { Upi.settle-open = false; }
+        Muted { text: Upi.settle-waiting; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Reached the bank ₹"; input-type: InputType.decimal; text <=> Upi.settle-amount; init => { self.focus-input(); } }
+            Field { label: "Fee the app kept ₹"; input-type: InputType.decimal; text <=> Upi.settle-fee; }
+        }
+        if Upi.settle-error != "": Banner { kind: "danger"; text: Upi.settle-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Upi.settle-open = false; } }
+            Button { text: "Record settlement"; kind: "primary"; clicked => { Upi.save-settle(); } }
+        }
+    }
+
+    if Upi.qr-open: Dialog {
+        title: Upi.qr-title;
+        dialog-width: 460px;
+        close => { Upi.qr-open = false; }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 300px;
+                height: 300px;
+                background: white;
+                Image {
+                    source: Upi.qr;
+                    width: 300px;
+                    height: 300px;
+                    image-rendering: pixelated;
+                    accessible-role: image;
+                    accessible-label: "UPI QR code to pay " + Upi.qr-amount + " to " + Upi.qr-payee;
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Text { text: Upi.qr-amount; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; horizontal-alignment: center; }
+            Text { text: Upi.qr-payee; font-size: Theme.fs-body; color: Theme.text-primary; horizontal-alignment: center; wrap: word-wrap; }
+            Text { text: Upi.qr-note; font-size: Theme.fs-small; color: Theme.text-secondary; horizontal-alignment: center; }
+        }
+        Banner { kind: "info"; text: Upi.qr-hint; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Close"; kind: "subtle"; clicked => { Upi.qr-open = false; } }
+            if Upi.qr-mode == "test": Button { text: "It showed the right name"; kind: "primary"; has-icon: true; icon: Icons.check; clicked => { Upi.mark-tested(); } }
+            if Upi.qr-mode == "counter": Button { text: "UPI received · Finish bill"; kind: "primary"; has-icon: true; icon: Icons.check; clicked => { Upi.qr-finish(); } }
+        }
+    }
+
+    if Upi.waiting-open: Dialog {
+        title: "Waiting for UPI";
+        dialog-width: 800px;
+        close => { Upi.waiting-open = false; }
+        Muted { text: "Check the shop's phone (the bank's business app or SMS), not the customer's screen. A bill stays here until it is marked received, paid another way, or dues. Print again prints its receipt with the QR, if the first print was missed."; }
+        if Upi.waiting.length == 0: Banner { kind: "success"; text: "Nothing is waiting for UPI."; }
+        ScrollView {
+            max-height: 360px;
+            min-height: min(360px, Upi.waiting.length * 64px);
+            VerticalLayout {
+                for w in Upi.waiting: Rectangle {
+                    height: 64px;
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Td { text: w.title; font-weight: 600; overflow: elide; }
+                            Text { text: w.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                        }
+                        VerticalLayout { alignment: center; Button { text: "Print again"; kind: "subtle"; has-icon: true; icon: Icons.printer; clicked => { Upi.print-again(w.id); } } }
+                        VerticalLayout { alignment: center; Button { text: "Not paid"; kind: "subtle"; clicked => { Upi.not-paid(w.id); } } }
+                        VerticalLayout { alignment: center; Button { text: "Money received"; kind: "primary"; clicked => { Upi.received(w.id); } } }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                }
+            }
+        }
+    }
+
+    if Upi.recv-open: Dialog {
+        title: Upi.recv-title;
+        dialog-width: 500px;
+        close => { Upi.recv-open = false; }
+        Muted { text: Upi.recv-hint; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Amount that arrived ₹"; input-type: InputType.decimal; text <=> Upi.recv-amount; horizontal-stretch: 1; }
+            Field { label: "UPI reference (UTR), optional"; placeholder: "12 digits"; input-type: InputType.number; text <=> Upi.recv-utr; horizontal-stretch: 1; init => { self.focus-input(); } }
+        }
+        if Upi.recv-error != "": Banner { kind: "danger"; text: Upi.recv-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Upi.recv-open = false; } }
+            Button { text: "Record money received"; kind: "primary"; has-icon: true; icon: Icons.check; clicked => { Upi.confirm-received(); } }
+        }
+    }
+
+    if Upi.np-open: Dialog {
+        title: Upi.np-title;
+        dialog-width: 620px;
+        close => { Upi.np-open = false; }
+        Segmented { label: "What happened?"; options: ["Paid in cash", "Paid by card", "Paid to another UPI ID", "Keep as dues"]; current <=> Upi.np-how; }
+        if Upi.np-how == 2 && Upi.np-other-ids.length > 0: Select { label: "UPI ID it was paid to"; options: Upi.np-other-ids; current-index <=> Upi.np-other; }
+        if Upi.np-how == 2 && Upi.np-other-ids.length == 0: Banner { kind: "warning"; text: "The shop has no other UPI ID you may use. If the money came on this UPI ID, use Money received."; }
+        if Upi.np-how == 3 && Upi.np-walkin: HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Customer's mobile number"; placeholder: "10 digits"; input-type: InputType.number; text <=> Upi.np-phone; horizontal-stretch: 1; }
+            Field { label: "Customer's name"; text <=> Upi.np-name; horizontal-stretch: 1; }
+        }
+        if Upi.np-how == 3: Muted { text: Upi.np-walkin ? "The bill moves to this customer and the amount is added to their dues." : "The amount is added to the customer's dues. The bill's QR then asks for it."; }
+        if Upi.np-error != "": Banner { kind: "danger"; text: Upi.np-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Upi.np-open = false; } }
+            Button { text: "Record it"; kind: "primary"; clicked => { Upi.confirm-not-paid(); } }
+        }
+    }
+}

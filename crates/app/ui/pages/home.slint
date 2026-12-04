@@ -1,0 +1,210 @@
+// Home: launch and attention surface, not a card gallery (UI foundation §4.3).
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Button, Metric, Panel, PageTitle, SectionTitle, Muted, Icons, Icon, Divider, EmptyState, Dialog, Field, Td, Select, Banner } from "../components.slint";
+import { App, Home, WorkItem, ListRow } from "../state.slint";
+
+component CommandTile inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> text;
+    in property <string> shortcut;
+    in property <bool> primary;
+    callback clicked();
+    min-height: 88px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-lg;
+    border-width: root.primary ? 0px : Theme.border-width;
+    border-color: Theme.border;
+    background: root.primary ? (t.has-hover ? Theme.accent-hover : Theme.accent) : (t.has-hover ? Theme.surface-hover : Theme.surface);
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.text;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: fs;
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s3;
+        Icon { source: root.icon; width: 24px; height: 24px; colorize: root.primary ? Theme.on-accent : Theme.accent; }
+        VerticalLayout {
+            spacing: 2px;
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.title; font-size: Theme.fs-sub; font-weight: 600; color: root.primary ? Theme.on-accent : Theme.text-primary; }
+            Text { text: root.text; font-size: Theme.fs-small; color: root.primary ? #E6F0FA : Theme.text-secondary; wrap: word-wrap; }
+        }
+        if root.shortcut != "": Text { text: root.shortcut; font-size: Theme.fs-small; color: root.primary ? #E6F0FA : Theme.text-muted; vertical-alignment: top; }
+    }
+    Rectangle {
+        border-radius: Theme.radius-lg;
+        border-width: fs.has-focus ? 2px : 0px;
+        border-color: root.primary ? #FFFFFF : Theme.focus;
+    }
+}
+
+export component HomePage inherits Rectangle {
+    background: Theme.canvas;
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.s6;
+            spacing: Theme.s6;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: Theme.s2;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    PageTitle { text: App.company-name; }
+                    Muted { text: App.today-label; }
+                }
+            }
+
+            if App.is-accountant: Muted { text: "Signed in as the accountant: bills, customers, vendors, and every report are open to read, print, and save. Nothing here can be changed."; }
+            if !App.is-accountant: HorizontalLayout {
+                spacing: Theme.s3;
+                CommandTile { icon: Icons.receipt; title: "New bill"; text: "Scan items and take payment"; shortcut: "F2"; primary: true; clicked => { App.navigate("bill"); } }
+                if App.can-stitch: CommandTile { icon: Icons.scissors; title: "New stitching order"; text: "Measurements, dates and advance"; shortcut: "F3"; clicked => { App.navigate("tailoring-new"); } }
+                if App.is-owner: CommandTile { icon: Icons.truck; title: "Add stock"; text: "Enter a vendor bill"; clicked => { App.navigate("stock-new"); } }
+                if App.is-owner: CommandTile { icon: Icons.package; title: "Add product"; text: "Garments, sarees, fabric"; clicked => { App.navigate("product-new"); } }
+                if App.is-employee: CommandTile { icon: Icons.rotate; title: "Returns & exchanges"; text: "Find the bill by its number or the mobile"; clicked => { App.navigate("returns"); } }
+            }
+            // The counter work an employee's allowances open (Users and Access PRD §6.1), on a
+            // row of its own so the tiles keep their size; empty slots keep the tiles in line.
+            if App.is-employee && (App.can-count-drawer || App.can-small-expenses || App.can-print-tags): HorizontalLayout {
+                spacing: Theme.s3;
+                if App.can-count-drawer: CommandTile { icon: Icons.wallet; title: "Count the drawer"; text: "At the end of the day"; clicked => { Home.dc-amount = ""; Home.dc-note = ""; Home.dc-error = ""; Home.dc-open = true; } }
+                if App.can-small-expenses: CommandTile { icon: Icons.receipt; title: "Small expense"; text: "Paid from the drawer"; clicked => { Home.se-open-now(); } }
+                if App.can-print-tags: CommandTile { icon: Icons.printer; title: "Print price tags"; text: "For an item in the shop"; clicked => { Home.pt-search = ""; Home.pt-changed(); Home.pt-open = true; } }
+                if !App.can-count-drawer: Rectangle { horizontal-stretch: 1; }
+                if !App.can-small-expenses: Rectangle { horizontal-stretch: 1; }
+                if !App.can-print-tags: Rectangle { horizontal-stretch: 1; }
+            }
+
+            // An employee sees counter work only: no takings, dues, or owner warnings
+            // (Users and Access PRD §7).
+            if App.is-employee && Home.counter-note != "": Muted { text: Home.counter-note; }
+
+            if !App.is-employee: Panel {
+                HorizontalLayout {
+                    padding: Theme.s5;
+                    spacing: Theme.s8;
+                    Metric { label: "Sales today"; value: Home.sales-today; note: Home.bills-today; }
+                    Metric { label: "Cash received"; value: Home.cash-today; }
+                    Metric { label: "UPI received"; value: Home.upi-today; }
+                    Metric { label: "Customers owe you"; value: Home.dues-total; }
+                    Metric { label: "You owe vendors"; value: Home.payables-total; }
+                }
+            }
+
+            if !App.is-accountant: VerticalLayout {
+                spacing: Theme.s3;
+                SectionTitle { text: "Needs attention"; }
+                if Home.work.length == 0: Panel {
+                    EmptyState {
+                        icon: Icons.circle-check;
+                        title: "Nothing needs attention";
+                        text: "Backups are fresh, no stitching is overdue, and no vendor bills are waiting.";
+                    }
+                }
+                if Home.work.length > 0: Panel {
+                    VerticalLayout {
+                        for item[i] in Home.work: VerticalLayout {
+                            if i > 0: Divider { }
+                            HorizontalLayout {
+                                padding: Theme.s4;
+                                spacing: Theme.s3;
+                                min-height: 64px;
+                                Icon {
+                                    source: item.kind == "info" ? Icons.info : Icons.alert;
+                                    colorize: item.kind == "danger" ? Theme.danger : item.kind == "warning" ? Theme.warning : Theme.info;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Text { text: item.title; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; }
+                                    Text { text: item.detail; font-size: Theme.fs-table; color: Theme.text-secondary; wrap: word-wrap; }
+                                }
+                                if item.action != "": VerticalLayout {
+                                    alignment: center;
+                                    Button { text: item.action; clicked => { Home.open(item.target); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if Home.pt-open: Dialog {
+        title: "Print price tags";
+        dialog-width: 560px;
+        close => { Home.pt-open = false; }
+        Field {
+            label: "Scan the item's barcode, or type part of its name";
+            text <=> Home.pt-search;
+            init => { self.focus-input(); }
+            edited => { Home.pt-changed(); }
+            accepted => { Home.pt-changed(); }
+        }
+        if Home.pt-search != "" && Home.pt-results.length == 0: Muted { text: "No item found. Try another word, or the size."; }
+        for r in Home.pt-results: HorizontalLayout {
+            spacing: Theme.s2;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Td { text: r.title; }
+                Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; }
+            }
+            Button { text: r.a; has-icon: true; icon: Icons.printer; clicked => { Home.pt-print(r.id); } }
+        }
+    }
+
+    if Home.dc-open: Dialog {
+        title: "Count the drawer";
+        dialog-width: 460px;
+        close => { Home.dc-open = false; }
+        Muted { text: "Count all the cash in the drawer and type what is there. The owner compares it with the day's bills when closing the day."; }
+        Field { label: "Cash in the drawer ₹"; input-type: InputType.decimal; text <=> Home.dc-amount; init => { self.focus-input(); } accepted => { Home.dc-save(); } }
+        Field { label: "Note (optional)"; text <=> Home.dc-note; }
+        if Home.dc-error != "": Banner { kind: "danger"; text: Home.dc-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Home.dc-open = false; } }
+            Button { text: "Save the count"; kind: "primary"; clicked => { Home.dc-save(); } }
+        }
+    }
+
+    if Home.se-open: Dialog {
+        title: "Small expense from the drawer";
+        dialog-width: 480px;
+        close => { Home.se-open = false; }
+        Muted { text: Home.se-left; }
+        Select { label: "What for"; options: Home.se-heads; current-index <=> Home.se-head; }
+        Field { label: "Amount ₹"; input-type: InputType.decimal; text <=> Home.se-amount; init => { self.focus-input(); } }
+        Field { label: "Note"; placeholder: "e.g. Tea for a wedding party, courier to Mysuru"; text <=> Home.se-note; accepted => { Home.se-save(); } }
+        if Home.se-error != "": Banner { kind: "danger"; text: Home.se-error; }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Home.se-open = false; } }
+            Button { text: "Pay from the drawer"; kind: "primary"; clicked => { Home.se-save(); } }
+        }
+    }
+}

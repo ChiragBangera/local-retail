@@ -1,0 +1,1077 @@
+//! Printing and PDF sharing through the operating system (PRD §18.2: OS print facilities are
+//! the reliable baseline; no custom printer drivers).
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use retail_docs::{AnnualSummary, InvoiceData, InvoiceLine, Renderer, SlipData, SlipJob, TaxRow, amount_in_words};
+use retail_domain::Paise;
+use retail_domain::accounting::PaymentMode;
+use retail_domain::gst::{SupplyKind, pct};
+use retail_store::clock::display_date;
+use retail_store::setup::state_name;
+
+use crate::{Shared, paths};
+
+static RENDERER: OnceLock<Mutex<Renderer>> = OnceLock::new();
+
+/// Starts looking through the computer's fonts in the background so the first print is quick.
+pub fn warm_up() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        crate::timing::mark("fonts for printing: looking");
+        let _ = RENDERER.get_or_init(|| Mutex::new(Renderer::new()));
+        crate::timing::mark("fonts for printing ready");
+    });
+}
+
+pub(crate) fn renderer() -> &'static Mutex<Renderer> {
+    RENDERER.get_or_init(|| Mutex::new(Renderer::new()))
+}
+
+pub fn documents_dir() -> PathBuf {
+    paths::default_backup_dir().parent().map(|p| p.join("Local Retail Bills")).unwrap_or_else(|| PathBuf::from("Local Retail Bills"))
+}
+
+/// The UPI QR for `amount` on a document, or `None` when nothing is to pay or the shop has
+/// no UPI ID set up (UPI QR PRD §7). `shared` adds the tappable link for PDFs sent to phones.
+pub fn upi_qr(ctx: &Shared, upi_id: Option<i64>, amount: Paise, note: &str, reference: &str, shared: bool) -> Option<retail_docs::UpiQr> {
+    let req = ctx.store.borrow().upi_request_for(upi_id, amount, note, reference).ok().flatten()?;
+    retail_docs::UpiQr::new(&req, shared).ok()
+}
+
+/// The QR a bill paid by UPI was paid with, marked paid: all its UPI parts, on the UPI ID
+/// the last one went to, with the bill's own note and reference, so it is the same QR a bill
+/// printed with a QR carried (UPI QR PRD §5.4). `None` when no UPI was taken.
+fn paid_upi_qr(ctx: &Shared, inv: &retail_store::sales::InvoiceDoc, stitching: bool) -> Option<retail_docs::UpiQr> {
+    let upi: Vec<_> = inv.parts.iter().filter(|p| p.mode == PaymentMode::Upi).collect();
+    let amount = Paise(upi.iter().map(|p| p.amount.0).sum());
+    let mut upi_id = upi.last()?.upi_id;
+    if stitching && upi_id.is_none() {
+        upi_id = ctx.store.borrow().tailoring_upi().ok().flatten();
+    }
+    let req = ctx.store.borrow().upi_request_for(upi_id, amount, &format!("Bill {}", inv.number), &inv.number).ok().flatten()?;
+    retail_docs::UpiQr::paid(&req).ok()
+}
+
+pub(crate) fn invoice_data(ctx: &Shared, invoice_id: i64, width: &str, shared: bool) -> Result<InvoiceData, String> {
+    let inv = ctx.store.borrow().invoice(invoice_id).map_err(|e| e.to_string())?;
+    let (still_to_pay, upi_id) = ctx.store.borrow().bill_still_to_pay(invoice_id).map_err(|e| e.to_string())?;
+    let c = &inv.company;
+    let inter = inv.supply == SupplyKind::InterState;
+    let mut tax: std::collections::BTreeMap<i64, (Paise, Paise, Paise, Paise)> = Default::default();
+    let lines = inv
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let e = tax.entry(l.rate_bps).or_default();
+            e.0 += l.taxable;
+            e.1 += l.cgst;
+            e.2 += l.sgst;
+            e.3 += l.igst;
+            InvoiceLine {
+                no: (i + 1).to_string(),
+                description: l.description.clone(),
+                hsn: l.hsn.clone(),
+                qty: l.qty.to_string(),
+                price: l.unit_price.format_inr(),
+                discount: if l.discount.is_zero() { String::new() } else { l.discount.format_inr() },
+                rate: format!("{}%", pct(l.rate_bps)),
+                amount: l.net.format_inr(),
+            }
+        })
+        .collect();
+    let mut totals = vec![("Price before discount".to_string(), inv.gross.format_inr())];
+    if !inv.discount.is_zero() {
+        totals.push(("Discount".into(), format!("−{}", inv.discount.format_inr())));
+    }
+    // A bill keeps the scheme it was made under: a tax invoice with GST, or a bill of supply.
+    let charges = inv.scheme.charges_gst();
+    if charges {
+        totals.push(("Value before GST".into(), inv.taxable.format_inr()));
+    }
+    if charges {
+        // With one GST rate on the bill, the totals name it ("CGST 2.5%"), so a receipt needs
+        // no separate rate line; with several, the receipt lists each rate (PRD §18.1).
+        let (half, whole) = match tax.keys().collect::<Vec<_>>()[..] {
+            [&r] => (format!(" {}%", pct(r / 2)), format!(" {}%", pct(r))),
+            _ => (String::new(), String::new()),
+        };
+        if inter {
+            totals.push((format!("IGST{whole}"), inv.igst.format_inr()));
+        } else {
+            totals.push((format!("CGST{half}"), inv.cgst.format_inr()));
+            totals.push((format!("SGST{half}"), inv.sgst.format_inr()));
+        }
+    }
+    if !inv.round_off.is_zero() {
+        totals.push(("Round off".into(), inv.round_off.format_inr()));
+    }
+    // How it was paid, as it happened: each way with its amount, the bank account UPI went
+    // to, the day when it came in later than the bill, and the UPI reference when typed. A
+    // copy printed later says the same (the user, 2026-12-04).
+    let mut payments: Vec<String> = Vec::new();
+    for p in &inv.parts {
+        payments.push(paid_line(p, inv.date));
+        if !p.utr.is_empty() {
+            payments.push(format!("UPI ref {}", utr_text(&p.utr)));
+        }
+    }
+    // A stitching bill belongs to the tailoring business (Tailoring module §9): its own name,
+    // no GSTIN, the order and its dates, the advance with its day, and dues collected since.
+    let stitching = ctx.store.borrow().stitching_doc(invoice_id).map_err(|e| e.to_string())?;
+    if !inv.advance_applied.is_zero() {
+        match &stitching {
+            Some(st) => {
+                let when = if st.advance_on.is_empty() { " earlier".to_string() } else { format!(" on {}", crate::fmt::date_text(&st.advance_on)) };
+                payments.insert(0, format!("Advance paid{when} {}", inv.advance_applied.format_inr()));
+            }
+            None => {
+                for (i, l) in credit_lines(ctx, invoice_id, inv.advance_applied).into_iter().enumerate() {
+                    payments.insert(i, l);
+                }
+            }
+        }
+    }
+    if let Some(s) = &stitching {
+        for (m, a) in &s.collected {
+            payments.push(format!("Received later by {} {}", m.label(), a.format_inr()));
+        }
+    }
+    if inv.upi_waiting.0 > 0 && inv.cancelled_at.is_none() {
+        payments.push(format!("To pay by UPI {}", inv.upi_waiting.format_inr()));
+    }
+    let place = if inv.customer_state.is_empty() { c.state_code.clone() } else { inv.customer_state.clone() };
+    let cancelled = match &inv.cancelled_at {
+        Some(at) => {
+            let (day, time) = at.split_once(' ').unwrap_or((at.as_str(), ""));
+            let day = retail_store::clock::parse_date(day).map(display_date).unwrap_or_else(|_| day.to_string());
+            format!("Cancelled on {day} {}", time.get(..5).map(|t| format!("at {t}")).unwrap_or_default()).trim_end().to_string()
+        }
+        None => String::new(),
+    };
+    let business = stitching.as_ref().map(|s| &s.business);
+    let pick = |own: Option<&String>, shop: &String| own.filter(|x| !x.is_empty()).cloned().unwrap_or_else(|| shop.clone());
+    let due = match &stitching {
+        Some(s) => s.due_left,
+        None => inv.due,
+    };
+    Ok(InvoiceData {
+        shop_name: pick(business.map(|b| &b.name), &c.name),
+        shop_address: pick(business.map(|b| &b.address), &c.address),
+        shop_phone: pick(business.map(|b| &b.phone), &c.phone),
+        shop_gstin: if stitching.is_some() { String::new() } else { c.gstin.clone() },
+        title: if stitching.is_some() {
+            "Bill".into()
+        } else if charges {
+            "Tax invoice".into()
+        } else {
+            "Bill of supply".into()
+        },
+        // The owner chose not to print the composition words at the top (2026-11-26); the
+        // templates still print a declaration if one is given.
+        declaration: String::new(),
+        number: inv.number.clone(),
+        date: display_date(inv.date),
+        customer_name: inv.customer_name.clone(),
+        customer_phone: inv.customer_phone.clone(),
+        customer_gstin: inv.customer_gstin.clone(),
+        place_of_supply: format!("{} ({place})", state_name(&place)),
+        lines,
+        tax_rows: if charges {
+            tax.into_iter()
+                .map(|(r, (t, cg, sg, ig))| TaxRow { rate: format!("{}%", pct(r)), taxable: t.format_inr(), cgst: cg.format_inr(), sgst: sg.format_inr(), igst: ig.format_inr() })
+                .collect()
+        } else {
+            vec![]
+        },
+        inter_state: inter,
+        totals,
+        total: inv.total.format_inr(),
+        amount_words: amount_in_words(inv.total.0),
+        payments,
+        due: if due.0 > 0 { due.format_inr() } else { String::new() },
+        footer: match business {
+            Some(b) => format!("Thank you for choosing {}.", pick(Some(&b.name), &c.name)),
+            None if c.invoice_footer.is_empty() => "Thank you for shopping with us.".into(),
+            None => c.invoice_footer.clone(),
+        },
+        policy: match (inv.return_by, inv.exchange_by, inv.lines.iter().all(|l| l.hsn.starts_with("9988")) || inv.cancelled_at.is_some()) {
+            (Some(r), Some(e), false) => format!("Return by {} · Exchange by {}", display_date(r), display_date(e)),
+            // Sold with no returns: only the exchange date (Returns PRD §2).
+            (None, Some(e), false) => format!("Exchange by {}", display_date(e)),
+            _ => String::new(),
+        },
+        // A cancelled bill cannot be returned, so it carries no dates or barcode.
+        // The short all-digit code (scans on 58 mm paper); the full number for an odd one.
+        bill_bars: if cancelled.is_empty() { retail_docs::code128_bars(&retail_domain::numbering::bill_scan_code(&inv.number).unwrap_or_else(|| inv.number.clone())).unwrap_or_default() } else { String::new() },
+        width: width.into(),
+        // One QR per document: for exactly what is still to pay; on a bill fully paid with
+        // UPI in it, the same QR it was paid with, marked paid, so every copy prints the
+        // bill as it was paid (the user, 2026-12-04); none on a cancelled bill.
+        // A stitching bill's QR is on the tailoring business's own UPI ID.
+        upi: if !cancelled.is_empty() {
+            None
+        } else if still_to_pay.0 > 0 {
+            let upi_id = if stitching.is_some() { upi_id.or_else(|| ctx.store.borrow().tailoring_upi().ok().flatten()) } else { upi_id };
+            upi_qr(ctx, upi_id, still_to_pay, &format!("Bill {}", inv.number), &inv.number, shared)
+        } else {
+            paid_upi_qr(ctx, &inv, stitching.is_some())
+        },
+        cancelled,
+        stitching: stitching.map(|s| retail_docs::StitchingPrint {
+            order: s.order_number.clone(),
+            dates: [("Booked", &s.booked_on), ("Trial", &s.trial_on), ("Ready by", &s.due_on)]
+                .into_iter()
+                .filter(|(_, d)| !d.is_empty())
+                .map(|(l, d)| (l.to_string(), crate::fmt::date_text(d)))
+                .collect(),
+        }),
+    })
+}
+
+/// "Paid by UPI to SBI current account ₹750.00", with "on 05 Dec 2026" when it came in after
+/// the bill's day.
+pub(crate) fn paid_line(p: &retail_store::sales::PaidPart, bill_day: time::Date) -> String {
+    let to = if p.to.is_empty() { String::new() } else { format!(" to {}", p.to) };
+    let later = match retail_store::clock::parse_date(&p.date) {
+        Ok(d) if d != bill_day => format!(" on {}", display_date(d)),
+        _ => String::new(),
+    };
+    format!("Paid by {}{to}{later} {}", p.mode.label(), p.amount.format_inr())
+}
+
+/// A 12-digit UPI reference in groups of four, as bank apps show it: "4321 0987 6543".
+pub(crate) fn utr_text(utr: &str) -> String {
+    let chars: Vec<char> = utr.chars().collect();
+    chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
+}
+
+fn slip_data(ctx: &Shared, order_id: i64) -> Result<SlipData, String> {
+    let store = ctx.store.borrow();
+    let o = store.tailoring_order(order_id).map_err(|e| e.to_string())?;
+    let c = store.company().map_err(|e| e.to_string())?;
+    let width = store.setting("printer.thermal_width").ok().flatten().unwrap_or_else(|| "80".into());
+    let s = &o.summary;
+    // The order slip carries the tailoring business's name (Tailoring module §9).
+    let own = store.tailoring_business().map(|b| b.name).unwrap_or_default();
+    Ok(SlipData {
+        shop_name: if own.is_empty() { c.name } else { own },
+        number: s.number.clone(),
+        booked: crate::fmt::date_text(&s.booked_on),
+        customer_name: s.customer_name.clone(),
+        customer_phone: s.customer_phone.clone(),
+        trial: if s.trial_on.is_empty() { String::new() } else { crate::fmt::date_text(&s.trial_on) },
+        due: crate::fmt::date_text(&s.due_on),
+        jobs: o
+            .jobs
+            .iter()
+            .map(|j| SlipJob {
+                job_type: retail_store::tailoring::pieces_label(j.pieces, &j.job_type),
+                description: j.description.clone(),
+                fabric: if j.fabric_source == "shop" { "Cloth from our shop".into() } else { "Customer's own cloth".into() },
+                measurements: j.measurements.clone(),
+                instructions: j.instructions.clone(),
+                charge: if s.own_use { String::new() } else { j.line_charge().format_inr() },
+            })
+            .collect(),
+        total: s.total.format_inr(),
+        advance: s.advance.format_inr(),
+        balance: s.balance().format_inr(),
+        width,
+        upi: if s.own_use || !s.is_open() { None } else { upi_qr(ctx, None, s.balance(), &format!("Stitching {}", s.number), &s.number, false) },
+    })
+}
+
+/// What paid a shop bill before its money: each exchange credit used, with what came back and
+/// from which bill, and (for a bill the owner edited) what was paid on it before.
+pub(crate) fn credit_lines(ctx: &Shared, invoice_id: i64, advance: retail_domain::Paise) -> Vec<String> {
+    let credits = ctx.store.borrow().credits_on_bill(invoice_id).unwrap_or_default();
+    let mut out: Vec<String> = credits
+        .iter()
+        .map(|c| {
+            let from = if c.from_bill.is_empty() { String::new() } else { format!(" from {}", c.from_bill) };
+            format!("Exchange credit {} ({}{from}) {}", c.number, c.items, c.used.format_inr())
+        })
+        .collect();
+    let rest = advance - credits.iter().map(|c| c.used).sum::<retail_domain::Paise>();
+    if rest.0 > 0 {
+        out.push(if credits.is_empty() && ctx.store.borrow().bill_edits(invoice_id).map(|e| e.is_empty()).unwrap_or(true) {
+            format!("Advance paid earlier {}", rest.format_inr())
+        } else {
+            format!("Paid before this bill was changed {}", rest.format_inr())
+        });
+    }
+    out
+}
+
+pub(crate) fn temp_pdf(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join("local-retail-print");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(format!("{}.pdf", name.replace(['/', '\\', ' '], "-")))
+}
+
+/// The printers the computer has, as the last look found them (2026-11-28). Asking takes a
+/// while: on Windows it runs PowerShell, which takes seconds, and far longer when a printer is
+/// switched off or Windows' printing service is stuck. Settings froze while it waited, so the
+/// asking is done in the background and the window never waits for it.
+static PRINTERS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+static LOOKING: AtomicBool = AtomicBool::new(false);
+
+/// The printers the last finished look found; `None` before any look has finished.
+pub fn printers_found() -> Option<Vec<String>> {
+    PRINTERS.lock().ok().and_then(|p| p.clone())
+}
+
+/// Looks for printers in the background and hands what was found to `done`, on that
+/// background thread (`None`: the computer did not answer). False, and `done` is dropped,
+/// when a look is already under way.
+pub fn look_for_printers(done: impl FnOnce(Option<Vec<String>>) + Send + 'static) -> bool {
+    if LOOKING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    std::thread::spawn(move || {
+        let found = list_printers();
+        if let (Some(f), Ok(mut p)) = (&found, PRINTERS.lock()) {
+            *p = Some(f.clone());
+        }
+        LOOKING.store(false, Ordering::SeqCst);
+        done(found);
+    });
+    true
+}
+
+/// Printers the OS knows about, or `None` when it does not answer within half a minute.
+/// Slow: call it only away from the window's thread ([`look_for_printers`]).
+fn list_printers() -> Option<Vec<String>> {
+    let mut cmd = if cfg!(target_os = "windows") {
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", "Get-Printer | Select-Object -ExpandProperty Name"]);
+        c
+    } else {
+        let mut c = Command::new("lpstat");
+        c.arg("-e");
+        c
+    };
+    let out = output_within(paths::quiet(&mut cmd), Duration::from_secs(30))?;
+    Some(String::from_utf8_lossy(&out).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+/// What a program printed, or `None` if it could not start or has not finished within `limit`
+/// (it is stopped then, so a stuck one does not stay behind).
+fn output_within(cmd: &mut Command, limit: Duration) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out.read_to_end(&mut buf);
+        buf
+    });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return reader.join().ok(),
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Sends a PDF to a printer through the operating system (`lp` on macOS and Linux; on Windows
+/// the PDF program's PrintTo, which not every PDF program has: the last resort there). Empty
+/// `printer` means the system default.
+pub fn send_to_printer(file: &Path, printer: &str, copies: u32) -> Result<(), String> {
+    if paths::dry_run() {
+        eprintln!("(dry run) would print {} on {}", file.display(), if printer.is_empty() { "default printer" } else { printer });
+        return Ok(());
+    }
+    let status = if cfg!(target_os = "windows") {
+        let f = file.display().to_string().replace('\'', "''");
+        let script = if printer.is_empty() {
+            format!("Start-Process -FilePath '{f}' -Verb Print")
+        } else {
+            format!("Start-Process -FilePath '{f}' -Verb PrintTo -ArgumentList '\"{}\"'", printer.replace('\'', "''"))
+        };
+        paths::quiet(Command::new("powershell").args(["-NoProfile", "-Command", &script])).status()
+    } else {
+        let mut c = Command::new("lp");
+        if !printer.is_empty() {
+            c.args(["-d", printer]);
+        }
+        c.args(["-n", &copies.max(1).to_string()]);
+        c.arg(file);
+        c.status()
+    };
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("the printer command stopped with {s}")),
+        Err(e) => Err(format!("could not reach the printer: {e}")),
+    }
+}
+
+/// A file name from a document's name ("INV/2026-27/0001-receipt" has no folders in it).
+fn file_name(name: &str) -> String {
+    name.replace(['/', '\\', ' ', ':'], "-")
+}
+
+/// A PowerShell script's text in single quotes.
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Runs a PowerShell script file (Windows), true when it ended well.
+fn run_powershell(script: &str, name: &str) -> Result<(), String> {
+    let file = std::env::temp_dir().join("local-retail-print").join(format!("{}.ps1", file_name(name)));
+    std::fs::write(&file, script).map_err(|e| e.to_string())?;
+    let status = paths::quiet(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&file)).status();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("the printer said no ({s})")),
+        Err(e) => Err(format!("could not reach the printer: {e}")),
+    }
+}
+
+/// Prints pictures of the pages through Windows' own printing (PRD §18.2; 2026-11-21): no PDF
+/// program is needed, and each page is drawn at its real size (`dpi` the pictures were made
+/// at), shrunk only if the paper is smaller.
+/// With `own_size` (bills and tags), each page is set to the picture's size, one sticker or
+/// one bill, instead of the driver's own paper, and drawn dot for dot.
+pub fn send_pictures_windows(pngs: &[Vec<u8>], printer: &str, dpi: f64, name: &str, own_size: bool) -> Result<(), String> {
+    let dir = std::env::temp_dir().join("local-retail-print");
+    let mut files = Vec::new();
+    for (i, png) in pngs.iter().enumerate() {
+        let f = dir.join(format!("{}-{}.png", file_name(name), i + 1));
+        std::fs::write(&f, png).map_err(|e| e.to_string())?;
+        files.push(ps_quote(&f.display().to_string()));
+    }
+    let script = pictures_script(&files, printer, dpi, name, own_size);
+    run_powershell(&script, name)
+}
+
+/// The PowerShell that prints the page pictures `files` (already quoted) through Windows'
+/// own printing.
+fn pictures_script(files: &[String], printer: &str, dpi: f64, name: &str, own_size: bool) -> String {
+    format!(
+        r#"$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$state = @{{ files = @({files}); i = 0; q = 0; dpi = {dpi}; own = ${own} }}
+$doc = New-Object System.Drawing.Printing.PrintDocument
+$name = {printer}
+if ($name -ne '') {{ $doc.PrinterSettings.PrinterName = $name }}
+if (-not $doc.PrinterSettings.IsValid) {{ exit 3 }}
+$doc.DocumentName = {title}
+$doc.PrintController = New-Object System.Drawing.Printing.StandardPrintController
+$doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
+$doc.OriginAtMargins = $false
+# Each page the size of its picture (in hundredths of an inch): one sticker, one bill.
+$doc.add_QueryPageSettings({{
+    param($sender, $e)
+    if ($state.own -and $state.q -lt $state.files.Count) {{
+        $img = [System.Drawing.Image]::FromFile($state.files[$state.q])
+        $w = [int][Math]::Round($img.Width / $state.dpi * 100)
+        $h = [int][Math]::Round($img.Height / $state.dpi * 100)
+        $img.Dispose()
+        $e.PageSettings.PaperSize = New-Object System.Drawing.Printing.PaperSize('Local Retail', $w, $h)
+        $e.PageSettings.Landscape = $false
+        $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
+    }}
+    $state.q = $state.q + 1
+}}.GetNewClosure())
+$doc.add_PrintPage({{
+    param($sender, $e)
+    $img = [System.Drawing.Image]::FromFile($state.files[$state.i])
+    $w = $img.Width / $state.dpi * 100
+    $h = $img.Height / $state.dpi * 100
+    $area = $e.PageSettings.PrintableArea
+    $scale = [Math]::Min(1.0, [Math]::Min($area.Width / $w, $area.Height / $h))
+    if ($state.own) {{
+        # Dot for dot: no smoothing, and drawn from the paper's corner, not the margin's.
+        $scale = 1.0
+        $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+        $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+        $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::None
+        $e.Graphics.TranslateTransform(-$e.PageSettings.HardMarginX, -$e.PageSettings.HardMarginY)
+    }}
+    $e.Graphics.DrawImage($img, 0, 0, [float]($w * $scale), [float]($h * $scale))
+    $img.Dispose()
+    $state.i = $state.i + 1
+    $e.HasMorePages = $state.i -lt $state.files.Count
+}}.GetNewClosure())
+$doc.Print()
+exit 0
+"#,
+        files = files.join(", "),
+        dpi = dpi,
+        own = if own_size { "true" } else { "false" },
+        printer = ps_quote(printer),
+        title = ps_quote(&format!("Local Retail {name}")),
+    )
+}
+
+/// Sends printer dots (ESC/POS) to a thermal printer as they are (PRD §18.2): on Windows
+/// through the printer's queue as RAW data, so its driver does not redraw them; elsewhere with
+/// `lp -o raw`. Empty `printer` means the default.
+pub fn send_raw(bytes: &[u8], printer: &str, name: &str) -> Result<(), String> {
+    let file = std::env::temp_dir().join("local-retail-print").join(format!("{}.bin", file_name(name)));
+    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+    std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    if paths::dry_run() {
+        eprintln!("(dry run) would send {} bytes of printer dots to {}", bytes.len(), if printer.is_empty() { "default printer" } else { printer });
+        return Ok(());
+    }
+    if cfg!(target_os = "windows") {
+        let script = format!(
+            r#"$ErrorActionPreference = 'Stop'
+$src = @"
+using System;
+using System.Runtime.InteropServices;
+public static class LrRaw {{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public class DocInfo {{
+        [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
+    }}
+    [DllImport("winspool.drv", EntryPoint = "OpenPrinterW", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool OpenPrinter(string name, out IntPtr handle, IntPtr defaults);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool ClosePrinter(IntPtr handle);
+    [DllImport("winspool.drv", EntryPoint = "StartDocPrinterW", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern int StartDocPrinter(IntPtr handle, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DocInfo info);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool EndDocPrinter(IntPtr handle);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool StartPagePrinter(IntPtr handle);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool EndPagePrinter(IntPtr handle);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool WritePrinter(IntPtr handle, byte[] data, int count, out int written);
+    public static int Send(string printer, byte[] data) {{
+        IntPtr h;
+        if (!OpenPrinter(printer, out h, IntPtr.Zero)) return 2;
+        try {{
+            DocInfo info = new DocInfo();
+            info.pDocName = "Local Retail";
+            info.pDataType = "RAW";
+            if (StartDocPrinter(h, 1, info) == 0) return 3;
+            try {{
+                if (!StartPagePrinter(h)) return 4;
+                int written;
+                bool ok = WritePrinter(h, data, data.Length, out written);
+                EndPagePrinter(h);
+                return ok && written == data.Length ? 0 : 5;
+            }} finally {{ EndDocPrinter(h); }}
+        }} finally {{ ClosePrinter(h); }}
+    }}
+}}
+"@
+Add-Type -TypeDefinition $src
+$name = {printer}
+if ($name -eq '') {{ Add-Type -AssemblyName System.Drawing; $name = (New-Object System.Drawing.Printing.PrinterSettings).PrinterName }}
+$bytes = [System.IO.File]::ReadAllBytes({file})
+exit [LrRaw]::Send($name, $bytes)
+"#,
+            printer = ps_quote(printer),
+            file = ps_quote(&file.display().to_string()),
+        );
+        return run_powershell(&script, &format!("{name}-raw"));
+    }
+    let mut c = Command::new("lp");
+    if !printer.is_empty() {
+        c.args(["-d", printer]);
+    }
+    c.args(["-o", "raw"]).arg(&file);
+    match c.status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("the printer command stopped with {s}")),
+        Err(e) => Err(format!("could not reach the printer: {e}")),
+    }
+}
+
+/// How bills go to the bill printer (Settings → Printers): as pages through its driver, or as
+/// printer dots (ESC/POS) straight to it.
+pub fn thermal_as_dots(ctx: &Shared) -> bool {
+    ctx.store.borrow().setting("printer.thermal_mode").ok().flatten().as_deref() == Some("escpos")
+}
+
+/// How price tags go to the sticker printer (Settings → Printers): as pages through its driver,
+/// or as TSPL label printer commands straight to it, as the shop's old program sent them.
+pub fn tags_as_tspl(ctx: &Shared) -> bool {
+    ctx.store.borrow().setting("printer.tags_mode").ok().flatten().as_deref() == Some("tspl")
+}
+
+/// A document for the printing thread, with its own copy of what it shows.
+pub enum Doc {
+    InvoiceA4(InvoiceData),
+    Receipt(InvoiceData),
+    Slip(SlipData),
+    Tags(retail_docs::TagSheet),
+    Note(retail_docs::NoteData),
+}
+
+impl Doc {
+    fn as_doc(&self) -> retail_docs::PrintDoc<'_> {
+        match self {
+            Doc::InvoiceA4(d) => retail_docs::PrintDoc::InvoiceA4(d),
+            Doc::Receipt(d) => retail_docs::PrintDoc::Receipt(d),
+            Doc::Slip(d) => retail_docs::PrintDoc::Slip(d),
+            Doc::Tags(d) => retail_docs::PrintDoc::Tags(d),
+            Doc::Note(d) => retail_docs::PrintDoc::Note(d),
+        }
+    }
+}
+
+/// A document and where it goes: the printer (empty: the system's default), the name of its
+/// files, the bill printer's roll width and whether it takes printer dots, and tags as TSPL.
+pub struct Job {
+    pub doc: Doc,
+    pub printer: String,
+    pub name: String,
+    pub thermal: Option<(String, bool)>,
+    pub tspl: bool,
+}
+
+/// How printing went: the document's PDF, or why not with the PDF (empty when none was made).
+pub type Sent = Result<PathBuf, (PathBuf, String)>;
+
+type Work = Box<dyn FnOnce() + Send>;
+static QUEUE: OnceLock<std::sync::mpsc::Sender<Work>> = OnceLock::new();
+static PRINTING: AtomicUsize = AtomicUsize::new(0);
+
+/// Prints `job` on the printing thread, one document after another in the order asked, then
+/// runs `done` on the window's thread with how it went. Printing takes seconds on Windows
+/// (PowerShell starts, the printer is reached), and the window froze while it waited; since
+/// 2026-11-28 the window goes on working. In dry runs (the self-test, snapshots) it happens
+/// here and now, so their checks see the result straight away.
+pub fn print_later(ctx: &Shared, job: Job, done: impl FnOnce(&Shared, Sent) + Send + 'static) {
+    if paths::dry_run() {
+        let sent = send_job(&job);
+        return done(ctx, sent);
+    }
+    let queue = QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Work>();
+        std::thread::spawn(move || {
+            for work in rx {
+                work();
+            }
+        });
+        tx
+    });
+    PRINTING.fetch_add(1, Ordering::SeqCst);
+    let work: Work = Box::new(move || {
+        // A fault while drawing or sending one document does not stop the ones after it.
+        let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| send_job(&job))).unwrap_or_else(|_| Err((PathBuf::new(), "the printing stopped unexpectedly".into())));
+        PRINTING.fetch_sub(1, Ordering::SeqCst);
+        crate::ctx::later(move |c| done(c, sent));
+    });
+    if let Err(std::sync::mpsc::SendError(work)) = queue.send(work) {
+        work();
+    }
+}
+
+/// Waits up to `limit` for documents still printing, as the app closes, so a bill printed
+/// just before is not cut off.
+pub fn finish(limit: Duration) {
+    let started = Instant::now();
+    while PRINTING.load(Ordering::SeqCst) > 0 && started.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Draws a document and sends it to its printer the best way the system and printer allow,
+/// keeping its PDF in the print folder (opened to print by hand if nothing worked): printer
+/// dots for a bill printer set to them, TSPL for tags when asked; on Windows, pictures of the
+/// pages through Windows' own printing, then the PDF program; elsewhere the PDF. Everything is
+/// drawn before anything is sent, so the renderer is free for the window while the printer
+/// is reached. Says how it went, or why not.
+fn send_job(job: &Job) -> Sent {
+    enum Out {
+        Raw(Vec<u8>),
+        Pictures(Vec<Vec<u8>>, f64, bool),
+        Pdf,
+    }
+    let doc = job.doc.as_doc();
+    let (printer, name) = (job.printer.as_str(), job.name.as_str());
+    let (file, out) = {
+        let r = renderer().lock().unwrap_or_else(|p| p.into_inner());
+        let pdf = r.pdf(doc).map_err(|e| (PathBuf::new(), e.to_string()))?;
+        let file = temp_pdf(name);
+        std::fs::write(&file, &pdf).map_err(|e| (PathBuf::new(), format!("could not save it: {e}")))?;
+        let out = match (&job.thermal, doc) {
+            // Printer dots for a thermal printer set to them (72 mm line, 48 on 58 mm paper).
+            (Some((width, true)), _) => {
+                let mm = if width == "58" { 48.0 } else { 72.0 };
+                Out::Raw(r.escpos(doc, mm).map_err(|e| (file.clone(), e.to_string()))?)
+            }
+            // Tags as label printer commands (TSPL), as the old program sent them.
+            (_, retail_docs::PrintDoc::Tags(sheet)) if job.tspl => Out::Raw(r.tspl(sheet).map_err(|e| (file.clone(), e.to_string()))?),
+            _ if cfg!(target_os = "windows") && !paths::dry_run() => {
+                // Bills and tags at the printers' own 203 dpi, pure black and white, each page
+                // the size of its picture (one sticker, one bill), so the driver neither
+                // scales, blurs, nor feeds its own page of empty stickers (2026-11-24); other
+                // pages at 300 dpi on the paper the printer has.
+                let small = job.thermal.is_some() || matches!(doc, retail_docs::PrintDoc::Tags(_));
+                let dpi = if small { 203.2 } else { 300.0 };
+                match if small { r.pngs_mono(doc, dpi) } else { r.pngs(doc, dpi) } {
+                    Ok(pages) => Out::Pictures(pages, dpi, small),
+                    Err(_) => Out::Pdf,
+                }
+            }
+            _ => Out::Pdf,
+        };
+        (file, out)
+    };
+    let sent = match out {
+        Out::Raw(bytes) => send_raw(&bytes, printer, name),
+        Out::Pictures(pages, dpi, small) => send_pictures_windows(&pages, printer, dpi, name, small).or_else(|_| send_to_printer(&file, printer, 1)),
+        Out::Pdf => send_to_printer(&file, printer, 1),
+    };
+    match sent {
+        Ok(()) => Ok(file),
+        Err(e) => Err((file, e)),
+    }
+}
+
+/// Saves the document and sends it to the printer set for `printer_key`, or opens its PDF to
+/// print by hand when printing does not start. False only when there was nothing to print.
+fn deliver(ctx: &Shared, doc: Result<Doc, String>, name: &str, printer_key: &str, what: &str) -> bool {
+    let doc = match doc {
+        Ok(d) => d,
+        Err(e) => {
+            ctx.toast(format!("Could not prepare the {what}: {e}"), "danger");
+            return false;
+        }
+    };
+    let printer = ctx.store.borrow().setting(printer_key).ok().flatten().unwrap_or_default();
+    let thermal = if printer_key == "printer.thermal" {
+        let width = ctx.store.borrow().setting("printer.thermal_width").ok().flatten().unwrap_or_else(|| "80".into());
+        Some((width, thermal_as_dots(ctx)))
+    } else {
+        None
+    };
+    let tspl = printer_key == "printer.tags" && tags_as_tspl(ctx);
+    let what = what.to_string();
+    ctx.toast(format!("Printing the {what}…"), "info");
+    let job = Job { doc, printer: printer.clone(), name: name.to_string(), thermal, tspl };
+    print_later(ctx, job, move |c, sent| match sent {
+        Ok(_) => c.toast(format!("Sent the {what} to {}", if printer.is_empty() { "the default printer" } else { printer.as_str() }), "success"),
+        Err((file, e)) if file.as_os_str().is_empty() => c.toast(format!("Could not prepare the {what}: {e}"), "danger"),
+        Err((file, e)) => {
+            let _ = paths::open_external(&file.display().to_string());
+            c.toast(format!("Printing did not start ({e}). The {what} is open so you can print it from there."), "danger");
+        }
+    });
+    true
+}
+
+pub fn print_invoice(ctx: &Shared, invoice_id: i64, kind: &str) {
+    let width = ctx.store.borrow().setting("printer.thermal_width").ok().flatten().unwrap_or_else(|| "80".into());
+    let data = invoice_data(ctx, invoice_id, &width, false);
+    let number = ctx.store.borrow().invoice(invoice_id).map(|i| i.number).unwrap_or_default();
+    if kind == "a4" {
+        deliver(ctx, data.map(Doc::InvoiceA4), &format!("{number}-a4"), "printer.a4", "bill");
+    } else {
+        deliver(ctx, data.map(Doc::Receipt), &format!("{number}-receipt"), "printer.thermal", "receipt");
+    }
+}
+
+/// Saves an A4 PDF in Documents/Local Retail Bills and shows it, ready to attach to
+/// WhatsApp Web or email (the user always starts the sharing; PRD §18.3).
+pub fn save_invoice_pdf(ctx: &Shared, invoice_id: i64) {
+    let data = invoice_data(ctx, invoice_id, "80", true);
+    let pdf = data.and_then(|d| renderer().lock().map_err(|_| "renderer busy".to_string())?.invoice_a4(&d).map_err(|e| e.to_string()));
+    match pdf {
+        Ok(bytes) => {
+            let number = ctx.store.borrow().invoice(invoice_id).map(|i| i.number).unwrap_or_default();
+            let dir = documents_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let file = dir.join(format!("{}.pdf", number.replace('/', "-")));
+            match std::fs::write(&file, bytes) {
+                Ok(()) => {
+                    let _ = paths::open_external(&file.display().to_string());
+                    ctx.toast(format!("Saved {}. Attach it in WhatsApp or email.", file.display()), "success");
+                }
+                Err(e) => ctx.toast(format!("Could not save the PDF: {e}"), "danger"),
+            }
+        }
+        Err(e) => ctx.toast(format!("Could not prepare the PDF: {e}"), "danger"),
+    }
+}
+
+pub fn print_slip(ctx: &Shared, order_id: i64) {
+    let data = slip_data(ctx, order_id);
+    let number = ctx.store.borrow().tailoring_order(order_id).map(|o| o.summary.number).unwrap_or_default();
+    deliver(ctx, data.map(Doc::Slip), &format!("{number}-slip"), "printer.thermal", "stitching slip");
+}
+
+/// A sample receipt for the printer setup test page (PRD §18.2); `done` hears how it went.
+pub fn test_page(ctx: &Shared, printer: &str, width: &str, dots: bool, done: impl FnOnce(&Shared, Result<(), String>) + Send + 'static) {
+    let c = match ctx.store.borrow().company() {
+        Ok(c) => c,
+        Err(e) => return done(ctx, Err(e.to_string())),
+    };
+    // A ₹1 QR on the counter's UPI ID, to check a phone can scan it from this paper.
+    let upi = ctx.store.borrow().default_upi_id().ok().flatten().and_then(|u| ctx.store.borrow().upi_test_request(u.id).ok()).and_then(|r| retail_docs::UpiQr::new(&r, false).ok());
+    let d = InvoiceData {
+        shop_name: c.name,
+        title: "Printer test".into(),
+        number: "TEST".into(),
+        date: display_date(retail_store::clock::today()),
+        customer_name: "Walk-in customer".into(),
+        lines: vec![InvoiceLine { no: "1".into(), description: "Test item – check the full width prints".into(), qty: "1".into(), price: "₹100.00".into(), amount: "₹100.00".into(), ..Default::default() }],
+        total: "₹100.00".into(),
+        footer: format!(
+            "Paper width {width} mm. If the text is cut off, choose the other width.{}",
+            if upi.is_some() { " Scan the UPI QR with a phone: it should show the shop's name and ₹1.00. Do not pay." } else { "" }
+        ),
+        width: width.into(),
+        upi,
+        ..Default::default()
+    };
+    let job = Job { doc: Doc::Receipt(d), printer: printer.to_string(), name: "printer-test".into(), thermal: Some((width.to_string(), dots)), tspl: false };
+    print_later(ctx, job, move |c, sent| done(c, sent.map(|_| ()).map_err(|(_, e)| e)));
+}
+
+/// One item's price tag, before its code is drawn.
+pub fn item_tag(v: &retail_store::catalog::VariantInfo, shop: &str) -> retail_docs::Tag {
+    let mut detail = Vec::new();
+    if !v.size.is_empty() {
+        detail.push(v.size.clone());
+    }
+    if !v.color.is_empty() {
+        detail.push(v.color.clone());
+    }
+    // The brand has its own line on the tag, so a name made from it ("Jockey Vest 8820")
+    // drops it there ("Vest 8820").
+    let name = match v.product_name.get(..v.brand.len()) {
+        Some(start) if !v.brand.is_empty() && start.eq_ignore_ascii_case(&v.brand) && v.product_name[v.brand.len()..].starts_with(' ') => v.product_name[v.brand.len()..].trim().to_string(),
+        _ => v.product_name.clone(),
+    };
+    retail_docs::Tag {
+        shop_name: shop.to_string(),
+        brand: v.brand.clone(),
+        name,
+        detail: detail.join(" · "),
+        price: crate::fmt::money_short(v.price).to_string(),
+        mrp: if v.mrp.is_zero() || v.mrp == v.price { String::new() } else { format!("MRP {}", crate::fmt::money_short(v.mrp)) },
+        code: v.barcode.clone(),
+        ..Default::default()
+    }
+}
+
+/// Prints price tags for one item, as many as are in stock (at least one), in the shop's tag
+/// design (PRD §7.3): a QR code unless the owner chose a barcode.
+pub fn print_tags(ctx: &Shared, variant_id: i64) {
+    crate::tags::print_variant(ctx, variant_id);
+}
+
+/// Sends a sheet of tags to the price tag printer. True when the tags went to the printer, or
+/// were opened to print by hand because printing did not start.
+pub fn print_tag_sheet(ctx: &Shared, sheet: &retail_docs::TagSheet, name: &str, what: &str) -> bool {
+    deliver(ctx, Ok(Doc::Tags(sheet.clone())), name, "printer.tags", what)
+}
+
+/// Figures for the annual business summary: the financial year so far (PRD §19.2).
+pub fn annual_summary_data(ctx: &Shared) -> AnnualSummary {
+    let store = ctx.store.borrow();
+    let t = retail_store::clock::today();
+    let start_month = store.company().map(|c| c.fy_start_month).unwrap_or(4);
+    let (fy, from) = retail_domain::numbering::financial_year(t, time::Month::try_from(start_month).unwrap_or(time::Month::April));
+    annual_summary_for(&store, &fy, from, t)
+}
+
+/// The annual business summary for the financial year `fy` from `from` to `t`: the year so
+/// far, or a whole past year for the year-end pack. Stock and the balance sheet are at the
+/// end of `t`.
+pub fn annual_summary_for(store: &retail_store::Store, fy: &str, from: time::Date, t: time::Date) -> AnnualSummary {
+    use retail_docs::{SummaryRow, SummarySection};
+    use retail_domain::Qty;
+    let company = store.company().ok();
+    let row = |label: &str, value: Paise| SummaryRow { label: label.into(), value: value.format_inr(), strong: false };
+    let total = |label: &str, value: Paise| SummaryRow { label: label.into(), value: value.format_inr(), strong: true };
+    let mut sections = Vec::new();
+
+    let days = store.sales_by_day(from, t).unwrap_or_default();
+    let bills: i64 = days.iter().map(|d| d.bills).sum();
+    let disc = store.discount_totals(from, t).unwrap_or_default();
+    // The listed price and discount are as billed; what came back on returns and exchanges
+    // is then taken off, so the totals below count an exchanged item once (the user,
+    // 2026-11-27).
+    let back = store.returns_between(Some(from), Some(t)).unwrap_or_default();
+    let mut rows = vec![row("At listed price, as billed", disc.gross), row("Discount given", disc.discount)];
+    if back.0 > 0 {
+        rows.push(row("Came back on returns and exchanges", Paise(-back.0)));
+    }
+    rows.push(row("Sales before GST, after returns", days.iter().map(|d| d.taxable).sum()));
+    rows.push(row("GST on these sales", days.iter().map(|d| d.tax).sum()));
+    rows.push(total("Sales with GST, after returns", days.iter().map(|d| d.total).sum()));
+    sections.push(SummarySection { title: "Sales".into(), note: format!("{} bills; cancelled bills and bills returned in full left out", bills), rows });
+
+    let gst = store.gst_summary(from, t).unwrap_or_default();
+    let output: Paise = gst.iter().map(|r| r.cgst + r.sgst + r.igst).sum();
+    let (_, input) = store.purchase_gst(from, t).unwrap_or_default();
+    sections.push(SummarySection {
+        title: "GST".into(),
+        note: "After credit notes and debit notes. Your accountant files the returns.".into(),
+        rows: vec![row("Collected on sales, less customer returns", output), row("Paid on vendor bills (input credit)", input), total("Roughly to pay before adjustments", (output - input).max(Paise::ZERO))],
+    });
+
+    let pl = store.profit_and_loss(from, t).unwrap_or_default();
+    let mut rows: Vec<SummaryRow> = pl.income.iter().map(|l| row(&l.name, l.amount)).collect();
+    rows.push(total("Total income", pl.total_income));
+    rows.extend(pl.expenses.iter().map(|l| row(&l.name, l.amount)));
+    rows.push(total("Total expenses", pl.total_expenses));
+    rows.push(total(if pl.profit.0 < 0 { "Net loss" } else { "Net profit" }, pl.profit));
+    let profit_section = SummarySection { title: "Profit and loss".into(), note: "Amounts before GST".into(), rows };
+
+    // Stock at the end of the last day, rebuilt from the stock movements (PRD §19.2).
+    let stock = store.stock_valuation(t).unwrap_or_default();
+    let pieces: Qty = stock.rows.iter().map(|r| r.qty).sum();
+    sections.push(SummarySection {
+        title: "Stock".into(),
+        note: format!("{} items, {} pieces or metres on hand at the end of {}", stock.products(), pieces, display_date(t)),
+        rows: vec![total("Stock value at cost", stock.total)],
+    });
+    // Left column: sales, GST, stock. Right column: profit and loss, balance sheet.
+    sections.push(profit_section);
+
+    let bs = store.balance_sheet(t).unwrap_or_default();
+    let mut rows: Vec<SummaryRow> = bs.assets.iter().map(|l| row(&l.name, l.amount)).collect();
+    rows.push(total("Total the shop owns", bs.total_assets));
+    rows.extend(bs.liabilities.iter().map(|l| row(&l.name, l.amount)));
+    rows.push(total("Total the shop owes", bs.total_liabilities));
+    rows.extend(bs.equity.iter().map(|l| row(&l.name, l.amount)));
+    if !bs.profit_to_date.is_zero() {
+        rows.push(row("Profit to date (not yet closed)", bs.profit_to_date));
+    }
+    rows.push(total("Owner's share", bs.total_equity));
+    sections.push(SummarySection { title: "Balance sheet".into(), note: format!("As of {}", display_date(t)), rows });
+
+    let balanced = store.books_balance().unwrap_or(false);
+    // Today the stock table must also equal the books; on a past day the valuation does.
+    let stock_ok = stock.matches_books() && (t != retail_store::clock::today() || store.stock_reconciles().map(|(s, inv)| s == inv).unwrap_or(false));
+    let check = match (balanced && bs.balances(), stock_ok) {
+        (true, true) => "All entries balance, both sides of the balance sheet match, and stock value matches the accounts.".to_string(),
+        _ => "Warning: the books do not balance or stock does not match the accounts. Do not file from this summary; contact support.".to_string(),
+    };
+    AnnualSummary {
+        shop_name: company.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
+        shop_gstin: company.as_ref().map(|c| c.gstin.clone()).unwrap_or_default(),
+        title: format!("Business summary {fy}"),
+        period: format!("{} to {}", display_date(from), display_date(t)),
+        generated: format!("Made by Local Retail on {} at {}", display_date(retail_store::clock::today()), retail_store::clock::now_string().get(11..16).unwrap_or("")),
+        check,
+        right: sections.split_off(3),
+        left: sections,
+    }
+}
+
+/// Saves the annual business summary as an A4 PDF and opens it.
+pub fn save_annual_summary(ctx: &Shared, data: &AnnualSummary) {
+    let pdf = renderer().lock().map_err(|_| "renderer busy".to_string()).and_then(|r| r.annual_summary(data).map_err(|e| e.to_string()));
+    match pdf {
+        Ok(bytes) => {
+            let dir = documents_dir().parent().map(|p| p.join("Local Retail Reports")).unwrap_or_else(|| PathBuf::from("Local Retail Reports"));
+            let _ = std::fs::create_dir_all(&dir);
+            let file = dir.join(format!("{}.pdf", data.title.to_lowercase().replace(' ', "-")));
+            match std::fs::write(&file, bytes) {
+                Ok(()) => {
+                    let _ = paths::open_external(&file.display().to_string());
+                    ctx.toast(format!("Saved {}. Print it or send it to your accountant.", file.display()), "success");
+                }
+                Err(e) => ctx.toast(format!("Could not save the PDF: {e}"), "danger"),
+            }
+        }
+        Err(e) => ctx.toast(format!("Could not prepare the PDF: {e}"), "danger"),
+    }
+}
+
+/// Saves a report as an A4 PDF in Local Retail Reports and opens it to print or send.
+pub fn save_report_pdf(ctx: &Shared, doc: &retail_docs::ReportDoc, file_name: &str) {
+    let pdf = renderer().lock().map_err(|_| "renderer busy".to_string()).and_then(|r| r.report(doc).map_err(|e| e.to_string()));
+    match pdf {
+        Ok(bytes) => {
+            let dir = crate::gst_files::reports_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let file = dir.join(file_name);
+            match std::fs::write(&file, bytes) {
+                Ok(()) => {
+                    let _ = paths::open_external(&file.display().to_string());
+                    ctx.toast(format!("Saved {}. Print it or send it to your accountant.", file.display()), "success");
+                }
+                Err(e) => ctx.toast(format!("Could not save the PDF: {e}"), "danger"),
+            }
+        }
+        Err(e) => ctx.toast(format!("Could not prepare the PDF: {e}"), "danger"),
+    }
+}
+
+/// Saves a customer's or vendor's statement as an A4 PDF and opens it.
+pub fn save_statement(ctx: &Shared, data: &retail_docs::StatementData) {
+    let pdf = renderer().lock().map_err(|_| "renderer busy".to_string()).and_then(|r| r.statement(data).map_err(|e| e.to_string()));
+    match pdf {
+        Ok(bytes) => {
+            let dir = documents_dir().parent().map(|p| p.join("Local Retail Reports")).unwrap_or_else(|| PathBuf::from("Local Retail Reports"));
+            let _ = std::fs::create_dir_all(&dir);
+            let slug: String = data.party_name.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+            let file = dir.join(format!("statement-{}-{}.pdf", slug.trim_matches('-'), retail_store::clock::fmt_date(retail_store::clock::today())));
+            match std::fs::write(&file, bytes) {
+                Ok(()) => {
+                    let _ = paths::open_external(&file.display().to_string());
+                    ctx.toast(format!("Saved {}. Print it or send it.", file.display()), "success");
+                }
+                Err(e) => ctx.toast(format!("Could not save the PDF: {e}"), "danger"),
+            }
+        }
+        Err(e) => ctx.toast(format!("Could not prepare the PDF: {e}"), "danger"),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod command_tests {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    /// Asking the system is given a time limit: a program that does not finish is stopped,
+    /// so a stuck printing service never keeps a look for printers going (2026-11-28).
+    #[test]
+    fn a_program_that_does_not_finish_in_time_is_stopped() {
+        let started = Instant::now();
+        assert_eq!(super::output_within(Command::new("sleep").arg("5"), Duration::from_millis(300)), None);
+        assert!(started.elapsed() < Duration::from_secs(3), "stopped, not waited for ({:?})", started.elapsed());
+        assert_eq!(super::output_within(Command::new("echo").arg("POS-80"), Duration::from_secs(5)).as_deref(), Some(&b"POS-80\n"[..]));
+        assert_eq!(super::output_within(&mut Command::new("no-such-program-here"), Duration::from_secs(1)), None);
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    /// The Windows printing script: every brace closed, the page set to the picture's size for
+    /// bills and tags, and drawn without smoothing; A4 left on the printer's paper.
+    #[test]
+    fn the_windows_printing_script_sets_the_page_to_the_picture() {
+        let files = vec![super::ps_quote("C:\\Temp\\tags-1.png")];
+        let tags = super::pictures_script(&files, "Bar Code Printer T-9650 Plus", 203.2, "tags", true);
+        let a4 = super::pictures_script(&files, "", 300.0, "INV-a4", false);
+        for script in [&tags, &a4] {
+            let (open, close) = (script.matches('{').count(), script.matches('}').count());
+            assert_eq!(open, close, "{script}");
+            assert!(script.contains("$doc.Print()"));
+        }
+        assert!(tags.contains("own = $true") && tags.contains("PaperSize('Local Retail', $w, $h)") && tags.contains("NearestNeighbor") && tags.contains("dpi = 203.2"));
+        assert!(a4.contains("own = $false"));
+        assert!(tags.contains("'Bar Code Printer T-9650 Plus'"));
+    }
+}
