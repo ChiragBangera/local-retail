@@ -31,9 +31,10 @@ only DLLs that come with Windows 10 and 11. `scripts/publish-update.sh <version>
 
 Installed copies update themselves from the releases of this repository (`ChiragBangera/local-retail`): each version's
 release carries the signed installers and a `latest.json` naming the newest version
-(`crates/app/src/update.rs`, from 1.0.18). Copies of 1.0.17 and earlier ask the older
-`ChiragBangera/local-retail-updates` repository instead, so `scripts/publish-update.sh`
-publishes there too until every shop runs 1.0.18 or newer (`OLD_FEED_REPO=""` stops it).
+(`crates/app/src/update.rs`, from 1.0.18). Copies of 1.0.17 and earlier asked the older
+`ChiragBangera/local-retail-updates` repository instead, which has versions up to 1.0.18;
+`OLD_FEED_REPO=ChiragBangera/local-retail-updates scripts/publish-update.sh …` would
+publish there as well, for a copy still on 1.0.17.
 Every installer is signed with the update key; `update-key.pub` here is its public half,
 built into the app. Make the key once with `scripts/make-update-key.sh` (the private key
 stays in `~/.local-retail-release/`, never in this repository). A fork that ships its own

@@ -6,8 +6,9 @@
 //! always does, and only then the new version is installed and opened.
 //!
 //! The signed installers and `latest.json` are attached to each version's release on the
-//! public code repository, `ChiragBangera/local-retail` (from 1.0.18); `scripts/publish-update.sh` puts them there, and
-//! also on the older `local-retail-updates` repository that 1.0.17 and earlier ask.
+//! public code repository, `ChiragBangera/local-retail` (from 1.0.18), where
+//! `scripts/publish-update.sh` puts them. 1.0.17 and earlier asked the older
+//! `local-retail-updates` repository, which carries versions up to 1.0.18.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};

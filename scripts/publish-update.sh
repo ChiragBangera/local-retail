@@ -13,9 +13,8 @@
 # (the tag is still made and pushed first, so the code for every version is kept).
 #
 # The script downloads the run's installers, signs them with the update key (it asks for
-# the key's password), writes latest.json, and makes a release on the public updates
-# repository. Shops' apps find it within a few hours, or at once with Settings → Updates →
-# Check now. Only installers and latest.json go there; the code stays private.
+# the key's password), writes latest.json, and makes a release on this repository. Shops'
+# apps find it within a few hours, or at once with Settings → Updates → Check now.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,11 +23,12 @@ VERSION="${VERSION#v}"
 NOTES="${2:-}"
 LOCAL="${3:-}"
 # Releases go on the public code repository, which copies from 1.0.18 on ask. Copies of
-# 1.0.17 and earlier ask the old updates repository, so each release goes there too until
-# every shop runs 1.0.18 or newer; then set OLD_FEED_REPO="" to stop.
+# 1.0.17 and earlier asked the old updates repository instead; 1.0.18 went there too, and
+# from 2026-12-05 (every shop on 1.0.18) nothing does. To reach a copy still on 1.0.17,
+# run with OLD_FEED_REPO=ChiragBangera/local-retail-updates (while it is not archived).
 CODE_REPO="ChiragBangera/local-retail"
 UPDATES_REPO="$CODE_REPO"
-OLD_FEED_REPO="${OLD_FEED_REPO-ChiragBangera/local-retail-updates}"
+OLD_FEED_REPO="${OLD_FEED_REPO-}"
 KEY="${LOCAL_RETAIL_UPDATE_KEY:-$HOME/.local-retail-release/update.key}"
 
 die() { echo "$*" >&2; exit 1; }
