@@ -1974,6 +1974,21 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 // The brand's own models offered in the model box (Demo Ethnic: Anarkali and
                 // Straight, not another brand's).
                 "brandmodels" => type_soon(ctx, "\t".into()),
+                // Every size on the list picked: the chips go on as many lines as they need
+                // (check with LR_ZOOM=1.25, where one line is wider than the window).
+                "manysizes" => {
+                    for v in ["XXL", "30", "32", "34", "36", "38", "40", "42"] {
+                        p.invoke_detail_picked(crate::lists::SIZES, v.into());
+                    }
+                }
+                // Enter's jump to the last line's price, below the window: the whole box
+                // comes into view.
+                "navdown" => {
+                    let c2 = ctx.clone();
+                    slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+                        c2.ui().global::<crate::Nav>().invoke_go("p-dprice-7".into());
+                    });
+                }
                 // The item box's drop-down opened: every item on the list, scrolling after six.
                 "itemlist" => {
                     p.set_item("Kurti".into());

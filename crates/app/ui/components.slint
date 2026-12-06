@@ -72,6 +72,7 @@ export component Button inherits Rectangle {
     changed nav-tick => {
         if (root.nav-name != "" && Nav.target == root.nav-name) {
             fs.focus();
+            root.ensure-visible(ScrollBehavior.instant);
         }
     }
     callback clicked();
@@ -261,6 +262,8 @@ export component TextBox inherits Rectangle {
         if (root.nav-name != "" && Nav.target == root.nav-name) {
             edit.focus();
             edit.select-all();
+            // The whole box comes into view, not just its edge (Slint 1.19).
+            root.ensure-visible(ScrollBehavior.instant);
         }
     }
     public function select-all() {
@@ -344,6 +347,8 @@ export component Field inherits Rectangle {
         if (root.nav-name != "" && Nav.target == root.nav-name) {
             edit.focus();
             edit.select-all();
+            // The whole box comes into view, not just its edge (Slint 1.19).
+            root.ensure-visible(ScrollBehavior.instant);
         }
     }
     public function focus-input() {
@@ -493,6 +498,8 @@ export component SuggestField inherits Rectangle {
         if (root.nav-name != "" && Nav.target == root.nav-name) {
             edit.focus();
             edit.select-all();
+            // The whole box comes into view, not just its edge (Slint 1.19).
+            root.ensure-visible(ScrollBehavior.instant);
         }
     }
     // The row the arrow keys are on: a suggestion, the add row (suggestions.length), or -1.
@@ -954,7 +961,6 @@ export component ChipsField inherits Rectangle {
     z: box.open ? 100 : 0;
     HorizontalLayout {
         spacing: Theme.s2;
-        alignment: start;
         box := SuggestField {
             label: root.label;
             placeholder: root.placeholder;
@@ -980,14 +986,14 @@ export component ChipsField inherits Rectangle {
         }
         VerticalLayout {
             alignment: start;
-            padding-top: 22px;
-            HorizontalLayout {
+            horizontal-stretch: 1;
+            // The first line of chips sits level with the box beside it.
+            padding-top: 22px + (Theme.control - 32px) / 2;
+            // Chips that don't fit go on the next line, so a long list of sizes never
+            // pushes the page wider than the window (Slint 1.18's FlexboxLayout).
+            FlexboxLayout {
                 spacing: Theme.s1;
-                height: Theme.control;
-                for c[i] in root.chips: VerticalLayout {
-                    alignment: center;
-                    Chip { text: c; remove => { root.remove(i); } }
-                }
+                for c[i] in root.chips: Chip { text: c; remove => { root.remove(i); } }
             }
         }
     }
@@ -1282,6 +1288,7 @@ export component Segmented inherits Rectangle {
     changed nav-tick => {
         if (root.nav-name != "" && Nav.target == root.nav-name) {
             fs.focus();
+            root.ensure-visible(ScrollBehavior.instant);
         }
     }
     accessible-role: tab-list;
