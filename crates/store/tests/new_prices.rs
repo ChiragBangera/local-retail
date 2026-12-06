@@ -292,6 +292,33 @@ fn edit_product_keeps_older_prices_and_a_size_stopped_stops_them_too() {
     assert!(!t.s.variant(t.m).unwrap().active, "stopping the size stops its older pieces too");
 }
 
+/// Each row says since when it has its price (Edit product, the user, 2026-12-06): a new price
+/// starts a new date, an MRP alone does not, and the older pieces keep their date.
+#[test]
+fn each_price_knows_since_when() {
+    let mut t = shop(359, 359);
+    t.s.conn().execute("UPDATE variants SET created_at = '2026-06-12 10:00:00'", []).unwrap();
+    let since = |t: &Shop, vid: i64| t.s.prices_since(t.pid).unwrap()[&vid].clone();
+    assert_eq!(since(&t, t.m), "2026-06-12", "since it was made");
+    let edit = ProductEdit { item: "Brief".into(), hsn: "6107".into(), reorder_level: 12, ..Default::default() };
+    let mrp_only = vec![SizeEdit { variant_id: t.l, mrp: rs(399), price: rs(359), barcode: String::new() }];
+    t.s.save_product_edit(&t.owner, t.pid, &edit, &mrp_only, &[], &[]).unwrap();
+    assert_eq!(since(&t, t.l), "2026-06-12", "an MRP alone keeps the date");
+    t.s.update_variant_price(&t.owner, t.l, rs(399), rs(399)).unwrap();
+    let now = retail_store::clock::fmt_date(today());
+    assert_eq!(since(&t, t.l), now, "a new price starts today");
+    // New pieces at a new price: their row is from today, the older pieces keep their date.
+    t.bill("CW-1", vec![line(t.m, 4, 200, 0, "")]).unwrap();
+    t.bill("CW-2", vec![line(t.m, 6, 230, 399, "")]).unwrap();
+    let new = t.current("M").variant_id;
+    assert_eq!((since(&t, new), since(&t, t.m)), (now.clone(), "2026-06-12".to_string()));
+    // Without older pieces, a vendor bill's new price on the same row starts today too.
+    t.s.conn().execute("UPDATE variants SET price_since = '2026-07-01 09:00:00' WHERE id = ?1", [t.l]).unwrap();
+    t.bill("CW-3", vec![line(t.l, 2, 240, 449, "")]).unwrap();
+    assert_eq!(since(&t, t.l), now);
+    t.healthy();
+}
+
 #[test]
 fn a_sale_by_item_or_for_the_whole_shop_takes_in_the_new_pieces() {
     let mut t = shop(359, 359);

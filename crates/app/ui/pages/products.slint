@@ -32,6 +32,16 @@ export struct VariantDraft {
     cost: string,
     // On Edit product: how many barcodes the size has, "3 barcodes" (PRD §7.3a).
     codes: string,
+    // On Edit product, which pieces the line is and since when (the user, 2026-12-06): "Price
+    // now, since 06 Dec 2026", or "Older price, since 12 Jun 2026, sells until gone" for pieces
+    // at an older price, shown and never changed here (PRD §28); and how many are in the shop.
+    which: string,
+    in-shop: string,
+    older: bool,
+    // The lines above and below whose boxes the keyboard moves to (an older price has none);
+    // -1 at the top or bottom.
+    up: int,
+    down: int,
 }
 
 export struct VariantRow {
@@ -88,6 +98,8 @@ export global Products {
     in-out property <int> kind: 0;
     // The product open on Edit product (the Add product page, filled in); 0 when adding.
     in property <int> editing: 0;
+    // Edit product: some size has pieces at an older price, listed with it (PRD §28).
+    in property <bool> has-older;
     in-out property <string> item;
     // A kind of the item, from the item's own list (Formal for Shirt).
     in-out property <string> sub-item;
@@ -728,17 +740,20 @@ export component ProductNewPage inherits Rectangle {
                             // On a vendor bill, codes are scanned on the bill's lines, not here (one place).
                             text: Products.for-bill
                                 ? "Qty: how many pieces of each came on this bill. Cost price: before GST, as on their bill. Barcodes and QR codes are scanned on the bill, under Tags."
-                                : (Products.editing > 0 ? "Barcode: scan or type a barcode to add it to a size; the codes it has still scan. On a new size, leave it empty and the app makes its own code." : "Barcode: scan or type the maker's barcode if the piece has one. Leave it empty and the app makes its own code and prints its tag.") + (Products.with-qty ? " Qty: how many pieces of each are in the shop now. Cost price: before GST, as on the vendor's bill." : "");
+                                : (Products.editing > 0 ? (Products.has-older ? "Price now: what the size sells at, new stock included. An older price stays with its pieces in the shop until they are sold. " : "") + "Barcode: scan or type a barcode to add it to a size; the codes it has still scan. On a new size, leave it empty and the app makes its own code." : "Barcode: scan or type the maker's barcode if the piece has one. Leave it empty and the app makes its own code and prints its tag.") + (Products.with-qty ? " Qty: how many pieces of each are in the shop now. Cost price: before GST, as on the vendor's bill." : "");
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
                             spacing: Theme.s2;
                             height: 32px;
-                            Th { text: "Size"; width: 120px; }
+                            Th { text: "Size"; width: Products.editing > 0 ? 80px : 120px; }
                             Th { text: "Colour"; horizontal-stretch: 1; }
+                            if Products.editing > 0: Th { text: "Which pieces"; width: 210px; }
+                            if Products.editing > 0: Th { text: "In the shop"; width: 80px; horizontal-alignment: right; }
+                            if Products.editing > 0: Rectangle { width: Theme.s2; }
                             Th { text: "Selling price ₹"; width: 120px; }
                             Th { text: "MRP ₹"; width: Products.with-qty ? 100px : 120px; }
-                            if !Products.for-bill: Th { text: "Barcode (optional)"; width: Products.with-qty ? 220px : 260px; }
+                            if !Products.for-bill: Th { text: "Barcode (optional)"; width: Products.with-qty ? 220px : Products.editing > 0 ? 200px : 260px; }
                             if Products.with-qty: Th { text: "Qty"; width: 80px; horizontal-alignment: right; }
                             if Products.with-qty: Th { text: "Cost price ₹"; width: 100px; }
                             Rectangle { width: 40px; }
@@ -746,31 +761,45 @@ export component ProductNewPage inherits Rectangle {
                         for d[i] in Products.drafts: HorizontalLayout {
                             spacing: Theme.s2;
                             height: 44px;
-                            Td { text: (d.size == "" ? "–" : d.size) + (Products.editing > 0 && d.id == 0 ? " (new)" : ""); width: 120px; font-weight: Products.editing > 0 && d.id == 0 ? 600 : 400; }
-                            Td { text: d.color == "" ? "–" : d.color; horizontal-stretch: 1; }
+                            Td { text: (d.size == "" ? "–" : d.size) + (Products.editing > 0 && d.id == 0 ? " (new)" : ""); width: Products.editing > 0 ? 80px : 120px; font-weight: Products.editing > 0 && d.id == 0 ? 600 : 400; color: d.older ? Theme.text-secondary : Theme.text-primary; }
+                            Td { text: d.color == "" ? "–" : d.color; horizontal-stretch: 1; color: d.older ? Theme.text-secondary : Theme.text-primary; }
+                            if Products.editing > 0: Text {
+                                text: d.which; width: 210px; font-size: Theme.fs-small; wrap: word-wrap; vertical-alignment: center;
+                                color: d.older ? Theme.info : Theme.text-secondary; font-weight: d.older ? 600 : 400;
+                            }
+                            if Products.editing > 0: Td { text: d.in-shop; width: 80px; horizontal-alignment: right; color: d.older ? Theme.text-secondary : Theme.text-primary; }
+                            if Products.editing > 0: Rectangle { width: Theme.s2; }
+                            // An older price is shown, never changed: those pieces sell at it until
+                            // they are gone (PRD §28; the user, 2026-12-06: "I am not changing the
+                            // price of existing stock, but of new stock").
+                            // Lined up with the text in the boxes of the lines around it.
+                            if d.older: HorizontalLayout { width: 120px; padding-left: Theme.s3; Td { text: d.price; color: Theme.text-secondary; } }
+                            if d.older: HorizontalLayout { width: Products.with-qty ? 100px : 120px; padding-left: Theme.s3; Td { text: d.mrp; color: Theme.text-secondary; } }
+                            if d.older && !Products.for-bill: Rectangle { width: Products.with-qty ? 220px : Products.editing > 0 ? 200px : 260px; }
                             // Enter goes along the line (price, MRP, barcode, qty, cost), then to
                             // the next line, and from the last to Save; ↑ ↓ to the line above or
-                            // below (Nav). A barcode scanned here moves on by itself.
-                            TextBox {
+                            // below (Nav), past any older price. A barcode scanned here moves on by
+                            // itself.
+                            if !d.older: TextBox {
                                 text: d.price; width: 120px; input-type: InputType.decimal; a11y-label: "Selling price, line \{i + 1}";
                                 nav-name: "p-dprice-" + i; nav-next: "p-dmrp-" + i;
-                                nav-up: i == 0 ? "" : "p-dprice-" + (i - 1); nav-down: i == Products.drafts.length - 1 ? "" : "p-dprice-" + (i + 1);
+                                nav-up: d.up < 0 ? "" : "p-dprice-" + d.up; nav-down: d.down < 0 ? "" : "p-dprice-" + d.down;
                                 edited(t) => { Products.edit-draft(i, "price", t); }
                             }
-                            TextBox {
+                            if !d.older: TextBox {
                                 text: d.mrp; width: Products.with-qty ? 100px : 120px; input-type: InputType.decimal; a11y-label: "MRP, line \{i + 1}";
                                 nav-name: "p-dmrp-" + i; nav-next: (Products.for-bill ? "p-dqty-" : "p-dcode-") + i;
-                                nav-up: i == 0 ? "" : "p-dmrp-" + (i - 1); nav-down: i == Products.drafts.length - 1 ? "" : "p-dmrp-" + (i + 1);
+                                nav-up: d.up < 0 ? "" : "p-dmrp-" + d.up; nav-down: d.down < 0 ? "" : "p-dmrp-" + d.down;
                                 edited(t) => { Products.edit-draft(i, "mrp", t); }
                             }
-                            if !Products.for-bill: HorizontalLayout {
-                                width: Products.with-qty ? 220px : 260px;
+                            if !d.older && !Products.for-bill: HorizontalLayout {
+                                width: Products.with-qty ? 220px : Products.editing > 0 ? 200px : 260px;
                                 spacing: Theme.s1;
                                 TextBox {
                                     text: d.barcode; horizontal-stretch: 1; placeholder-text: d.codes != "" ? "Add a barcode" : ""; a11y-label: "Barcode, line \{i + 1}";
                                     nav-name: "p-dcode-" + i;
-                                    nav-next: Products.with-qty ? "p-dqty-" + i : i == Products.drafts.length - 1 ? "p-save" : "p-dprice-" + (i + 1);
-                                    nav-up: i == 0 ? "" : "p-dcode-" + (i - 1); nav-down: i == Products.drafts.length - 1 ? "" : "p-dcode-" + (i + 1);
+                                    nav-next: Products.with-qty ? "p-dqty-" + i : d.down < 0 ? "p-save" : "p-dprice-" + d.down;
+                                    nav-up: d.up < 0 ? "" : "p-dcode-" + d.up; nav-down: d.down < 0 ? "" : "p-dcode-" + d.down;
                                     edited(t) => { Products.edit-draft(i, "barcode", t); }
                                 }
                                 if d.codes != "": VerticalLayout { alignment: center; CountButton { text: d.codes; label: "Barcodes of size " + d.size + " " + d.color + ": " + d.codes; clicked => { Products.open-codes(d.id); } } }
@@ -778,17 +807,18 @@ export component ProductNewPage inherits Rectangle {
                             if Products.with-qty: TextBox {
                                 text: d.qty; width: 80px; input-type: InputType.decimal; horizontal-alignment: right; a11y-label: (Products.for-bill ? "Pieces on the bill, line " : "Pieces on the shelf, line ") + (i + 1);
                                 nav-name: "p-dqty-" + i; nav-next: "p-dcost-" + i;
-                                nav-up: i == 0 ? "" : "p-dqty-" + (i - 1); nav-down: i == Products.drafts.length - 1 ? "" : "p-dqty-" + (i + 1);
+                                nav-up: d.up < 0 ? "" : "p-dqty-" + d.up; nav-down: d.down < 0 ? "" : "p-dqty-" + d.down;
                                 edited(t) => { Products.edit-draft(i, "qty", t); }
                             }
                             if Products.with-qty: TextBox {
                                 text: d.cost; width: 100px; input-type: InputType.decimal; a11y-label: "Cost price before GST for one piece, line " + (i + 1);
-                                nav-name: "p-dcost-" + i; nav-next: i == Products.drafts.length - 1 ? "p-save" : "p-dprice-" + (i + 1);
-                                nav-up: i == 0 ? "" : "p-dcost-" + (i - 1); nav-down: i == Products.drafts.length - 1 ? "" : "p-dcost-" + (i + 1);
+                                nav-name: "p-dcost-" + i; nav-next: d.down < 0 ? "p-save" : "p-dprice-" + d.down;
+                                nav-up: d.up < 0 ? "" : "p-dcost-" + d.up; nav-down: d.down < 0 ? "" : "p-dcost-" + d.down;
                                 edited(t) => { Products.edit-draft(i, "cost", t); }
                             }
                             // A size it has goes only if nothing used it (it says so otherwise).
-                            IconButton { icon: Icons.x; label: d.id == 0 ? "Remove line \{i + 1}" : "Take size " + d.size + " " + d.color + " off the product"; clicked => { Products.remove-draft(i); } }
+                            if !d.older: IconButton { icon: Icons.x; label: d.id == 0 ? "Remove line \{i + 1}" : "Take size " + d.size + " " + d.color + " off the product"; clicked => { Products.remove-draft(i); } }
+                            if d.older: Rectangle { width: 40px; }
                         }
                     }
                 }

@@ -4688,6 +4688,49 @@ fn new_prices_and_item_totals(c: &Shared, f: &mut Vec<String>) {
     check(shown.iter().filter(|r| r.older).count() == 1 && shown.iter().position(|r| r.older) == shown.iter().position(|r| r.id == newer.variant_id as i32).map(|i| i + 1), "the product page shows the older price under its size", f);
     let again = c.store.borrow_mut().update_variant_price(&owner, medium.variant_id, Paise::from_rupees(399), Paise::from_rupees(399));
     check(again.is_err_and(|e| e.to_string().contains("older price")), "the older pieces' price cannot be changed", f);
+
+    // Edit product lists each price of a size, which pieces it is and since when (the user,
+    // 2026-12-06): the price now is changed there, the older price only shown, and the keys
+    // go past it.
+    p.invoke_edit_product();
+    let drafts: Vec<crate::VariantDraft> = p.get_drafts().iter().collect();
+    let at = |id: i64| drafts.iter().position(|d| d.id == id as i32);
+    let pieces = |id: i64| c.store.borrow().variant(id).map(|v| v.on_hand.to_string()).unwrap_or_default();
+    let pair = at(newer.variant_id).zip(at(medium.variant_id));
+    check(
+        p.get_has_older()
+            && pair.is_some_and(|(n, o)| {
+                o == n + 1
+                    && !drafts[n].older
+                    && drafts[n].which.starts_with("Price now, since ")
+                    && drafts[n].in_shop.as_str() == pieces(newer.variant_id)
+                    && drafts[o].older
+                    && drafts[o].which.starts_with("Older price, since ")
+                    && drafts[o].in_shop.as_str() == pieces(medium.variant_id)
+                    && drafts[o].price == "₹359"
+            }),
+        &format!("Edit product lists M at each price with its date and pieces ({:?})", drafts.iter().map(|d| (d.size.to_string(), d.which.to_string(), d.in_shop.to_string(), d.price.to_string())).collect::<Vec<_>>()),
+        f,
+    );
+    check(
+        pair.is_some_and(|(n, o)| match drafts.get(o + 1) {
+            Some(next) => drafts[n].down == (o + 1) as i32 && next.up == n as i32,
+            None => drafts[n].down == -1,
+        }),
+        "the keys go from the price now to the next line, past the older price",
+        f,
+    );
+    if let Some((n, _)) = pair {
+        p.invoke_edit_draft(n as i32, "price".into(), "409".into());
+        p.invoke_edit_draft(n as i32, "mrp".into(), "409".into());
+    }
+    p.invoke_save();
+    let (new_price, old_price) = (c.store.borrow().variant(newer.variant_id).map(|v| v.price).ok(), c.store.borrow().variant(medium.variant_id).map(|v| v.price).ok());
+    check(
+        p.get_error().is_empty() && new_price == Some(Paise::from_rupees(409)) && old_price == Some(Paise::from_rupees(359)),
+        &format!("saving changes the price now only; the older pieces stay at ₹359 ({} {new_price:?} {old_price:?})", p.get_error()),
+        f,
+    );
     check(c.store.borrow().books_balance().unwrap_or(false) && c.store.borrow().stock_reconciles().is_ok_and(|(a, b)| a == b), "the books balance and stock reconciles with two prices of a size", f);
 
     // Screen size, kept for the whole shop.

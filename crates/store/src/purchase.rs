@@ -299,7 +299,7 @@ fn apply_line_extras(tx: &rusqlite::Transaction, owner: &User, bill_id: i64, ven
             let (old, mrp): (i64, i64) = tx.query_row("SELECT price, mrp FROM variants WHERE id = ?1", [variant_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             if old != price {
                 let new_mrp = retail_domain::pricing::mrp_after(Paise(old), Paise(mrp), Paise(price));
-                tx.execute("UPDATE variants SET price = ?1, mrp = ?2 WHERE id = ?3", (price, new_mrp.0, variant_id))?;
+                tx.execute("UPDATE variants SET price = ?1, mrp = ?2, price_since = ?4 WHERE id = ?3", (price, new_mrp.0, variant_id, now_string()))?;
                 audit(
                     tx,
                     Some(owner.id),

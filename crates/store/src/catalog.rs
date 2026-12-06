@@ -398,7 +398,8 @@ impl Store {
                 let name = load_variant(tx, variant_id)?.display_name();
                 return invalid(format!("{name} at {} is an older price: those pieces sell at it until they are gone", Paise(was).format_inr_short()));
             }
-            let n = tx.execute("UPDATE variants SET mrp = ?1, price = ?2 WHERE id = ?3", (mrp.0, price.0, variant_id))?;
+            // A new selling price starts its date; the MRP alone does not.
+            let n = tx.execute("UPDATE variants SET mrp = ?1, price = ?2, price_since = CASE WHEN price <> ?2 THEN ?4 ELSE price_since END WHERE id = ?3", (mrp.0, price.0, variant_id, now_string()))?;
             if n == 0 {
                 return Err(StoreError::NotFound("Item".into()));
             }
@@ -448,7 +449,7 @@ impl Store {
                     return invalid(format!("{name} at {} is an older price: those pieces sell at it until they are gone", Paise(price).format_inr_short()));
                 }
                 if (mrp, price) != (v.mrp.0, v.price.0) {
-                    tx.execute("UPDATE variants SET mrp = ?1, price = ?2 WHERE id = ?3", params![v.mrp.0, v.price.0, v.variant_id])?;
+                    tx.execute("UPDATE variants SET mrp = ?1, price = ?2, price_since = CASE WHEN price <> ?2 THEN ?4 ELSE price_since END WHERE id = ?3", params![v.mrp.0, v.price.0, v.variant_id, now_string()])?;
                     audit(tx, Some(user.id), "variant.price", "variant", Some(v.variant_id), &format!("mrp={} price={}", v.mrp.to_plain(), v.price.to_plain()))?;
                 }
                 let code = &*tidy_scan(&v.barcode);
@@ -546,6 +547,15 @@ impl Store {
              ORDER BY v.newer_id IS NULL, v.id"
         ))?;
         let rows = st.query_map([variant_id], map_variant)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// When each of a product's size rows got its selling price (`YYYY-MM-DD`): the last time
+    /// its price changed, or when the row was made (Edit product's "Price now, since …" and
+    /// "Older price, since …", the user, 2026-12-06).
+    pub fn prices_since(&self, product_id: i64) -> StoreResult<std::collections::HashMap<i64, String>> {
+        let mut st = self.conn().prepare("SELECT id, substr(COALESCE(price_since, created_at), 1, 10) FROM variants WHERE product_id = ?1")?;
+        let rows = st.query_map([product_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

@@ -2019,7 +2019,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                     let rows = [("38", "A1023S381299", "4"), ("40", "A1023S401299", "3"), ("42", "", "2")];
                     let drafts: Vec<crate::VariantDraft> = rows
                         .iter()
-                        .map(|(size, tag, qty)| crate::VariantDraft { id: 0, size: (*size).into(), color: "White".into(), price: "1299".into(), mrp: "1299".into(), barcode: (*tag).into(), qty: (*qty).into(), cost: "780".into(), codes: "".into() })
+                        .map(|(size, tag, qty)| crate::VariantDraft { id: 0, size: (*size).into(), color: "White".into(), price: "1299".into(), mrp: "1299".into(), barcode: (*tag).into(), qty: (*qty).into(), cost: "780".into(), ..Default::default() })
                         .collect();
                     for (i, d) in drafts.iter().enumerate() {
                         p.invoke_edit_draft(i as i32, "barcode".into(), d.barcode.clone());
@@ -3038,12 +3038,17 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 }
             }
         }
-        ("stock-new", "newprice") | ("stock-new", "newpriceok") | ("products", "olderprice") | ("bill", "olderprice") | ("stock-new", "olderprice") | ("stock-new", "split") => {
+        ("stock-new", "newprice") | ("stock-new", "newpriceok") | ("products", "olderprice") | ("products", "editolder") | ("bill", "olderprice") | ("stock-new", "olderprice") | ("stock-new", "split") => {
             // A new selling price on the vendor bill (the user, 2026-12-06): the new pieces are
             // kept apart at it, with the MRP moved; the pieces in the shop stay at their price.
             // "newpriceok": the check says so. "olderprice": the bill added to stock, then the
             // product page, New bill's search, and Which sizes on the next vendor bill.
+            // "editolder": Edit product, each price of a size with its date and pieces.
             let st = ui.global::<crate::Stock>();
+            if extra == "editolder" {
+                // The pieces in the shop came six months ago, so their price is from then.
+                let _ = ctx.store.borrow().conn().execute("UPDATE variants SET created_at = datetime('now', 'localtime', '-6 months') WHERE price_since IS NULL", []);
+            }
             st.invoke_new_bill();
             st.set_vendor_index(0);
             st.set_supplier_no("MAW-2612-071".into());
@@ -3069,6 +3074,9 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                     "products" => {
                         if let Some(v) = found.first() {
                             crate::products::open_detail(ctx, v.product_id);
+                        }
+                        if extra == "editolder" {
+                            ui.global::<crate::Products>().invoke_edit_product();
                         }
                     }
                     "bill" => {

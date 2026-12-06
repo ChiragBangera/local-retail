@@ -39,12 +39,23 @@ struct Form {
 }
 
 impl Form {
-    fn set(&self, rows: Vec<VariantDraft>) {
+    fn set(&self, mut rows: Vec<VariantDraft>) {
         if rows.iter().all(|r| r.id == 0) {
             self.removed.borrow_mut().clear();
         }
+        link(&mut rows);
         *self.data.borrow_mut() = rows.clone();
         self.drafts.set_vec(rows);
+    }
+}
+
+/// Points each line at the lines above and below that have boxes, past any older price, so
+/// the arrow keys and Enter skip it (Nav); -1 at the top or bottom.
+fn link(rows: &mut [VariantDraft]) {
+    let open: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].older).collect();
+    for (k, &i) in open.iter().enumerate() {
+        rows[i].up = if k == 0 { -1 } else { open[k - 1] as i32 };
+        rows[i].down = open.get(k + 1).map_or(-1, |&j| j as i32);
     }
 }
 
@@ -124,6 +135,7 @@ fn reset_form(ctx: &Shared, form: &Form, l: &Lists, carry: bool) {
     }
     p.set_department("".into());
     p.set_editing(0);
+    p.set_has_older(false);
     lists::clear(&p);
     p.set_reorder("".into());
     p.set_kind(0);
@@ -162,7 +174,7 @@ fn matrix(ctx: &Shared, l: &Lists) -> Vec<VariantDraft> {
     let mut rows = Vec::new();
     for c in &colours {
         for s in &sizes {
-            rows.push(VariantDraft { id: 0, size: s.clone().into(), color: c.clone().into(), price: p.get_price(), mrp: p.get_mrp(), barcode: "".into(), qty: "".into(), cost: p.get_cost(), codes: "".into() });
+            rows.push(VariantDraft { id: 0, size: s.clone().into(), color: c.clone().into(), price: p.get_price(), mrp: p.get_mrp(), cost: p.get_cost(), ..Default::default() });
         }
     }
     if let (Some(code), Some(first)) = (ctx.pending_barcode.borrow().clone(), rows.first_mut()) {
@@ -376,26 +388,36 @@ fn open_edit(c: &Shared, f: &Form, l: &Lists, pid: i64) {
     *l.rows.borrow_mut() = c.store.borrow().product_attributes(pid).unwrap_or_default();
     lists::show_rows(c, l, false);
     lists::clear_chips(&p, l);
+    // Every price of each size, so it is plain which pieces a price is for (the user,
+    // 2026-12-06): the price now, which new stock comes in at, is changed here; an older price
+    // is listed with its pieces in the shop and stays until they are sold (PRD §28).
+    let since = c.store.borrow().prices_since(pid).unwrap_or_default();
     let rows: Vec<VariantDraft> = c
         .store
         .borrow()
         .product_variants(pid)
         .unwrap_or_default()
         .into_iter()
-        // Pieces at an older price keep it (PRD §28): only each size's current row is edited.
-        .filter(|v| v.active && !v.older())
-        .map(|v| VariantDraft {
-            id: v.variant_id as i32,
-            size: v.size.into(),
-            color: v.color.into(),
-            price: v.price.to_plain().into(),
-            mrp: if v.mrp.is_zero() { "".into() } else { v.mrp.to_plain().into() },
-            barcode: "".into(),
-            qty: "".into(),
-            cost: "".into(),
-            codes: codes_text(c, v.variant_id).into(),
+        .filter(|v| v.active && (!v.older() || v.on_hand.milli() > 0))
+        .map(|v| {
+            let older = v.older();
+            let date = since.get(&v.variant_id).map(|d| fmt::date_text(d)).unwrap_or_default();
+            let money = |m: Paise| -> slint::SharedString { if older { fmt::money_short(m) } else { m.to_plain().into() } };
+            VariantDraft {
+                id: v.variant_id as i32,
+                size: v.size.into(),
+                color: v.color.into(),
+                price: money(v.price),
+                mrp: if v.mrp.is_zero() { if older { "–".into() } else { "".into() } } else { money(v.mrp) },
+                codes: if older { "".into() } else { codes_text(c, v.variant_id).into() },
+                which: if older { format!("Older price, since {date}, sells until gone") } else { format!("Price now, since {date}") }.into(),
+                in_shop: v.on_hand.to_string().into(),
+                older,
+                ..Default::default()
+            }
         })
         .collect();
+    p.set_has_older(rows.iter().any(|r| r.older));
     f.set(rows);
     p.set_carried(if x.item.is_empty() { format!("{} was saved before names were made from your lists. Pick its item, and its model or design if it has one, to give it a name from them.", x.name).into() } else { "".into() });
     go(c, "product-new");
@@ -440,6 +462,10 @@ fn save_edit(c: &Shared, f: &Form, l: &Lists) {
     let mut sizes = Vec::new();
     let mut new = Vec::new();
     for (i, d) in f.data.borrow().iter().enumerate() {
+        // An older price is only listed here; its pieces keep it (PRD §28).
+        if d.older {
+            continue;
+        }
         let (price, mrp) = match (money(&d.price, "price", i + 1), money(&d.mrp, "MRP", i + 1)) {
             (Ok(a), Ok(b)) => (a, b),
             (Err(e), _) | (_, Err(e)) => return p.set_error(e.into()),
@@ -630,6 +656,9 @@ pub fn wire(ctx: &Shared) {
     p.on_remove_draft(move |i| {
         let mut rows = f.data.borrow().clone();
         let Some(row) = rows.get(i as usize).cloned() else { return };
+        if row.older {
+            return;
+        }
         if row.id > 0 {
             // Edit product: a size it has goes only when nothing has used it (the user,
             // 2026-11-24: a size added by mistake, such as one with no size).
@@ -640,6 +669,7 @@ pub fn wire(ctx: &Shared) {
             f.removed.borrow_mut().push(row.id as i64);
         }
         rows.remove(i as usize);
+        link(&mut rows);
         *f.data.borrow_mut() = rows.clone();
         f.drafts.set_vec(rows);
         c.ui().global::<Products>().set_error("".into());
