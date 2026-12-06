@@ -314,6 +314,27 @@ export global People {
     in-out property <int> ve-state: -1;
     in-out property <string> ve-notes;
     in property <[string]> ve-states;
+    // The same vendor twice (the user, 2026-12-06): the owner joins another record of this
+    // vendor into it; the Vendors page names the records that surely repeat.
+    in property <string> vendor-twice;
+    callback vj-open-now();
+    callback vj-search-changed(string);
+    callback vj-pick(int);
+    callback vj-join();
+    in-out property <bool> vj-open;
+    in-out property <string> vj-search;
+    in property <[ListRow]> vj-rows;
+    in property <string> vj-rows-title;
+    in-out property <bool> vj-confirm;
+    in property <string> vj-text;
+    in property <string> vj-warn;
+    // Delete vendor (owner; the user, 2026-12-06): asked first; one with records is kept,
+    // saying what it has.
+    callback vd-ask();
+    callback vd-delete();
+    in-out property <bool> vd-open;
+    in property <bool> vd-can;
+    in property <string> vd-text;
     callback save-terms();
     in-out property <bool> vt-open;
     in-out property <string> vt-credit;
@@ -370,6 +391,8 @@ component VendorDialog inherits Dialog {
         Muted { text: People.vh-terms; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
         if App.is-owner: Button { text: "Edit name and details…"; kind: "subtle"; clicked => { People.ve-open-now(); } }
         if App.is-owner: Button { text: "Edit terms…"; kind: "subtle"; clicked => { People.vt-open-now(); } }
+        if App.is-owner: Button { text: "Same vendor twice?…"; kind: "subtle"; clicked => { People.vj-open-now(); } }
+        if App.is-owner: Button { text: "Delete vendor…"; kind: "subtle"; has-icon: true; icon: Icons.trash; clicked => { People.vd-ask(); } }
     }
     HorizontalLayout {
         alignment: start;
@@ -437,6 +460,77 @@ component VendorEditDialog inherits Dialog {
         spacing: Theme.s2;
         Button { text: "Cancel"; kind: "subtle"; clicked => { People.ve-open = false; } }
         Button { text: "Save"; kind: "primary"; clicked => { People.ve-save(); } }
+    }
+}
+
+component JoinVendorDialog inherits Dialog {
+    title: "Same vendor twice?";
+    dialog-width: 640px;
+    close => { People.vj-open = false; }
+    Muted { text: "Choose the other record of " + People.vh-title + ". Its vendor bills, goods sent back, payments, and old dues move to " + People.vh-title + ", and the other record goes."; wrap: word-wrap; }
+    Field { label: "Find the other record"; placeholder: "Part of the vendor's name"; text <=> People.vj-search; init => { self.focus-input(); } edited(t) => { People.vj-search-changed(t); } }
+    if People.vj-rows-title != "": Text { text: People.vj-rows-title; font-size: Theme.fs-small; font-weight: 600; color: Theme.text-secondary; }
+    for r in People.vj-rows: Rectangle {
+        height: 56px;
+        RowButton {
+            width: parent.width;
+            height: parent.height;
+            label: "Join " + r.title + " into " + People.vh-title + ". " + r.sub + (r.tag != "" ? ", " + r.tag : "") + (r.c != "" ? ", " + r.c : "");
+            clicked => { People.vj-pick(r.id); }
+        }
+        HorizontalLayout {
+            padding-left: Theme.s2;
+            padding-right: Theme.s2;
+            spacing: Theme.s3;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Td { text: r.title; font-weight: 600; overflow: elide; }
+                if r.sub != "": Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+            }
+            if r.tag != "": VerticalLayout { alignment: center; Pill { text: r.tag; kind: "warning"; } }
+            Td { text: r.c; horizontal-alignment: right; vertical-alignment: center; }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+    }
+    if People.vj-rows.length == 0: Muted { text: People.vj-search == "" ? "No other vendor looks the same. Type part of the other record's name to find it." : "No other vendor has that in its name."; wrap: word-wrap; }
+    if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+    HorizontalLayout {
+        alignment: end;
+        Button { text: "Close"; kind: "subtle"; clicked => { People.vj-open = false; } }
+    }
+}
+
+component JoinVendorConfirm inherits Dialog {
+    title: "Join these two?";
+    dialog-width: 560px;
+    close => { People.vj-confirm = false; }
+    Text { text: People.vj-text; color: Theme.text-primary; wrap: word-wrap; }
+    if People.vj-warn != "": Banner { kind: "warning"; text: People.vj-warn; }
+    Muted { text: "This cannot be undone. It is recorded in the activity log."; }
+    if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        alignment: end;
+        Button { text: "Not now"; kind: "subtle"; clicked => { People.vj-confirm = false; } }
+        Button { text: "Join them"; kind: "primary"; clicked => { People.vj-join(); } }
+    }
+}
+
+component DeleteVendorDialog inherits Dialog {
+    title: People.vd-can ? "Delete this vendor?" : "This vendor is kept";
+    dialog-width: 560px;
+    close => { People.vd-open = false; }
+    Text { text: People.vd-text; color: Theme.text-primary; wrap: word-wrap; }
+    if People.vd-can: Muted { text: "This cannot be undone. It is recorded in the activity log."; }
+    if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        alignment: end;
+        if People.vd-can: Button { text: "Keep it"; kind: "subtle"; clicked => { People.vd-open = false; } }
+        if People.vd-can: Button { text: "Delete vendor"; kind: "danger"; has-icon: true; icon: Icons.trash; clicked => { People.vd-delete(); } }
+        if !People.vd-can: Button { text: "Close"; kind: "subtle"; clicked => { People.vd-open = false; } }
+        if !People.vd-can: Button { text: "Same vendor twice?…"; clicked => { People.vd-open = false; People.vj-open-now(); } }
     }
 }
 
@@ -806,6 +900,7 @@ export component VendorsPage inherits Rectangle {
             SectionTitle { text: "Vendors"; horizontal-stretch: 1; }
             Muted { text: People.vendor-total; horizontal-alignment: right; }
         }
+        if App.is-owner && People.vendor-twice != "": Banner { kind: "warning"; title: "The same vendor twice"; text: People.vendor-twice; }
         ListTable {
             vertical-stretch: 2;
             rows: People.vendors;
@@ -832,6 +927,12 @@ export component VendorsPage inherits Rectangle {
     if People.vt-open: TermsDialog { }
 
     if People.ve-open: VendorEditDialog { }
+
+    if People.vj-open: JoinVendorDialog { }
+
+    if People.vj-confirm: JoinVendorConfirm { }
+
+    if People.vd-open: DeleteVendorDialog { }
 
     if People.st-open: StatementDialog { }
 

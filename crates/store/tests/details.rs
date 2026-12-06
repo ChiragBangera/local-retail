@@ -795,3 +795,47 @@ fn the_item_tree_holds_through_merges_and_edits() {
     // A sub-item needs its item on the list first.
     assert!(invalid(s.add_detail_value(&owner, Detail::SubItem("Lungi".into()), "Checked")).contains("Pick the item first"));
 }
+
+#[test]
+fn search_finds_any_words_in_any_order_and_every_size() {
+    let (mut s, owner) = shop();
+    s.add_detail_value(&owner, Detail::Item, "Jeans").unwrap();
+    s.add_detail_value(&owner, Detail::Brand, "Denimo").unwrap();
+    s.add_detail_value(&owner, Detail::Model("Denimo".into()), "35000").unwrap();
+    let sizes = ["28", "30", "32", "34", "36", "38", "40", "42", "44"];
+    for z in sizes {
+        s.add_detail_value(&owner, Detail::Size, z).unwrap();
+    }
+    s.add_detail_kind(&owner, "Fit").unwrap();
+    s.add_detail_value(&owner, Detail::Other("Fit".into()), "Slim").unwrap();
+    let mut jeans = input("Jeans", "35000", "Denimo", "Menswear", "", &[]);
+    jeans.attributes = vec![("Fit".into(), "Slim".into())];
+    jeans.variants = sizes
+        .iter()
+        .flat_map(|z| ["Teal", "White", "Black"].map(|c| VariantInput { size: (*z).into(), color: c.into(), price: Paise::from_rupees(1_999), ..Default::default() }))
+        .collect();
+    s.create_product(&owner, &jeans).unwrap();
+
+    // Every size and colour, more than the twenty the vendor bill showed before, in size order.
+    let all = s.search_variants("denimo", 300).unwrap();
+    assert_eq!(all.len(), 27);
+    assert_eq!((all[0].size.as_str(), all[26].size.as_str()), ("28", "44"));
+
+    // Any words in any order: brand, item, model or part of it, section, size, colour, and
+    // the owner's own details.
+    for q in ["denimo 40", "40 jeans", "jeans 35000 40", "MENSWEAR 40 jeans", "slim 40", "500 40"] {
+        let found = s.search_variants(q, 300).unwrap();
+        assert_eq!(found.len(), 3, "{q}");
+        assert!(found.iter().all(|v| v.size == "40"), "{q}");
+    }
+    assert_eq!(s.search_variants("white 40 denimo", 300).unwrap().len(), 1);
+
+    // A word of one or two letters or digits is the start of a word: "a" finds Anarkali,
+    // not every Biba (whose name ends in a); "4" finds 40 and 42 and 44, not 34.
+    let a = s.search_variants("biba a", 300).unwrap();
+    assert_eq!(a.iter().map(|v| v.product_name.to_lowercase()).collect::<Vec<_>>(), ["biba kurti anarkali"]);
+    assert_eq!(s.search_variants("denimo teal 4", 300).unwrap().len(), 3);
+    // Words are kept whole: a T-shirt is not every shirt with a word starting with t.
+    assert_eq!(s.search_variants("t-shirt", 300).unwrap().len(), 1);
+    assert!(s.search_variants("100%", 300).unwrap().is_empty(), "% is a letter typed, not 'anything'");
+}

@@ -216,13 +216,14 @@ impl Store {
         let key = |r: &Row| match kind {
             PartyKind::Customers if !r.phone.is_empty() => format!("mobile {}", r.phone),
             PartyKind::Vendors if !r.gstin.is_empty() => format!("GSTIN {}", r.gstin),
+            PartyKind::Vendors => format!("name {}", crate::same_vendor::name_key(&r.name)),
             _ => format!("name {}", detail_key(&r.name)),
         };
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
         for r in &out {
             let mut keys = vec![key(r)];
             if kind == PartyKind::Vendors {
-                keys.push(format!("name {}", detail_key(&r.name)));
+                keys.push(format!("name {}", crate::same_vendor::name_key(&r.name)));
             }
             keys.dedup();
             for k in keys {
@@ -249,14 +250,8 @@ impl Store {
                     let found = st.query_map([], |x| Ok((x.get::<_, String>(0)?, x.get::<_, String>(1)?)))?.filter_map(Result::ok).find(|(n, _)| detail_key(n) == detail_key(&r.name));
                     found
                 }
-                PartyKind::Vendors => {
-                    let mut st = self.conn().prepare("SELECT name, gstin FROM vendors")?;
-                    let found = st
-                        .query_map([], |x| Ok((x.get::<_, String>(0)?, x.get::<_, String>(1)?)))?
-                        .filter_map(Result::ok)
-                        .find(|(n, g)| detail_key(n) == detail_key(&r.name) || (!r.gstin.is_empty() && g.eq_ignore_ascii_case(&r.gstin)));
-                    found
-                }
+                // The same rule as adding one by hand (`same_vendor`).
+                PartyKind::Vendors => self.vendor_already(&r.name, &r.gstin, None)?.map(|(v, _)| (v.name, v.gstin)),
             };
             match existing {
                 Some((name, _)) => {

@@ -201,6 +201,21 @@ pub struct ProductSummary {
     pub reorder_level: i64,
 }
 
+/// What item search looks in (`p` the product, `v` its size and colour), lower case.
+const SEARCH_HAY: &str = "lower(
+    p.name || ' ' || p.brand || ' ' || p.item || ' ' || p.sub_item || ' ' || p.model || ' ' ||
+    p.department || ' ' || p.category || ' ' || v.sku || ' ' || v.size || ' ' || v.color || ' ' ||
+    COALESCE((SELECT group_concat(j.value, ' ') FROM json_each(CASE WHEN json_valid(p.attributes) THEN p.attributes ELSE '{}' END) j), ''))";
+
+/// `SEARCH_HAY` once as written and once with - / . , ( ) as spaces, so "t-shirt" is found
+/// as typed and "40" at the start of a word in "K-40/2".
+const SEARCH_SPACED: &str = "' ' || h || ' ' || replace(replace(replace(replace(replace(replace(h, '-', ' '), '/', ' '), '.', ' '), ',', ' '), '(', ' '), ')', ' ') || ' '";
+
+/// The words of an item search, lower case, at most eight.
+fn search_words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_lowercase).take(8).collect()
+}
+
 const VARIANT_SELECT: &str = "
     SELECT v.id, p.id, p.name, p.brand, p.kind, v.size, v.color, v.sku,
            COALESCE((SELECT code FROM barcodes b WHERE b.variant_id = v.id ORDER BY b.rowid LIMIT 1), ''),
@@ -444,19 +459,31 @@ impl Store {
             .optional()?)
     }
 
-    /// Name/brand/SKU/colour search; every word must match somewhere.
+    /// Items for the words typed, in any order: every word must be found in the item's
+    /// brand, item, sub-item, model, section, category, size, colour, SKU, or one of the
+    /// owner's own details (2026-12-06: "search by anything or any combination, till
+    /// size"). A word of one or two letters or digits (M, XL, 40) is looked for at the start
+    /// of a word, so "jeans m" does not bring every name with an m in it; a longer word
+    /// anywhere, so part of a model number finds it.
     pub fn search_variants(&self, text: &str, limit: i64) -> StoreResult<Vec<VariantInfo>> {
-        let words: Vec<String> = text.split_whitespace().map(|w| format!("%{}%", w.to_lowercase())).take(5).collect();
-        let mut sql = format!("{VARIANT_SELECT} WHERE v.active = 1 AND p.active = 1");
-        for i in 0..words.len() {
-            sql.push_str(&format!(
-                " AND lower(p.name || ' ' || p.brand || ' ' || v.sku || ' ' || v.size || ' ' || v.color || ' ' || p.category) LIKE ?{}",
-                i + 1
-            ));
+        let words = search_words(text);
+        let mut sql = format!(
+            "WITH said AS MATERIALIZED (
+                 SELECT v.id AS vid, {SEARCH_HAY} AS h
+                 FROM variants v JOIN products p ON p.id = v.product_id
+                 WHERE v.active = 1 AND p.active = 1),
+             hay AS MATERIALIZED (SELECT vid, {SEARCH_SPACED} AS t FROM said)
+             {VARIANT_SELECT} WHERE v.id IN (SELECT vid FROM hay WHERE 1"
+        );
+        let mut likes = Vec::new();
+        for w in &words {
+            let w = w.replace('\\', "\\\\").replace('%', "\\%");
+            likes.push(if w.chars().count() <= 2 { format!("% {w}%") } else { format!("%{w}%") });
+            sql.push_str(&format!(" AND t LIKE ?{} ESCAPE '\\'", likes.len()));
         }
-        sql.push_str(&format!(" ORDER BY p.name, v.size, v.color LIMIT {}", limit.clamp(1, 500)));
+        sql.push_str(&format!(") ORDER BY p.name, v.size, v.color LIMIT {}", limit.clamp(1, 1000)));
         let mut st = self.conn().prepare(&sql)?;
-        let rows = st.query_map(rusqlite::params_from_iter(words.iter()), map_variant)?;
+        let rows = st.query_map(rusqlite::params_from_iter(likes.iter()), map_variant)?;
         let mut found: Vec<VariantInfo> = rows.collect::<Result<_, _>>()?;
         // Sizes in the order they are worn (M, L, XL), as everywhere else.
         let key = |v: &VariantInfo| crate::details::size_order(&v.size.trim().to_lowercase());

@@ -2447,6 +2447,20 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             // The New vendor window on the vendor bill, its state box searchable (LR_PICK).
             ui.global::<crate::Stock>().set_vendor_open(true);
         }
+        ("stock-new", "samevendor") | ("stock-new", "alikevendor") => {
+            // The same vendor typed again: refused with the one to use (its GSTIN), or a name
+            // a letter or two from another's, asked about once.
+            let s = ui.global::<crate::Stock>();
+            s.set_vendor_open(true);
+            if extra == "samevendor" {
+                s.set_v_name("Metro Apparels".into());
+                s.set_v_gstin("29BBBBB0000B1ZP".into());
+            } else {
+                s.set_v_name("Kanchi Silk Weaver".into());
+                s.set_v_state(retail_store::setup::STATES.iter().position(|(c, _)| *c == "33").map(|i| i as i32).unwrap_or(-1));
+            }
+            s.invoke_save_vendor();
+        }
         ("onboarding", "gst") | ("onboarding", "nogst") => {
             // Shop setup's GST step: the state where the shop is (LR_PICK opens its list).
             let ob = ui.global::<crate::Onboard>();
@@ -2982,6 +2996,27 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 st.invoke_review();
             }
         }
+        ("stock-new", "found") | ("stock-new", "sizes") => {
+            // A search on the vendor bill lists each item once, set apart from the bill under
+            // it; with "sizes", Which sizes for the first item, one ticked and one on the bill.
+            let st = ui.global::<crate::Stock>();
+            st.invoke_new_bill();
+            st.set_vendor_index(0);
+            st.set_supplier_no("MAW-2611-051".into());
+            let vid = ctx.store.borrow().search_variants("kurti mustard l", 1).ok().and_then(|v| v.first().map(|x| x.variant_id));
+            if let Some(vid) = vid {
+                st.invoke_add_item(vid as i32);
+                st.invoke_edit_line(0, "qty".into(), "6".into());
+                st.invoke_edit_line(0, "rate".into(), "520".into());
+            }
+            let words = if extra == "sizes" { "kurti" } else { "demo" };
+            st.set_search(words.into());
+            st.invoke_search_changed(words.into());
+            if extra == "sizes" {
+                st.invoke_pick_item(0);
+                st.invoke_sz_set(0, true);
+            }
+        }
         ("stock-new", "tags") => {
             // How each line's pieces are tagged (PRD §7.3a): our tag on one, their QR code on
             // another, and nothing chosen on the third, which Check and add to stock names.
@@ -3041,6 +3076,47 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                     p.invoke_ve_open_now();
                 }
             }
+        }
+        ("vendors", "twice") | ("vendors", "join") | ("vendors", "joinask") => {
+            // Two records of one vendor made before the check (as a shop that used 1.0.18 and
+            // earlier may have): the notice on Vendors, Same vendor twice?, and its question.
+            let metro = ctx.store.borrow().vendors("Metro").ok().and_then(|v| v.first().map(|x| x.id));
+            let Some(metro) = metro else { return };
+            let dup = {
+                let st = ctx.store.borrow();
+                let _ = st.conn().execute(
+                    "INSERT INTO vendors(name, phone, state_code, gstin, created_at) VALUES ('METRO APPAREL WHOLSALE', '9800000011', '29', '29BBBBB0000B1ZP', '2026-11-02 11:00:00')",
+                    [],
+                );
+                st.conn().last_insert_rowid()
+            };
+            let owner = ctx.actor();
+            let _ = ctx.store.borrow_mut().add_opening_balance(&owner, "vendor", dup, retail_domain::Paise::from_rupees(3_150), "2025 khata");
+            crate::people::refresh_vendors_pub(ctx);
+            let p = ui.global::<crate::People>();
+            if extra != "twice" {
+                p.invoke_open_vendor(metro as i32);
+                p.invoke_vj_open_now();
+                if extra == "joinask" {
+                    p.invoke_vj_pick(dup as i32);
+                }
+            }
+        }
+        ("vendors", "delete") | ("vendors", "deletekept") => {
+            // Delete vendor: one added by mistake is asked about; one with bills is kept,
+            // saying why.
+            let id = if extra == "delete" {
+                let owner = ctx.actor();
+                let input = retail_store::parties::VendorInput { name: "Sri Ganesh Textiles".into(), state_code: "29".into(), ..Default::default() };
+                ctx.store.borrow_mut().save_vendor(&owner, None, &input).ok()
+            } else {
+                ctx.store.borrow().vendors("Metro").ok().and_then(|v| v.first().map(|x| x.id))
+            };
+            let Some(id) = id else { return };
+            crate::people::refresh_vendors_pub(ctx);
+            let p = ui.global::<crate::People>();
+            p.invoke_open_vendor(id as i32);
+            p.invoke_vd_ask();
         }
         ("vendors", "statement") => {
             let metro = ctx.store.borrow().vendors("Metro").ok().and_then(|v| v.first().map(|x| x.id));

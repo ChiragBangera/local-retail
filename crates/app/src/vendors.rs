@@ -15,6 +15,48 @@ use crate::{People, Shared, fmt};
 
 thread_local! {
     static OPEN: Cell<i64> = const { Cell::new(0) };
+    /// The other record picked to join into the open vendor.
+    static OTHER: Cell<i64> = const { Cell::new(0) };
+}
+
+/// "Karnataka · GSTIN 29… · 98…", under a vendor's name.
+fn vendor_sub(v: &retail_store::parties::Vendor) -> String {
+    [retail_store::setup::state_name(&v.state_code).to_string(), if v.gstin.is_empty() { String::new() } else { format!("GSTIN {}", v.gstin) }, v.phone.clone()]
+        .into_iter()
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn join_row(v: &retail_store::parties::Vendor, why: &str) -> crate::ListRow {
+    crate::ListRow {
+        id: v.id as i32,
+        title: v.name.clone().into(),
+        sub: vendor_sub(v).into(),
+        c: format!("You owe {}", v.payable.format_inr()).into(),
+        tag: why.into(),
+        ..Default::default()
+    }
+}
+
+/// The rows of Same vendor twice?: the vendors that look the same, or those found by name.
+fn join_rows(ctx: &Shared, search: &str) {
+    let id = OPEN.with(|o| o.get());
+    let store = ctx.store.borrow();
+    let (title, rows) = if search.trim().chars().count() < 2 {
+        let found = store.same_vendor_suggestions(id).unwrap_or_default();
+        let rows: Vec<_> = found.iter().map(|(v, why)| join_row(v, why.words())).collect();
+        (if rows.is_empty() { "" } else { "Looks the same" }, rows)
+    } else {
+        let found = store.vendors(search).unwrap_or_default();
+        let rows: Vec<_> = found.iter().filter(|v| v.id != id).take(8).map(|v| join_row(v, "")).collect();
+        (if rows.is_empty() { "" } else { "Found" }, rows)
+    };
+    drop(store);
+    let ui = ctx.ui();
+    let p = ui.global::<People>();
+    p.set_vj_rows_title(title.into());
+    p.set_vj_rows(fmt::model(rows));
 }
 
 /// The period picked: the last 12 months, this financial year, or everything.
@@ -125,6 +167,119 @@ pub fn wire(ctx: &Shared) {
                 refresh_vendor(&c);
                 crate::people::refresh_vendors_pub(&c);
                 c.toast("Vendor saved", "success");
+            }
+            Err(e) => p.set_dialog_error(e.to_string().into()),
+        }
+    });
+    // Same vendor twice? (the user, 2026-12-06): another record of this vendor joins it.
+    let c = ctx.clone();
+    p.on_vj_open_now(move || {
+        let ui = c.ui();
+        let p = ui.global::<People>();
+        p.set_vj_search("".into());
+        p.set_dialog_error("".into());
+        join_rows(&c, "");
+        p.set_vj_open(true);
+    });
+    let c = ctx.clone();
+    p.on_vj_search_changed(move |t| join_rows(&c, &t));
+    let c = ctx.clone();
+    p.on_vj_pick(move |other| {
+        let id = OPEN.with(|o| o.get());
+        let other = other as i64;
+        let store = c.store.borrow();
+        let (Ok(keep), Ok(o), Ok(rec)) = (store.vendor(id), store.vendor(other), store.vendor_records(other)) else { return };
+        let twice = store.bill_numbers_on_both(id, other).unwrap_or_default();
+        drop(store);
+        OTHER.with(|x| x.set(other));
+        let mut has = vec![fmt::plural(rec.bills, "vendor bill", "vendor bills")];
+        if rec.drafts > 0 {
+            has.push(fmt::plural(rec.drafts, "draft", "drafts"));
+        }
+        if rec.returns > 0 {
+            has.push(fmt::plural(rec.returns, "return", "returns"));
+        }
+        has.push(fmt::plural(rec.payments, "payment", "payments"));
+        let text = format!(
+            "{} ({}, you owe {}) joins {}. Its vendor bills, goods sent back, payments, old dues, and item codes become {}'s, and its record goes. What you owe adds up the same: {}.",
+            o.name,
+            has.join(", "),
+            rec.payable.format_inr(),
+            keep.name,
+            keep.name,
+            (keep.payable + rec.payable).format_inr()
+        );
+        let warn = match twice.as_slice() {
+            [] => String::new(),
+            [n] => format!("Both have a bill numbered {n}. It may be one bill entered twice: look at both after joining."),
+            many => format!("Both have bills numbered {}. They may be bills entered twice: look at them after joining.", many.join(", ")),
+        };
+        let ui = c.ui();
+        let p = ui.global::<People>();
+        p.set_vj_text(text.into());
+        p.set_vj_warn(warn.into());
+        p.set_dialog_error("".into());
+        p.set_vj_confirm(true);
+    });
+    let c = ctx.clone();
+    p.on_vj_join(move || {
+        let (id, other) = (OPEN.with(|o| o.get()), OTHER.with(|x| x.get()));
+        let user = c.actor();
+        let r = c.store.borrow_mut().join_vendors(&user, id, other);
+        let ui = c.ui();
+        let p = ui.global::<People>();
+        match r {
+            Ok(()) => {
+                p.set_vj_confirm(false);
+                p.set_vj_open(false);
+                refresh_vendor(&c);
+                crate::people::refresh_vendors_pub(&c);
+                c.toast("Joined into one vendor", "success");
+            }
+            Err(e) => p.set_dialog_error(e.to_string().into()),
+        }
+    });
+    // Delete vendor (the user, 2026-12-06): one added by mistake goes, after a question; one
+    // with records is kept, saying what it has.
+    let c = ctx.clone();
+    p.on_vd_ask(move || {
+        let id = OPEN.with(|o| o.get());
+        let store = c.store.borrow();
+        let (Ok(v), Ok(has)) = (store.vendor(id), store.vendor_in_use(id)) else { return };
+        drop(store);
+        let text = if has.is_empty() {
+            format!("{} has no vendor bills, payments, or dues. Its record goes, and it is no longer in the list of vendors.", v.name)
+        } else {
+            let list = match has.as_slice() {
+                [one] => one.clone(),
+                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+                [] => String::new(),
+            };
+            format!(
+                "{} has {list}. A vendor's bills, payments, and dues stay for your books and GST, so it cannot be deleted. If it is another vendor's record twice, join the two with Same vendor twice?",
+                v.name
+            )
+        };
+        let ui = c.ui();
+        let p = ui.global::<People>();
+        p.set_vd_text(text.into());
+        p.set_vd_can(has.is_empty());
+        p.set_dialog_error("".into());
+        p.set_vd_open(true);
+    });
+    let c = ctx.clone();
+    p.on_vd_delete(move || {
+        let id = OPEN.with(|o| o.get());
+        let user = c.actor();
+        let r = c.store.borrow_mut().delete_vendor(&user, id);
+        let ui = c.ui();
+        let p = ui.global::<People>();
+        match r {
+            Ok(()) => {
+                p.set_vd_open(false);
+                p.set_vh_open(false);
+                crate::people::refresh_vendors_pub(&c);
+                c.toast("Vendor deleted", "success");
             }
             Err(e) => p.set_dialog_error(e.to_string().into()),
         }

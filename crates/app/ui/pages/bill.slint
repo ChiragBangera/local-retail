@@ -1,6 +1,6 @@
 // Counter billing workbench (UI foundation §6.2): scan/search, bill lines, checkout.
 
-import { ScrollView, LineEdit } from "std-widgets.slint";
+import { ScrollView, ListView, LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { TextBox, Button, IconButton, Field, Select, Segmented, Check, CheckChip, SuggestField, Suggestion, Banner, Pill, Muted, Icons, Icon, Divider, VDivider, Panel, EmptyState, Th, Td, Dialog, PageTitle, Nav } from "../components.slint";
 import { App, Choice, ListRow } from "../state.slint";
@@ -617,8 +617,15 @@ export component BillPage inherits Rectangle {
                             Th { text: "Price"; width: 110px; horizontal-alignment: right; }
                         }
                         Divider { }
-                        ScrollView {
-                            VerticalLayout {
+                        // Every item found, drawn as it scrolls into view; the row ↓ ↑ are on
+                        // stays in view.
+                        ListView {
+                                property <int> at: Bill.result-index;
+                                changed at => {
+                                    if (self.at >= 0) {
+                                        self.content-y = max(min(self.content-y, -self.at * 52px), -(self.at + 1) * 52px + self.visible-height);
+                                    }
+                                }
                                 for r[i] in Bill.results: Rectangle {
                                     height: 52px;
                                     background: i == Bill.result-index ? Theme.accent-soft : rt.has-hover ? Theme.surface-hover : transparent;
@@ -639,7 +646,6 @@ export component BillPage inherits Rectangle {
                                         Td { text: r.price; width: 110px; horizontal-alignment: right; }
                                     }
                                 }
-                            }
                         }
                     }
                     if Bill.results.length == 0 && Bill.rows.length == 0: EmptyState {

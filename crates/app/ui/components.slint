@@ -1589,6 +1589,19 @@ export component Panel inherits Rectangle {
     border-radius: Theme.radius-lg;
 }
 
+// The items a search box found, set apart from the page under it (the user, 2026-12-06: on
+// the shop's screen nothing showed where the list ended and the bill began): a strong edge
+// and the one shadow level of lists that open from a box (UI/UX foundation §7.7).
+export component ResultsBox inherits Rectangle {
+    background: Theme.surface;
+    border-width: Theme.border-width;
+    border-color: Theme.border-strong;
+    border-radius: Theme.radius-lg;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: #00000026;
+    drop-shadow-offset-y: 2px;
+}
+
 export component EmptyState inherits VerticalLayout {
     in property <image> icon: Icons.info;
     in property <string> title;

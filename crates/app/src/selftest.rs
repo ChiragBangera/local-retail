@@ -2565,8 +2565,16 @@ fn keyboard_moves(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Ve
     let found = s.get_results().row_count();
     key(Key::DownArrow);
     key(Key::Return);
-    check(found >= 2 && s.get_lines().row_count() == 1 && s.get_supplier_no() == "K-7", &format!("Enter goes from the bill number past the dates to the items, and ↓ Enter adds the item found ({found} found)"), f);
-    key(Key::DownArrow);
+    // An item with several sizes asks which: Enter there puts on the size ↑ ↓ are on, and the
+    // keyboard goes to its quantity; one size goes on at once and the keyboard stays.
+    let asked = s.get_sz_open();
+    if asked {
+        key(Key::Return);
+    }
+    check(found >= 1 && s.get_lines().row_count() == 1 && !s.get_sz_open() && s.get_supplier_no() == "K-7", &format!("Enter goes from the bill number past the dates to the items, and ↓ Enter adds the item found ({found} found, sizes asked {asked})"), f);
+    if !asked {
+        key(Key::DownArrow);
+    }
     typ("4");
     key(Key::Return);
     typ("300");
@@ -4210,6 +4218,48 @@ fn piece_barcodes(c: &Shared, f: &mut Vec<String>) {
     let Ok(v) = made else { return check(false, &format!("Jockey US 20 made ({:?})", made.err()), f) };
     let (m, l) = (v[0].clone(), v[1].clone());
     let _ = c.store.borrow_mut().attach_barcode(&owner, l.variant_id, "8901000000505");
+
+    // A model number typed in digits is searched like words (the user, 2026-12-06); a long
+    // run of digits waits for its Enter as a barcode.
+    s.invoke_new_bill();
+    s.set_vendor_index(0);
+    s.invoke_search_changed("20".into());
+    let found = |s: &Stock| (0..s.get_results().row_count()).filter_map(|i| s.get_results().row_data(i).map(|r| (i, r))).find(|(_, r)| r.name.contains("US 20"));
+    let row = found(&s);
+    check(
+        row.as_ref().is_some_and(|(_, r)| r.sizes == 2 && r.detail == "2 sizes: M, L") && s.get_not_found().is_empty(),
+        &format!("typing the model number 20 finds Jockey US 20 once, with its two sizes ({:?})", row.as_ref().map(|(_, r)| r.detail.to_string())),
+        f,
+    );
+
+    // Choosing it asks which sizes are on their bill (the user, 2026-12-06: searching again for
+    // each size was slow): the ones ticked go on, then Add all puts on the rest.
+    if let Some((i, _)) = row {
+        s.invoke_pick_item(i as i32);
+        check(s.get_sz_open() && s.get_sz_rows().row_count() == 2 && s.get_sz_new() == 2, "an item with two sizes opens Which sizes with both", f);
+        s.invoke_sz_set(1, true);
+        check(s.get_sz_ticked() == 1, "ticking L counts one ticked", f);
+        s.invoke_sz_add(false);
+        let names = |s: &Stock| (0..s.get_lines().row_count()).filter_map(|i| s.get_lines().row_data(i)).map(|l| l.detail.to_string()).collect::<Vec<_>>();
+        check(!s.get_sz_open() && s.get_lines().row_count() == 1 && s.get_search().is_empty(), &format!("Add puts the ticked size on the bill and empties the search ({:?})", names(&s)), f);
+        s.invoke_search_changed("jockey 20".into());
+        s.invoke_pick_item(0);
+        let l_on = s.get_sz_rows().row_data(1).is_some_and(|r| r.on_bill) && s.get_sz_new() == 1;
+        check(l_on, "chosen again, L says it is on the bill already and Add all counts only M", f);
+        s.invoke_sz_add(true);
+        check(s.get_lines().row_count() == 2, &format!("Add all puts on the size not on the bill yet ({:?})", names(&s)), f);
+        let qty_l = s.get_lines().iter().find(|l| l.detail.starts_with("Size L ")).map(|l| l.qty.to_string());
+        check(qty_l.as_deref() == Some("1"), &format!("and leaves L's line as it was ({qty_l:?})"), f);
+        s.invoke_search_changed("jockey 20 l".into());
+        check(s.get_results().row_count() == 1 && s.get_results().row_data(0).is_some_and(|r| r.sizes == 1), "words down to one size list it as that size, to add at once", f);
+    }
+    s.invoke_search_changed("89010000".into());
+    check(s.get_results().row_count() == 0, "eight digits are a barcode being scanned, not searched", f);
+    let b = ui.global::<crate::Bill>();
+    b.invoke_search_changed("20".into());
+    let on_bill = (0..b.get_results().row_count()).filter_map(|i| b.get_results().row_data(i)).filter(|r| r.name.contains("US 20")).count();
+    check(on_bill == 2 && b.get_result_index() == -1, &format!("New bill finds it too, with no row chosen so Enter still scans ({on_bill}, {})", b.get_result_index()), f);
+    b.invoke_search_changed("".into());
 
     s.invoke_new_bill();
     s.set_vendor_index(0);

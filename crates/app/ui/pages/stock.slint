@@ -2,7 +2,7 @@
 
 import { ScrollView, ListView, LineEdit, CheckBox } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { TextBox, DateField, Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, CountButton, RowButton } from "../components.slint";
+import { TextBox, DateField, Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, ResultsBox, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, CountButton, RowButton, ListCheck } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { SearchRow } from "bill.slint";
 
@@ -18,6 +18,25 @@ export struct PurchaseRow {
     // Photos and PDFs kept with it: "Attached", "2 attached", or empty.
     files: int,
     files-text: string,
+}
+
+// An item found on the vendor bill: one row for each item, whose sizes are chosen after
+// (`sizes` above 1), or one size and colour that goes straight on (the user, 2026-12-06:
+// searching again for each size was slow).
+export struct ItemFound {
+    name: string,
+    detail: string,
+    stock: string,
+    sizes: int,
+}
+
+// One size and colour in Which sizes, ticked to go on the bill.
+export struct SizePick {
+    size: string,
+    detail: string,
+    stock: string,
+    on-bill: bool,
+    ticked: bool,
 }
 
 // A photo or PDF of the vendor's bill (PRD §9.3). `id` is the kept file's; a file attached on
@@ -122,9 +141,30 @@ export global Stock {
     in-out property <string> round-off;
     in-out property <string> notes;
     in-out property <string> search;
-    in property <[SearchRow]> results;
+    in property <[ItemFound]> results;
+    // What the list of items found is: how many, and that one is chosen to add or to pick its
+    // sizes; or that it shows only the first ones.
+    in property <string> results-heading;
     // The result ↓ ↑ are on, which Enter adds; -1 for none.
     in-out property <int> result-index: -1;
+    // An item found clicked (its place in the list): one size goes on the bill, several open
+    // Which sizes.
+    callback pick-item(int);
+    // Which sizes: the item's sizes and colours found, each ticked or not; the row ↑ ↓ are
+    // on; how many are ticked, and how many are not on the bill yet (Add all).
+    in-out property <bool> sz-open;
+    in property <string> sz-title;
+    in property <string> sz-item;
+    in property <[SizePick]> sz-rows;
+    in-out property <int> sz-index;
+    in property <int> sz-ticked;
+    in property <int> sz-new;
+    callback sz-set(int, bool);
+    // Puts the ticked ones on the bill (the one ↑ ↓ are on when none is ticked), or every one
+    // not on it yet.
+    callback sz-add(bool);
+    // The line whose quantity takes the keyboard when it is drawn; -1 for none.
+    in-out property <int> focus-qty: -1;
     in property <[StockLine]> lines;
     in property <string> taxable;
     in property <string> gst;
@@ -173,8 +213,14 @@ export global Stock {
     in-out property <string> v-gstin;
     in-out property <int> v-state: -1;
     in property <[string]> states;
-    in property <string> v-error;
+    in-out property <string> v-error;
+    // A vendor already in the shop that the one typed would repeat (refused), or whose name is
+    // a letter or two from it (asked about once): the dialog offers to use that one instead.
+    in-out property <string> v-warn;
+    in-out property <int> v-same-id: -1;
+    in-out property <string> v-same-name;
     callback save-vendor();
+    callback use-vendor(int);
     // Review dialog
     in-out property <bool> review-open;
     in property <string> review-text;
@@ -483,7 +529,7 @@ export component StockEditPage inherits Rectangle {
         HorizontalLayout {
             spacing: Theme.s3;
             Select { label: "Vendor"; options: Stock.vendors; current-index <=> Stock.vendor-index; horizontal-stretch: 2; }
-            VerticalLayout { alignment: end; Button { text: "New vendor"; has-icon: true; icon: Icons.plus; clicked => { Stock.vendor-open = true; } } }
+            VerticalLayout { alignment: end; Button { text: "New vendor"; has-icon: true; icon: Icons.plus; clicked => { Stock.v-error = ""; Stock.v-warn = ""; Stock.v-same-id = -1; Stock.vendor-open = true; } } }
             // Enter goes from box to box: bill number, the two dates, then the items (Nav).
             supno := Field {
                 label: "Their bill number (needed)";
@@ -527,7 +573,7 @@ export component StockEditPage inherits Rectangle {
                 }
                 accepted(t) => {
                     if (Stock.result-index >= 0 && Stock.result-index < Stock.results.length) {
-                        Stock.add-item(Stock.results[Stock.result-index].id);
+                        Stock.pick-item(Stock.result-index);
                     } else {
                         Stock.scan(t);
                     }
@@ -547,25 +593,52 @@ export component StockEditPage inherits Rectangle {
             }
             VerticalLayout { alignment: center; Button { text: "Add new item"; kind: "primary"; clicked => { Stock.add-new-item(); } } }
         }
-        if Stock.results.length > 0: Panel {
-            max-height: 220px;
-            ScrollView {
-                VerticalLayout {
+        if Stock.results.length > 0: ResultsBox {
+            VerticalLayout {
+                padding: Theme.border-width;
+                HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    spacing: Theme.s3;
+                    height: 36px * Theme.scale;
+                    Th { text: Stock.results-heading; horizontal-stretch: 1; }
+                    Th { text: "In stock"; width: 100px; horizontal-alignment: right; }
+                }
+                Divider { }
+                // Every item found, drawn as it scrolls into view (a word like "jeans" finds
+                // hundreds of sizes).
+                ListView {
+                    property <length> row-h: 44px * Theme.scale;
+                    property <int> at: Stock.result-index;
+                    // Four rows, three with bigger text, so a line of the bill stays in view.
+                    height: min(Stock.results.length * self.row-h, (Theme.scale > 1.05 ? 3 : 4) * self.row-h);
+                    // The row ↓ ↑ are on stays in view.
+                    changed at => {
+                        if (self.at >= 0) {
+                            self.content-y = max(min(self.content-y, -self.at * self.row-h), -(self.at + 1) * self.row-h + self.visible-height);
+                        }
+                    }
                     for r[i] in Stock.results: Rectangle {
-                        height: 44px;
+                        height: 44px * Theme.scale;
                         background: i == Stock.result-index ? Theme.accent-soft : rt.has-hover ? Theme.surface-hover : transparent;
                         accessible-role: button;
-                        accessible-label: "Add " + r.name + " " + r.detail;
-                        accessible-action-default => { Stock.add-item(r.id); }
-                        rt := TouchArea { mouse-cursor: pointer; clicked => { Stock.add-item(r.id); } }
+                        accessible-label: (r.sizes > 1 ? "Choose the sizes of " : "Add ") + r.name + ", " + r.detail + ", in stock " + r.stock;
+                        accessible-action-default => { Stock.pick-item(i); }
+                        rt := TouchArea { mouse-cursor: pointer; clicked => { Stock.pick-item(i); } }
                         HorizontalLayout {
                             padding-left: Theme.s3;
                             padding-right: Theme.s3;
                             spacing: Theme.s3;
                             Td { text: r.name; font-weight: 600; }
                             Td { text: r.detail; horizontal-stretch: 1; color: Theme.text-secondary; }
-                            Td { text: "In stock " + r.stock; width: 100px; horizontal-alignment: right; }
+                            if r.sizes > 1: HorizontalLayout {
+                                spacing: Theme.s1;
+                                Td { text: "Choose sizes"; color: Theme.accent; }
+                                Icon { source: Icons.chevron-right; colorize: Theme.accent; y: (parent.height - self.height) / 2; }
+                            }
+                            Td { text: r.stock; width: 100px; horizontal-alignment: right; }
                         }
+                        if i < Stock.results.length - 1: Rectangle { y: parent.height - self.height; height: Theme.border-width; background: Theme.border; }
                     }
                 }
             }
@@ -581,7 +654,11 @@ export component StockEditPage inherits Rectangle {
                 HorizontalLayout {
                     padding-left: Theme.s3;
                     padding-right: Theme.s2;
-                    height: 34px * Theme.scale;
+                    // Tall enough for the two-line Cost price heading in any system font
+                    // (the shop's Windows font showed only "Cost price ₹…", 2026-12-06).
+                    min-height: 34px * Theme.scale;
+                    padding-top: Theme.s1;
+                    padding-bottom: Theme.s1;
                     spacing: Theme.s2;
                     Th { text: "Item"; horizontal-stretch: 1; }
                     Th { text: "Quantity"; width: 76px; }
@@ -618,6 +695,15 @@ export component StockEditPage inherits Rectangle {
                                 nav-up: l.index == 0 ? "vb-search" : "vb-qty-" + (l.index - 1);
                                 nav-down: l.index == Stock.lines.length - 1 ? "" : "vb-qty-" + (l.index + 1);
                                 edited(t) => { Stock.edit-line(l.index, "qty", t); }
+                                // Sizes just put on from Which sizes: the first one's quantity
+                                // takes the keyboard as it is drawn.
+                                init => {
+                                    if (Stock.focus-qty == l.index) {
+                                        Stock.focus-qty = -1;
+                                        self.focus();
+                                        self.select-all();
+                                    }
+                                }
                             }
                             VerticalLayout {
                                 width: 120px;
@@ -734,10 +820,18 @@ export component StockEditPage inherits Rectangle {
             spacing: Theme.s4;
             Field { label: "Round off on their bill ₹"; placeholder: "e.g. -0.40"; text <=> Stock.round-off; width: 170px; edited => { Stock.edit-line(-1, "round", self.text); } }
             Field { label: "Notes"; text <=> Stock.notes; horizontal-stretch: 1; }
-            VerticalLayout {
+            // The total quantity as big as the bill total, to check against their bill (the
+            // user, 2026-12-06: it was missed in the small line). Nothing to add up before the
+            // first item.
+            if Stock.lines.length > 0: VerticalLayout {
                 alignment: end;
-                Text { text: Stock.pieces + " · before GST " + Stock.taxable + " · GST " + Stock.gst; font-size: Theme.fs-table; color: Theme.text-secondary; horizontal-alignment: right; }
-                Text { text: "Bill total " + Stock.total; font-size: Theme.fs-section; font-weight: 700; color: Theme.text-primary; horizontal-alignment: right; }
+                Text { text: "Before GST " + Stock.taxable + " · GST " + Stock.gst; font-size: Theme.fs-table; color: Theme.text-secondary; horizontal-alignment: right; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Theme.s5;
+                    Text { text: "Total quantity " + Stock.pieces; font-size: Theme.fs-section; font-weight: 700; color: Theme.text-primary; }
+                    Text { text: "Bill total " + Stock.total; font-size: Theme.fs-section; font-weight: 700; color: Theme.text-primary; }
+                }
             }
             VerticalLayout { alignment: end; Button { text: "Save draft"; has-icon: true; icon: Icons.save; clicked => { Stock.save-draft(); } } }
             VerticalLayout { alignment: end; Button { text: "Check and add to stock"; kind: "primary"; large: true; has-icon: true; icon: Icons.check; enabled: Stock.lines.length > 0; clicked => {
@@ -753,19 +847,112 @@ export component StockEditPage inherits Rectangle {
     if Stock.vendor-open: Dialog {
         title: "New vendor";
         close => { Stock.vendor-open = false; }
-        Field { label: "Vendor name"; caps: true; text <=> Stock.v-name; init => { self.focus-input(); } }
+        Field { label: "Vendor name"; caps: true; text <=> Stock.v-name; init => { self.focus-input(); } edited => { Stock.v-warn = ""; Stock.v-error = ""; Stock.v-same-id = -1; } }
         HorizontalLayout {
             spacing: Theme.s3;
             Field { label: "Phone"; text <=> Stock.v-phone; }
-            Field { label: "GSTIN (if registered)"; caps: true; text <=> Stock.v-gstin; }
+            Field { label: "GSTIN (if registered)"; caps: true; text <=> Stock.v-gstin; edited => { Stock.v-error = ""; Stock.v-same-id = -1; } }
         }
         SearchSelect { opens-up: true; z: self.open ? 100 : 0; nav-name: "v-state"; label: "Vendor's state"; options: Stock.states; current-index <=> Stock.v-state; help: "Decides whether their bill has CGST + SGST or IGST. Filled in from the GSTIN if you enter one."; }
         if Stock.v-error != "": Banner { kind: "danger"; text: Stock.v-error; }
+        if Stock.v-error == "" && Stock.v-warn != "": Banner { kind: "warning"; text: Stock.v-warn; }
+        // The vendor already in the shop, to use instead: the way on when the one typed repeats
+        // it, one of two answers when the name is only a letter or two apart.
+        if Stock.v-same-id >= 0 && (Stock.v-error != "" || Stock.v-warn != ""): HorizontalLayout {
+            alignment: start;
+            Button { text: "Use " + Stock.v-same-name; kind: Stock.v-error != "" ? "primary" : "secondary"; clicked => { Stock.use-vendor(Stock.v-same-id); } }
+        }
         HorizontalLayout {
             alignment: end;
             spacing: Theme.s2;
             Button { text: "Cancel"; kind: "subtle"; clicked => { Stock.vendor-open = false; } }
-            Button { text: "Save vendor"; kind: "primary"; clicked => { Stock.save-vendor(); } }
+            if Stock.v-error == "" || Stock.v-same-id < 0: Button { text: Stock.v-warn != "" ? "Add as a new vendor" : "Save vendor"; kind: "primary"; clicked => { Stock.save-vendor(); } }
+        }
+    }
+
+    // Which sizes of an item are on the vendor's bill: ticked, or all at once, then their
+    // quantities typed on the lines (the user, 2026-12-06).
+    if Stock.sz-open: Dialog {
+        title: Stock.sz-title;
+        dialog-width: 560px;
+        close => { Stock.sz-open = false; }
+        Text { text: Stock.sz-item; font-weight: 600; font-size: Theme.fs-body; color: Theme.text-primary; wrap: word-wrap; }
+        Muted { text: "Tick the ones on the vendor's bill (↑ ↓ and Space), then Add; type each one's quantity on its line."; wrap: word-wrap; }
+        sz-keys := FocusScope {
+            init => { self.focus(); }
+            key-pressed(e) => {
+                if (e.text == Key.DownArrow) {
+                    Stock.sz-index = min(Stock.sz-index + 1, Stock.sz-rows.length - 1);
+                    return accept;
+                }
+                if (e.text == Key.UpArrow) {
+                    Stock.sz-index = max(Stock.sz-index - 1, 0);
+                    return accept;
+                }
+                if (e.text == " " && Stock.sz-index >= 0 && Stock.sz-index < Stock.sz-rows.length) {
+                    Stock.sz-set(Stock.sz-index, !Stock.sz-rows[Stock.sz-index].ticked);
+                    return accept;
+                }
+                if (e.text == Key.Return) {
+                    Stock.sz-add(false);
+                    return accept;
+                }
+                return reject;
+            }
+            VerticalLayout { Rectangle {
+                border-width: Theme.border-width;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                VerticalLayout { padding: Theme.border-width; ListView {
+                    property <length> row-h: 44px * Theme.scale;
+                    property <int> at: Stock.sz-index;
+                    height: min(Stock.sz-rows.length * self.row-h, 6 * self.row-h);
+                    changed at => {
+                        if (self.at >= 0) {
+                            self.content-y = max(min(self.content-y, -self.at * self.row-h), -(self.at + 1) * self.row-h + self.visible-height);
+                        }
+                    }
+                    for r[i] in Stock.sz-rows: Rectangle {
+                        height: 44px * Theme.scale;
+                        background: i == Stock.sz-index && sz-keys.has-focus ? Theme.accent-soft : st.has-hover ? Theme.surface-hover : transparent;
+                        accessible-role: checkbox;
+                        accessible-checked: r.ticked;
+                        accessible-label: r.size + (r.detail != "" ? ", " + r.detail : "") + ", in stock " + r.stock + (r.on-bill ? ", on the bill already" : "");
+                        accessible-action-default => { Stock.sz-set(i, !r.ticked); }
+                        st := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                Stock.sz-index = i;
+                                Stock.sz-set(i, !r.ticked);
+                                sz-keys.focus();
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s3;
+                            spacing: Theme.s3;
+                            ListCheck { checked: r.ticked; a11y-label: r.size; toggled(on) => { Stock.sz-index = i; Stock.sz-set(i, on); } }
+                            Td { text: r.size; font-weight: 600; min-width: 64px; }
+                            Td { text: r.detail; horizontal-stretch: 1; color: Theme.text-secondary; }
+                            if r.on-bill: Td { text: "On the bill already"; color: Theme.accent; }
+                            Td { text: "In stock " + r.stock; width: 100px; horizontal-alignment: right; }
+                        }
+                        if i < Stock.sz-rows.length - 1: Rectangle { y: parent.height - self.height; height: Theme.border-width; background: Theme.border; }
+                    }
+                } }
+            } }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Cancel"; kind: "subtle"; clicked => { Stock.sz-open = false; } }
+            if Stock.sz-new > 1: Button { text: "Add all " + Stock.sz-new; clicked => { Stock.sz-add(true); } }
+            Button {
+                text: Stock.sz-ticked > 0 ? "Add " + Stock.sz-ticked + " ticked" : "Add ticked";
+                kind: "primary";
+                enabled: Stock.sz-ticked > 0;
+                clicked => { Stock.sz-add(false); }
+            }
         }
     }
 
@@ -872,7 +1059,11 @@ export component StockReturnPage inherits Rectangle {
                 HorizontalLayout {
                     padding-left: Theme.s3;
                     padding-right: Theme.s2;
-                    height: 34px * Theme.scale;
+                    // Tall enough for the two-line Cost price heading in any system font
+                    // (the shop's Windows font showed only "Cost price ₹…", 2026-12-06).
+                    min-height: 34px * Theme.scale;
+                    padding-top: Theme.s1;
+                    padding-bottom: Theme.s1;
                     spacing: Theme.s2;
                     Th { text: "Item"; horizontal-stretch: 1; }
                     Th { text: "Quantity"; width: 90px; }

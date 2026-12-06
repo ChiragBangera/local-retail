@@ -60,6 +60,7 @@ pub mod remove;
 pub mod reports;
 pub mod returns;
 pub mod returns_reports;
+pub mod same_vendor;
 pub mod sale_calendar;
 pub mod sale_plans;
 pub mod sales;

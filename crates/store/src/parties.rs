@@ -280,6 +280,28 @@ impl Store {
         if state.is_empty() {
             return invalid("Choose the vendor's state so GST is split correctly");
         }
+        // Never the same vendor twice (the user, 2026-12-06). A record that already repeats
+        // another (made before this check) can still be edited, as long as the edit does not
+        // make it repeat one more.
+        if let Some((other, why)) = self.vendor_already(&name, &gstin, id)? {
+            let was = match id {
+                Some(vid) => {
+                    let old = self.vendor(vid)?;
+                    self.vendor_already(&old.name, &old.gstin, Some(vid))?.is_some_and(|(o, w)| o.id == other.id && w == why)
+                }
+                None => false,
+            };
+            if !was {
+                let what = match why {
+                    crate::same_vendor::Why::Gstin => format!("{} already has this GSTIN", other.name),
+                    _ => format!("{} is already a vendor", other.name),
+                };
+                return invalid(match id {
+                    None => format!("{what}. Choose it from the list instead"),
+                    Some(_) => format!("{what}. If it is the same vendor, use Same vendor twice? to join the two"),
+                });
+            }
+        }
         self.tx(|tx| {
             let vid = match id {
                 Some(vid) => {

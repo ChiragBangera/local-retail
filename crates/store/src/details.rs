@@ -478,7 +478,7 @@ const RESERVED: &[&str] = &[
 
 /// A value with spaces and marks taken out, to compare look-alikes: "Fab India" and
 /// "FabIndia" are the same letters.
-fn letters(key: &str) -> Vec<char> {
+pub(crate) fn letters(key: &str) -> Vec<char> {
     key.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
@@ -499,7 +499,7 @@ fn distance(a: &[char], b: &[char]) -> usize {
 
 /// Whether two different values are probably the same one misspelled: the same letters, or
 /// one or two letters apart (one for short values).
-fn looks_alike(a: &str, b: &str) -> bool {
+pub(crate) fn looks_alike(a: &str, b: &str) -> bool {
     let (a, b) = (letters(a), letters(b));
     if a == b {
         return true;

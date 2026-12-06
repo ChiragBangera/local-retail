@@ -10,6 +10,7 @@ use retail_domain::gst::{SupplyKind, purchase_rate_bps};
 use retail_domain::purchase::{PurchaseLineInput, compute_purchase};
 use retail_domain::tags::{MAX_CODE, looks_scanned, tidy_scan};
 use retail_domain::{Paise, Qty};
+use retail_store::catalog::VariantInfo;
 use retail_store::clock::{display_date, fmt_date, parse_date, today};
 use retail_store::parties::{Vendor, VendorInput};
 use retail_store::purchase::{PurchaseDraft, PurchaseLineDraft};
@@ -17,7 +18,7 @@ use retail_store::setup::{STATES, User};
 use slint::{ComponentHandle, Model, VecModel};
 
 use crate::ctx::go;
-use crate::{PurchaseRow, SearchRow, Shared, Stock, StockLine, fmt};
+use crate::{ItemFound, PurchaseRow, SearchRow, Shared, SizePick, Stock, StockLine, fmt};
 
 #[derive(Clone, Default)]
 struct Line {
@@ -188,6 +189,173 @@ type Ed = Rc<RefCell<Editor>>;
 thread_local! {
     /// The vendor bill on screen, so Add product opened from it can put new items on it.
     static EDITOR: RefCell<Option<Ed>> = const { RefCell::new(None) };
+    /// The items in the vendor bill's list of items found, each with its sizes and colours found.
+    static FOUND: RefCell<Vec<Vec<VariantInfo>>> = const { RefCell::new(Vec::new()) };
+    /// The sizes and colours in Which sizes, in its order.
+    static PICKS: RefCell<Vec<VariantInfo>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How many sizes and colours the vendor bill's search reads at most. A list that reaches it
+/// says so and leaves out its last item, whose sizes may be cut short.
+const FOUND_MAX: i64 = 1000;
+
+/// Puts one size and colour on the vendor bill: a new line, or one more piece on its line.
+fn put_on(c: &Shared, e: &Ed, vid: i64) {
+    let existing = e.borrow().lines.iter().position(|l| l.variant_id == vid);
+    match existing {
+        Some(i) => {
+            let mut ed = e.borrow_mut();
+            let q = Qty::parse(&ed.lines[i].qty).unwrap_or(Qty::ZERO) + Qty::ONE;
+            ed.lines[i].qty = q.to_string();
+        }
+        None => {
+            let l = new_line(c, &e.borrow(), vid);
+            if let Some(l) = l {
+                e.borrow_mut().lines.push(l);
+            }
+        }
+    }
+}
+
+/// Empties the search box and its list of items found.
+fn clear_found(c: &Shared) {
+    let ui = c.ui();
+    let s = ui.global::<Stock>();
+    s.set_search("".into());
+    s.set_results(fmt::model(vec![]));
+    s.set_not_found("".into());
+    FOUND.with(|f| f.borrow_mut().clear());
+}
+
+/// Puts one size and colour on the vendor bill, from a scan or the list of items found.
+fn add_line(c: &Shared, e: &Ed, vid: i64) {
+    put_on(c, e, vid);
+    clear_found(c);
+    recompute(c, e, true);
+}
+
+/// An item in the list of items found, chosen: one size goes on the bill at once, several
+/// open Which sizes.
+fn pick_item(c: &Shared, e: &Ed, i: i32) {
+    let Some(g) = FOUND.with(|f| f.borrow().get(i.max(0) as usize).cloned()) else { return };
+    match g.as_slice() {
+        [] => {}
+        [one] => add_line(c, e, one.variant_id),
+        _ => open_sizes(c, e, g),
+    }
+}
+
+/// The words for an item found: the vendor's code it was found by, then its size, colour,
+/// and SKU; or for an item with several, how many and which.
+fn found_row(g: &[VariantInfo], their_code: Option<&str>) -> ItemFound {
+    let first = &g[0];
+    let stock = g.iter().fold(Qty::ZERO, |a, v| a + v.on_hand);
+    let detail = if let [v] = g {
+        [their_code.map(|c| format!("Their code {c}")).unwrap_or_default(), v.size.clone(), v.color.clone(), v.sku.clone()]
+            .into_iter()
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    } else {
+        let sizes = distinct(g.iter().map(|v| v.size.as_str()));
+        let colours = distinct(g.iter().map(|v| v.color.as_str()));
+        let list = |kind: &str, xs: &[&str]| {
+            let shown: Vec<&str> = xs.iter().take(8).copied().collect();
+            format!("{} {kind}{}: {}{}", xs.len(), if xs.len() == 1 { "" } else { "s" }, shown.join(", "), if xs.len() > 8 { ", …" } else { "" })
+        };
+        match (sizes.len(), colours.len()) {
+            (0, _) => list("colour", &colours),
+            (_, 0 | 1) => list("size", &sizes),
+            (_, k) => format!("{} · {k} colours", list("size", &sizes)),
+        }
+    };
+    ItemFound { name: first.product_name.clone().into(), detail: detail.into(), stock: stock.to_string().into(), sizes: g.len() as i32 }
+}
+
+/// The values that are not empty, each once, in the order they come.
+fn distinct<'a>(xs: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut out: Vec<&str> = Vec::new();
+    for x in xs {
+        if !x.trim().is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(x)) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// Which sizes: the item's sizes and colours found, none ticked; those on the bill already
+/// say so, and the keyboard starts on the first that is not.
+fn open_sizes(c: &Shared, e: &Ed, g: Vec<VariantInfo>) {
+    let on_bill: Vec<i64> = e.borrow().lines.iter().map(|l| l.variant_id).collect();
+    let has_sizes = g.iter().any(|v| !v.size.trim().is_empty());
+    let colours = distinct(g.iter().map(|v| v.color.as_str())).len();
+    let title = match (has_sizes, colours > 1) {
+        (false, _) => "Which colours are on their bill?",
+        (true, true) => "Which sizes and colours are on their bill?",
+        (true, false) => "Which sizes are on their bill?",
+    };
+    let rows: Vec<SizePick> = g
+        .iter()
+        .map(|v| {
+            let mut name: Vec<&str> = Vec::new();
+            if !v.size.trim().is_empty() {
+                name.push(&v.size);
+            }
+            if (colours > 1 || !has_sizes) && !v.color.trim().is_empty() {
+                name.push(&v.color);
+            }
+            let name = if name.is_empty() { v.sku.clone() } else { name.join(" · ") };
+            SizePick {
+                size: name.into(),
+                detail: v.sku.clone().into(),
+                stock: v.on_hand.to_string().into(),
+                on_bill: on_bill.contains(&v.variant_id),
+                ticked: false,
+            }
+        })
+        .collect();
+    let new = g.iter().filter(|v| !on_bill.contains(&v.variant_id)).count();
+    let first_new = g.iter().position(|v| !on_bill.contains(&v.variant_id)).unwrap_or(0);
+    let ui = c.ui();
+    let s = ui.global::<Stock>();
+    s.set_sz_title(title.into());
+    s.set_sz_item(g[0].product_name.clone().into());
+    s.set_sz_rows(fmt::model(rows));
+    s.set_sz_index(first_new as i32);
+    s.set_sz_ticked(0);
+    s.set_sz_new(new as i32);
+    PICKS.with(|p| *p.borrow_mut() = g);
+    s.set_sz_open(true);
+}
+
+/// Puts the sizes ticked in Which sizes on the bill (the one ↑ ↓ are on when none is
+/// ticked), or every one not on it yet; then the keyboard goes to the first one's quantity.
+fn add_sizes(c: &Shared, e: &Ed, all: bool) {
+    let ui = c.ui();
+    let s = ui.global::<Stock>();
+    let rows: Vec<SizePick> = s.get_sz_rows().iter().collect();
+    let picks = PICKS.with(|p| p.borrow().clone());
+    let mut chosen: Vec<i64> = picks
+        .iter()
+        .zip(&rows)
+        .filter(|(_, r)| if all { !r.on_bill } else { r.ticked })
+        .map(|(v, _)| v.variant_id)
+        .collect();
+    if chosen.is_empty() && !all {
+        chosen.extend(picks.get(s.get_sz_index().max(0) as usize).map(|v| v.variant_id));
+    }
+    if chosen.is_empty() {
+        return;
+    }
+    for &vid in &chosen {
+        put_on(c, e, vid);
+    }
+    s.set_sz_open(false);
+    PICKS.with(|p| p.borrow_mut().clear());
+    clear_found(c);
+    let line = e.borrow().lines.iter().position(|l| l.variant_id == chosen[0]);
+    s.set_focus_qty(line.map_or(-1, |i| i as i32));
+    recompute(c, e, true);
 }
 
 /// Opens Add product for an item not on the shop's products yet, from the vendor bill on
@@ -431,7 +599,7 @@ fn recompute(ctx: &Shared, ed: &Ed, rebuild: bool) {
         }
     }
     let pieces: Qty = e.lines.iter().filter_map(|l| Qty::parse(&l.qty).ok()).sum();
-    s.set_pieces(format!("{} pieces", pieces).into());
+    s.set_pieces(pieces.to_string().into());
 }
 
 pub fn refresh_list(ctx: &Shared) {
@@ -461,6 +629,27 @@ pub fn refresh_list(ctx: &Shared) {
             })
             .collect(),
     ));
+}
+
+/// The most digits a model number typed in a search has; more is a barcode.
+pub const MODEL_DIGITS: usize = 7;
+
+/// Picks vendor `id` on the bill and closes the New vendor dialog.
+fn use_vendor(ctx: &Shared, ed: &Ed, id: i64) {
+    load_vendors(ctx, ed);
+    let ui = ctx.ui();
+    let s = ui.global::<Stock>();
+    let idx = ed.borrow().vendors.iter().position(|v| v.id == id).map(|i| i as i32).unwrap_or(-1);
+    s.set_vendor_index(idx);
+    s.set_vendor_open(false);
+    s.set_v_name("".into());
+    s.set_v_phone("".into());
+    s.set_v_gstin("".into());
+    s.set_v_state(-1);
+    s.set_v_error("".into());
+    s.set_v_warn("".into());
+    s.set_v_same_id(-1);
+    recompute(ctx, ed, false);
 }
 
 fn load_vendors(ctx: &Shared, ed: &Ed) {
@@ -886,7 +1075,11 @@ pub fn wire(ctx: &Shared) {
             s.set_not_found("".into());
             return;
         }
-        let words = t.trim().chars().count() >= 2 && !t.trim().chars().all(|c| c.is_ascii_digit());
+        // A model number is often only digits (4410, 8820), so up to 7 digits are searched too
+        // (the user, 2026-12-06: could not find an item by its model number); a longer run of
+        // digits is a barcode being scanned, looked up on its Enter.
+        let digits = t.trim().chars().all(|c| c.is_ascii_digit());
+        let words = t.trim().chars().count() >= 2 && (!digits || t.trim().chars().count() <= MODEL_DIGITS);
         // The vendor's own code finds what it was used for on their earlier bills (B3), first.
         let vendor = chosen_vendor(&c, &e.borrow());
         let mut found = match vendor {
@@ -894,60 +1087,63 @@ pub fn wire(ctx: &Shared) {
             _ => vec![],
         };
         let theirs = found.len();
+        let mut cut = false;
         if words {
-            let more = c.store.borrow().search_variants(&t, 20).unwrap_or_default();
+            let more = c.store.borrow().search_variants(&t, FOUND_MAX).unwrap_or_default();
+            cut = more.len() as i64 >= FOUND_MAX;
             found.extend(more.into_iter().filter(|m| !found.iter().any(|f| f.variant_id == m.variant_id)).collect::<Vec<_>>());
         }
         // Typed words that match nothing offer Add new item (B2).
-        c.ui().global::<Stock>().set_not_found(if words && found.is_empty() { t.trim().into() } else { "".into() });
+        c.ui().global::<Stock>().set_not_found(if words && !digits && found.is_empty() { t.trim().into() } else { "".into() });
         c.ui().global::<Stock>().set_not_found_shown(fmt::short_code(t.trim()).into());
         c.ui().global::<Stock>().set_not_found_scanned(false);
-        c.ui().global::<Stock>().set_results(fmt::model(
-            found
-                .iter()
-                .enumerate()
-                .map(|(i, v)| SearchRow {
-                    id: v.variant_id as i32,
-                    name: v.product_name.clone().into(),
-                    detail: [if i < theirs { format!("Their code {}", t.trim()) } else { String::new() }, v.size.clone(), v.color.clone(), v.sku.clone()]
-                        .into_iter()
-                        .filter(|x| !x.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                        .into(),
-                    stock: v.on_hand.to_string().into(),
-                    price: fmt::money_short(v.price),
-                    low: false,
-                })
-                .collect(),
-        ));
-    });
-
-    let add = |c: &Shared, e: &Ed, vid: i64| {
-        let existing = e.borrow().lines.iter().position(|l| l.variant_id == vid);
-        match existing {
-            Some(i) => {
-                let mut ed = e.borrow_mut();
-                let q = Qty::parse(&ed.lines[i].qty).unwrap_or(Qty::ZERO) + Qty::ONE;
-                ed.lines[i].qty = q.to_string();
-            }
-            None => {
-                let l = new_line(c, &e.borrow(), vid);
-                if let Some(l) = l {
-                    e.borrow_mut().lines.push(l);
-                }
+        // One row for each item, its sizes chosen after (the user, 2026-12-06: searching again
+        // for each size was slow); the vendor's own codes each name one size and come first.
+        let mut rest = found.into_iter();
+        let mut groups: Vec<Vec<VariantInfo>> = rest.by_ref().take(theirs).map(|v| vec![v]).collect();
+        for v in rest {
+            let same_item = groups.len() > theirs && groups.last().is_some_and(|g| g[0].product_id == v.product_id);
+            if same_item && let Some(g) = groups.last_mut() {
+                g.push(v);
+            } else {
+                groups.push(vec![v]);
             }
         }
+        if cut && groups.len() > theirs + 1 {
+            groups.pop();
+        }
+        let rows: Vec<ItemFound> = groups.iter().enumerate().map(|(i, g)| found_row(g, if i < theirs { Some(t.trim()) } else { None })).collect();
+        let n = rows.len();
+        let heading = if cut {
+            format!("The first {n} items found · type more words to find fewer")
+        } else {
+            format!("{} found · click one, or ↓ ↑ and Enter", if n == 1 { "1 item".to_string() } else { format!("{n} items") })
+        };
+        FOUND.with(|f| *f.borrow_mut() = groups);
         let ui = c.ui();
         let s = ui.global::<Stock>();
-        s.set_search("".into());
-        s.set_results(fmt::model(vec![]));
-        s.set_not_found("".into());
-        recompute(c, e, true);
-    };
+        s.set_results_heading(heading.into());
+        s.set_results(fmt::model(rows));
+    });
 
+    let add = add_line;
     let (c, e) = (ctx.clone(), ed.clone());
     s.on_add_item(move |vid| add(&c, &e, vid as i64));
+    let (c, e) = (ctx.clone(), ed.clone());
+    s.on_pick_item(move |i| pick_item(&c, &e, i));
+    let c = ctx.clone();
+    s.on_sz_set(move |i, on| {
+        let ui = c.ui();
+        let s = ui.global::<Stock>();
+        let rows = s.get_sz_rows();
+        if let Some(mut r) = rows.row_data(i as usize) {
+            r.ticked = on;
+            rows.set_row_data(i as usize, r);
+        }
+        s.set_sz_ticked(rows.iter().filter(|r| r.ticked).count() as i32);
+    });
+    let (c, e) = (ctx.clone(), ed.clone());
+    s.on_sz_add(move |all| add_sizes(&c, &e, all));
     let c = ctx.clone();
     s.on_add_new_item(move || {
         let code = c.ui().global::<Stock>().get_not_found().to_string();
@@ -977,9 +1173,7 @@ pub fn wire(ctx: &Shared) {
             None => {
                 let results = c.ui().global::<Stock>().get_results();
                 if results.row_count() == 1 {
-                    if let Some(r) = results.row_data(0) {
-                        add(&c, &e, r.id as i64);
-                    }
+                    pick_item(&c, &e, 0);
                 } else if !code.trim().is_empty() && results.row_count() == 0 {
                     let ui = c.ui();
                     let s = ui.global::<Stock>();
@@ -1227,24 +1421,42 @@ pub fn wire(ctx: &Shared) {
             payment_terms_days: 0,
             notes: String::new(),
         };
+        // The same vendor twice is refused, with the one already in the shop to use instead; a
+        // name a letter or two from another's is asked about once (the user, 2026-12-06).
+        let already = c.store.borrow().vendor_already(&retail_domain::casing::capitals(&input.name), &input.gstin, None).ok().flatten();
+        if let Some((v, why)) = already {
+            let text = match why {
+                retail_store::same_vendor::Why::Gstin => format!("{} already has this GSTIN, so it is the same vendor.", v.name),
+                _ => format!("{} is already a vendor. If this is another business, add a word to tell them apart.", v.name),
+            };
+            s.set_v_warn("".into());
+            s.set_v_same_id(v.id as i32);
+            s.set_v_same_name(v.name.into());
+            s.set_v_error(text.into());
+            return;
+        }
+        if s.get_v_warn().is_empty() {
+            let alike = c.store.borrow().vendor_look_alikes(&input.name, None).unwrap_or_default();
+            if let Some(v) = alike.first() {
+                s.set_v_error("".into());
+                s.set_v_same_id(v.id as i32);
+                s.set_v_same_name(v.name.clone().into());
+                s.set_v_warn(format!("Is it {}? Its name is a letter or two from the one typed.", v.name).into());
+                return;
+            }
+        }
         let user = c.actor();
         let r = c.store.borrow_mut().save_vendor(&user, None, &input);
         match r {
-            Ok(id) => {
-                load_vendors(&c, &e);
-                let idx = e.borrow().vendors.iter().position(|v| v.id == id).map(|i| i as i32).unwrap_or(-1);
-                s.set_vendor_index(idx);
-                s.set_vendor_open(false);
-                s.set_v_name("".into());
-                s.set_v_phone("".into());
-                s.set_v_gstin("".into());
-                s.set_v_state(-1);
-                s.set_v_error("".into());
-                recompute(&c, &e, false);
+            Ok(id) => use_vendor(&c, &e, id),
+            Err(err) => {
+                s.set_v_same_id(-1);
+                s.set_v_error(err.to_string().into());
             }
-            Err(err) => s.set_v_error(err.to_string().into()),
         }
     });
+    let (c, e) = (ctx.clone(), ed.clone());
+    s.on_use_vendor(move |id| use_vendor(&c, &e, id as i64));
     let _ = fmt_date;
 }
 
@@ -1329,7 +1541,7 @@ pub fn wire_returns(ctx: &Shared) {
         let store = c.store.borrow();
         let found = match store.find_by_code(&t).ok().flatten() {
             Some(v) => vec![v],
-            None if t.trim().chars().count() >= 2 => store.search_variants(&t, 15).unwrap_or_default(),
+            None if t.trim().chars().count() >= 2 => store.search_variants(&t, 60).unwrap_or_default(),
             None => vec![],
         };
         c.ui().global::<Stock>().set_r_results(fmt::model(

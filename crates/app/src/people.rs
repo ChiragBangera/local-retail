@@ -388,6 +388,33 @@ fn refresh_customers(ctx: &Shared) {
     ));
 }
 
+/// The notice on Vendors naming records that are surely one vendor twice: "R R TEXTILES and
+/// R R TEXTILE have the same GSTIN. METRO is in the list twice. Open one and press …".
+fn vendor_twice(groups: &[(Vec<retail_store::parties::Vendor>, retail_store::same_vendor::Why)]) -> String {
+    if groups.is_empty() {
+        return String::new();
+    }
+    let said: Vec<String> = groups
+        .iter()
+        .map(|(g, why)| {
+            let names: Vec<&str> = g.iter().map(|v| v.name.as_str()).collect();
+            if names.iter().all(|n| *n == names[0]) {
+                let times = if names.len() == 2 { "twice".to_string() } else { format!("{} times", names.len()) };
+                format!("{} is in the list {times}", names[0])
+            } else {
+                let list = match names.as_slice() {
+                    [a, b] => format!("{a} and {b}"),
+                    [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+                    [] => String::new(),
+                };
+                let what = if *why == retail_store::same_vendor::Why::Gstin { "the same GSTIN" } else { "the same name" };
+                format!("{list} have {what}")
+            }
+        })
+        .collect();
+    format!("{}. Open one of them and press Same vendor twice? to join them into one.", said.join(". "))
+}
+
 /// The vendor list again, after a vendor is edited.
 pub fn refresh_vendors_pub(ctx: &Shared) {
     refresh_vendors(ctx);
@@ -402,6 +429,7 @@ fn refresh_vendors(ctx: &Shared) {
     let vt: Paise = vendors.iter().map(|v| v.payable.max(Paise::ZERO)).sum();
     let wt: Paise = workers.iter().map(|w| w.payable.max(Paise::ZERO)).sum();
     p.set_vendor_total(format!("You owe vendors {}", vt.format_inr()).into());
+    p.set_vendor_twice(vendor_twice(&store.same_vendor_groups().unwrap_or_default()).into());
     p.set_worker_total(format!("You owe tailors {}", wt.format_inr()).into());
     p.set_vendors(fmt::model(
         vendors

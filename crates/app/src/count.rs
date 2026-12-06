@@ -177,7 +177,7 @@ pub fn wire(ctx: &Shared) {
         let store = cx.store.borrow();
         let found = match store.find_by_code(&t).ok().flatten() {
             Some(v) => vec![v],
-            None if t.trim().chars().count() >= 2 => store.search_variants(&t, 15).unwrap_or_default(),
+            None if t.trim().chars().count() >= 2 => store.search_variants(&t, 60).unwrap_or_default(),
             None => vec![],
         };
         cx.ui().global::<Count>().set_results(fmt::model(

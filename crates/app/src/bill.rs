@@ -701,14 +701,18 @@ pub fn wire(ctx: &Shared) -> State {
         let b = ui.global::<Bill>();
         let t = text.trim();
         // Scanners type digits, and long QR codes, very fast; wait for Enter instead of searching
-        // each character.
-        if t.chars().count() < 2 || t.chars().all(|ch| ch.is_ascii_digit()) || t.contains("://") || t.chars().count() > 40 {
+        // each character. A model number of up to 7 digits (4410) is searched (the user,
+        // 2026-12-06), but Enter still looks it up as a barcode first: no row is chosen.
+        let digits = t.chars().all(|ch| ch.is_ascii_digit());
+        if t.chars().count() < 2 || (digits && t.chars().count() > crate::stock::MODEL_DIGITS) || t.contains("://") || t.chars().count() > 40 {
             b.set_results(fmt::model(vec![]));
             return;
         }
-        let found = c.store.borrow().search_variants(t, 30).unwrap_or_default();
+        // Every size and colour, not the first thirty (the user, 2026-12-06: size 40 of an item
+        // with many sizes never showed).
+        let found = c.store.borrow().search_variants(t, 300).unwrap_or_default();
         b.set_results(fmt::model(found.iter().map(search_row).collect()));
-        b.set_result_index(0);
+        b.set_result_index(if digits { -1 } else { 0 });
         let _ = &s;
     });
 
@@ -724,6 +728,19 @@ pub fn wire(ctx: &Shared) -> State {
             Ok(None) => {
                 let ui = c.ui();
                 let b = ui.global::<Bill>();
+                // Not a barcode but a model number that names items: one goes on the bill, more
+                // stay listed to choose from.
+                if code.chars().all(|ch| ch.is_ascii_digit()) && code.chars().count() <= crate::stock::MODEL_DIGITS {
+                    let found = c.store.borrow().search_variants(&code, 30).unwrap_or_default();
+                    if let [v] = found.as_slice() {
+                        add_variant(&c, &s, v);
+                        return;
+                    }
+                    if !found.is_empty() {
+                        b.set_result_index(0);
+                        return;
+                    }
+                }
                 // A barcode or a maker's QR code the shop does not have yet: offer to keep it.
                 if (code.chars().all(|ch| ch.is_ascii_alphanumeric()) && code.len() >= 6) || looks_scanned(&code) {
                     s.borrow_mut().unknown_code = code.clone();
