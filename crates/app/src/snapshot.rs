@@ -57,7 +57,7 @@ pub fn schedule(ctx: &Shared, page: String, out: PathBuf) {
                 p.set_demo_open(label.into());
             });
         }
-        // LR_DO="click:400,150;type:98450;key:return;shot:/tmp/a.png": real clicks and keys on
+        // LR_DO="click:400,150;type:98450;key:return;hover:60,40;wait;shot:/tmp/a.png": real clicks and keys on
         // the window, a step every 300 ms, for checking a flow without a person at the screen.
         let steps: Vec<String> = std::env::var("LR_DO").map(|d| d.split(';').map(str::to_string).collect()).unwrap_or_default();
         let after = 600 + 300 * steps.len() as u64;
@@ -100,6 +100,14 @@ fn act(c: &Shared, step: &str) {
             w.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
             w.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
         }
+        // The mouse resting at a point, without a click (tooltips show after half a second).
+        "hover" => {
+            let (x, y) = arg.split_once(',').unwrap_or(("0", "0"));
+            let position = LogicalPosition::new(x.trim().parse().unwrap_or(0.0), y.trim().parse().unwrap_or(0.0));
+            w.dispatch_event(WindowEvent::PointerMoved { position });
+        }
+        // A step that does nothing, to wait 300 ms.
+        "wait" => {}
         "type" => {
             for ch in arg.chars() {
                 let text: slint::SharedString = ch.to_string().into();

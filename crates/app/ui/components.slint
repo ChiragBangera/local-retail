@@ -166,6 +166,8 @@ export component IconButton inherits Rectangle {
     in property <bool> on-dark: false;
     in property <color> tint: root.on-dark ? Theme.nav-muted : Theme.text-secondary;
     in property <length> size: Theme.control;
+    // A key that does the same, named in the tooltip ("Esc").
+    in property <string> shortcut;
     callback clicked();
     width: root.size;
     height: root.size;
@@ -202,6 +204,11 @@ export component IconButton inherits Rectangle {
         border-width: fs.has-focus ? 2px : 0px;
         border-color: root.on-dark ? Theme.nav-accent : Theme.focus;
     }
+    // Its name shows when the mouse rests on it (foundation §7.6: icon-only buttons have a
+    // tooltip). Slint 1.17's Tooltip watches the pointer without taking clicks; it is last
+    // so it sees the pointer before the parts under it.
+    // \{…} goes in as plain text: a name with * or _ shows as typed.
+    Tooltip { text: @markdown("\{root.shortcut == "" ? root.label : root.label + " (" + root.shortcut + ")"}"); }
 }
 
 // Moving between boxes with the keyboard (the user's dad, 2026-11-29: "type, mouse, type,
@@ -1802,6 +1809,7 @@ export component Dialog inherits Rectangle {
                     IconButton {
                         icon: Icons.x;
                         label: "Close";
+                        shortcut: "Esc";
                         size: 32px;
                         clicked => { root.close(); }
                     }
