@@ -74,7 +74,7 @@ fn shop() -> Shop {
     let sa = product(&mut s, &owner, "Mysore Silk Saree", "", "Sarees", "Silk Sarees", &[""], 8_000);
     let vendor = s.save_vendor(&owner, None, &VendorInput { name: "Metro".into(), state_code: "29".into(), ..Default::default() }).unwrap();
     let lines = [k[0], k[1], t[0], sa[0]].iter().map(|v| PurchaseLineDraft { variant_id: *v, qty: Qty::units(20), rate: rs(500), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }).collect();
-    let draft = PurchaseDraft { vendor_id: vendor, supplier_bill_no: "M-1".into(), bill_date: today(), received_date: today(), round_off: Paise::ZERO, notes: String::new(), lines };
+    let draft = PurchaseDraft { vendor_id: vendor, supplier_bill_no: "M-1".into(), bill_date: today(), received_date: today(), bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines };
     let bill = s.save_purchase_draft(&owner, None, &draft).unwrap();
     s.post_purchase(&owner, bill, &[]).unwrap();
     let sbi = s.bank_accounts().unwrap()[0].id;

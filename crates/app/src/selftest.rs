@@ -603,6 +603,7 @@ fn upi_qr(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String
             supplier_bill_no: "M-UPI".into(),
             bill_date: retail_store::clock::today(),
             received_date: retail_store::clock::today(),
+            bill_discount: Default::default(),
             round_off: Paise::ZERO,
             notes: String::new(),
             lines: vec![retail_store::purchase::PurchaseLineDraft { variant_id: m.variant_id, qty: Qty::units(10), rate: Paise::from_rupees(520), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],
@@ -1895,6 +1896,7 @@ fn run(c: &Shared) -> Vec<String> {
                 supplier_bill_no: "SELFTEST-LM-1".into(),
                 bill_date: day,
                 received_date: day,
+                bill_discount: Default::default(),
                 round_off: Paise::ZERO,
                 notes: String::new(),
                 lines: vec![retail_store::purchase::PurchaseLineDraft { variant_id: m.variant_id, qty: Qty::units(2), rate: Paise::from_rupees(500), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],
@@ -2075,6 +2077,7 @@ fn run(c: &Shared) -> Vec<String> {
                 supplier_bill_no: "SELFTEST-OLD-1".into(),
                 bill_date: day,
                 received_date: day,
+                bill_discount: Default::default(),
                 round_off: Paise::ZERO,
                 notes: String::new(),
                 lines: vec![retail_store::purchase::PurchaseLineDraft { variant_id: vid, qty: Qty::units(3), rate: Paise::from_rupees(800), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],
@@ -2151,6 +2154,7 @@ fn run(c: &Shared) -> Vec<String> {
                 supplier_bill_no: "SELFTEST-LAST-YEAR".into(),
                 bill_date: day,
                 received_date: day,
+                bill_discount: Default::default(),
                 round_off: Paise::ZERO,
                 notes: String::new(),
                 lines: vec![retail_store::purchase::PurchaseLineDraft { variant_id: vid, qty: Qty::units(4), rate: Paise::from_rupees(1_500), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],
@@ -2289,6 +2293,7 @@ fn run(c: &Shared) -> Vec<String> {
                 supplier_bill_no: "SELFTEST-EX-1".into(),
                 bill_date: t,
                 received_date: t,
+                bill_discount: Default::default(),
                 round_off: Paise::ZERO,
                 notes: String::new(),
                 lines: vec![retail_store::purchase::PurchaseLineDraft { variant_id: vid, qty: Qty::ONE, rate: Paise::from_rupees(800), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],
@@ -2421,6 +2426,7 @@ fn run(c: &Shared) -> Vec<String> {
     new_item_on_vendor_bill(c, &mut f);
     piece_barcodes(c, &mut f);
     bill_line_prices(c, &mut f);
+    whole_bill_discount(c, &mut f);
     expense_receipts(c, &mut f);
     price_lists(c, &mut f);
     size_curves(c, &mut f);
@@ -4443,6 +4449,56 @@ fn bill_line_prices(c: &Shared, f: &mut Vec<String>) {
     s.invoke_scan("dj 44".into());
     check(s.get_lines().row_count() == 1 && row(&s).code == "DJ-44" && row(&s).name.contains("Jacket"), "the vendor's code finds the item on their next bill, with the code on the line", f);
     s.invoke_remove_line(0);
+}
+
+/// A discount on the whole vendor bill (the user, 2026-12-06): typed as rupees or a
+/// percentage, off the value before GST, shared over the lines so each line's own cost is
+/// after it; kept with the draft as typed, said in the check, and shown on the bill in stock.
+fn whole_bill_discount(c: &Shared, f: &mut Vec<String>) {
+    eprintln!("selftest: a discount on the whole vendor bill");
+    let ui = c.ui();
+    let s = ui.global::<Stock>();
+    let Some(jacket) = c.store.borrow().search_variants("jacket", 10).unwrap_or_default().into_iter().find(|v| v.size == "M") else {
+        return check(false, "the jacket is there for the bill discount", f);
+    };
+    go(c, "stock-new");
+    s.invoke_new_bill();
+    s.set_vendor_index(0);
+    s.set_supplier_no("M-12".into());
+    s.invoke_add_item(jacket.variant_id as i32);
+    s.invoke_edit_line(0, "qty".into(), "2".into());
+    s.invoke_edit_line(0, "rate".into(), "1000".into());
+    s.invoke_edit_line(0, "gst".into(), "5".into());
+    let set = |text: &str| {
+        s.set_bill_discount(text.into());
+        s.invoke_edit_line(-1, "billdisc".into(), text.into());
+    };
+    set("10%");
+    let rs = |r: i64| crate::fmt::money(Paise::from_rupees(r));
+    check(s.get_bill_off() == rs(200) && s.get_taxable() == rs(1_800) && s.get_gst() == rs(90), &format!("10% off the whole bill comes off before GST ({} off, {} before GST, {} GST)", s.get_bill_off(), s.get_taxable(), s.get_gst()), f);
+    let row = s.get_lines().row_data(0).unwrap_or_default();
+    check(row.our_cost.contains("900") || row.our_cost.contains("945"), &format!("the line's own cost is after the bill's discount ({})", row.our_cost), f);
+    set("two");
+    check(s.get_error().contains("not an amount or a percentage") && s.get_total() == "–", &format!("a discount that is not a number is named ({})", s.get_error()), f);
+    set("150");
+    check(s.get_bill_off() == rs(150) && s.get_taxable() == rs(1_850), "a discount in rupees comes off as typed", f);
+    our_tags(&s);
+    s.invoke_save_draft();
+    let draft = c.store.borrow().purchase_bills(Some("draft")).unwrap_or_default().into_iter().find(|b| b.supplier_bill_no == "M-12");
+    let Some(draft) = draft else { return check(false, "the draft with a bill discount was saved", f) };
+    s.invoke_new_bill();
+    check(s.get_bill_discount().is_empty(), "a new bill starts with no discount on the whole bill", f);
+    s.invoke_open_bill(draft.id as i32);
+    check(s.get_bill_discount() == "150" && s.get_bill_off() == rs(150), &format!("the draft opens with its discount as typed ({})", s.get_bill_discount()), f);
+    s.invoke_review();
+    check(s.get_review_open() && s.get_review_text().contains("discount on the whole bill") && s.get_review_text().contains("150"), "the check says the discount on the whole bill", f);
+    s.invoke_post();
+    let total = c.store.borrow().purchase_bill_view(draft.id).map(|v| (v.status, v.bill_discount, v.total)).ok();
+    check(total.as_ref().is_some_and(|(st, off, t)| st == "posted" && *off == Paise::from_rupees(150) && *t == Paise::from_rupees(1_850) + Paise(9_250)), &format!("the bill goes into stock after the discount ({total:?})"), f);
+    s.invoke_open_bill(draft.id as i32);
+    check(s.get_vb_open() && s.get_vb_totals().starts_with("Discount on the bill"), &format!("the bill in stock shows its discount ({})", s.get_vb_totals()), f);
+    s.set_vb_open(false);
+    check(c.store.borrow().books_balance().unwrap_or(false), "the books balance after a bill with a discount on the whole bill", f);
 }
 
 /// Expense receipts (PRD §15): attached on Money's Record an expense and kept when it is

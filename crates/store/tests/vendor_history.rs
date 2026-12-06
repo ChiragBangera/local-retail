@@ -24,6 +24,7 @@ fn bill(s: &mut Store, owner: &User, vendor_id: i64, no: &str, day: Date, lines:
         supplier_bill_no: no.into(),
         bill_date: day,
         received_date: day,
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: lines.iter().map(|&(v, q, r)| PurchaseLineDraft { variant_id: v, qty: Qty::units(q), rate: rs(r), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }).collect(),

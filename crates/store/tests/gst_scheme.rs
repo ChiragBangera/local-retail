@@ -56,6 +56,7 @@ fn shop() -> (Store, User, i64) {
         supplier_bill_no: "VJ-1".into(),
         bill_date: retail_store::clock::today(),
         received_date: retail_store::clock::today(),
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(10), rate: rs(200), gst_rate_bps: 500, no_tags: true, ..Default::default() }],
@@ -176,6 +177,7 @@ fn composition_vendor_gst_is_part_of_the_cost() {
         supplier_bill_no: "VJ-2".into(),
         bill_date: retail_store::clock::today(),
         received_date: retail_store::clock::today(),
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(10), rate: rs(200), gst_rate_bps: 500, no_tags: true, ..Default::default() }],
@@ -288,7 +290,7 @@ fn composition_tax_is_worked_out_and_paid_each_quarter() {
 
     // GSTR-4: purchases from registered vendors only.
     if let Some(vendor) = vendor {
-        let draft = PurchaseDraft { vendor_id: vendor, supplier_bill_no: "VJ-9".into(), bill_date: today, received_date: today, round_off: Paise::ZERO, notes: String::new(), lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(2), rate: rs(1_000), gst_rate_bps: 500, no_tags: true, ..Default::default() }] };
+        let draft = PurchaseDraft { vendor_id: vendor, supplier_bill_no: "VJ-9".into(), bill_date: today, received_date: today, bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(2), rate: rs(1_000), gst_rate_bps: 500, no_tags: true, ..Default::default() }] };
         let id = s.save_purchase_draft(&owner, None, &draft).unwrap();
         s.post_purchase(&owner, id, &[]).unwrap();
         let inward = s.inward_supplies(this_q, today).unwrap();

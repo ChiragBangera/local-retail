@@ -90,7 +90,7 @@ fn shop(prefix: &str) -> Shop {
         (local_vendor, "MA-2611-014", vec![line(kurti, 20, 520, 500), line(fabric, 50, 90, 500), line(kurti, 2, 2_800, 1_800)]),
         (far_vendor, "KW/1187", vec![line(saree, 2, 80_000, 500)]),
     ] {
-        let draft = PurchaseDraft { vendor_id: vendor, supplier_bill_no: no.into(), bill_date: today(), received_date: today(), round_off: Paise::ZERO, notes: String::new(), lines };
+        let draft = PurchaseDraft { vendor_id: vendor, supplier_bill_no: no.into(), bill_date: today(), received_date: today(), bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines };
         let bill = s.save_purchase_draft(&owner, None, &draft).unwrap();
         s.post_purchase(&owner, bill, &[]).unwrap();
     }

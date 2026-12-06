@@ -65,6 +65,7 @@ fn discounts_and_orders_keep_what_was_known_and_how_they_turned_out() {
         supplier_bill_no: "MA-1".into(),
         bill_date: today(),
         received_date: today(),
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(8), rate: rs(500), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],

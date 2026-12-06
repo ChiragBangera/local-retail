@@ -37,6 +37,7 @@ fn vendor_bill(s: &mut Store, owner: &User, vendor: i64, vid: i64, no: &str, dat
         supplier_bill_no: no.into(),
         bill_date: dated,
         received_date: dated,
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(qty), rate: rs(500), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],

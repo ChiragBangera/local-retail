@@ -56,6 +56,7 @@ fn draft(vendor: i64, no: &str, dated: Date, lines: &[(i64, Qty, i64)]) -> Purch
         supplier_bill_no: no.into(),
         bill_date: dated,
         received_date: dated,
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: lines.iter().map(|&(vid, qty, rate)| PurchaseLineDraft { variant_id: vid, qty, rate: rs(rate), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }).collect(),

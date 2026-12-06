@@ -104,6 +104,7 @@ fn each_month_adds_up_its_days_without_cancelled_bills() {
         supplier_bill_no: "MA-1".into(),
         bill_date: days_ago(420),
         received_date: days_ago(420),
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(40), rate: rs(500), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],

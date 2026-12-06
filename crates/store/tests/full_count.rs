@@ -80,6 +80,7 @@ fn shop_in(mut s: Store) -> Shop {
         supplier_bill_no: "MA-1".into(),
         bill_date: retail_store::clock::today(),
         received_date: retail_store::clock::today(),
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![line(silk, Qty::units(2), 500), line(cotton, Qty::units(3), 500), line(fabric, Qty(10_500), 100), line(kurti, Qty::units(5), 500), line(gift, Qty::units(4), 500)],

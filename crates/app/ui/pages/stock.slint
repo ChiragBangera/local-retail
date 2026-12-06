@@ -2,7 +2,7 @@
 
 import { ScrollView, ListView, LineEdit, CheckBox } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { TextBox, DateField, Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, ResultsBox, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, CountButton, RowButton, ListCheck } from "../components.slint";
+import { TextBox, FieldLabel, DateField, Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, ResultsBox, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, CountButton, RowButton, ListCheck } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { SearchRow } from "bill.slint";
 
@@ -139,6 +139,10 @@ export global Stock {
     in-out property <string> bill-date;
     in-out property <string> received-date;
     in-out property <string> round-off;
+    // A discount on the whole bill, as typed ("500" or "2%"), and what it comes to; it is off
+    // the value before GST (the user, 2026-12-06).
+    in-out property <string> bill-discount;
+    in property <string> bill-off;
     in-out property <string> notes;
     in-out property <string> search;
     in property <[ItemFound]> results;
@@ -813,19 +817,26 @@ export component StockEditPage inherits Rectangle {
             if Stock.files.length == 0: Muted { text: "Optional: keep a photo or PDF of their bill with it, to see again later."; vertical-alignment: center; horizontal-stretch: 1; }
             for f in Stock.files: FileChip { file: f; open => { Stock.open-file(f.id); } drop => { Stock.drop-file(f.id); } }
             if Stock.files.length > 0 && Stock.files.length <= 3: Muted { text: Stock.files-note; vertical-alignment: center; horizontal-stretch: 0.01; }
+            // Notes sit here, beside the bill's photo, so the row under it has room for the
+            // discount on the whole bill and the round off with the totals and the buttons.
+            FieldLabel { text: "Notes"; vertical-alignment: center; }
+            TextBox { text <=> Stock.notes; a11y-label: "Notes about this bill"; placeholder-text: "Optional"; width: 260px; }
         }
         if Stock.file-error != "": Banner { kind: "danger"; text: Stock.file-error; }
         if Stock.error != "": Banner { kind: "danger"; text: Stock.error; }
         HorizontalLayout {
             spacing: Theme.s4;
-            Field { label: "Round off on their bill ₹"; placeholder: "e.g. -0.40"; text <=> Stock.round-off; width: 170px; edited => { Stock.edit-line(-1, "round", self.text); } }
-            Field { label: "Notes"; text <=> Stock.notes; horizontal-stretch: 1; }
+            // Their discount on the whole bill, in rupees or as a percentage, off the value
+            // before GST (the user, 2026-12-06).
+            Field { label: "Bill discount"; placeholder: "500 or 2%"; text <=> Stock.bill-discount; width: 140px; edited => { Stock.edit-line(-1, "billdisc", self.text); } }
+            Field { label: "Round off ₹"; placeholder: "e.g. -0.40"; text <=> Stock.round-off; width: 140px; edited => { Stock.edit-line(-1, "round", self.text); } }
+            Rectangle { horizontal-stretch: 1; }
             // The total quantity as big as the bill total, to check against their bill (the
             // user, 2026-12-06: it was missed in the small line). Nothing to add up before the
             // first item.
             if Stock.lines.length > 0: VerticalLayout {
                 alignment: end;
-                Text { text: "Before GST " + Stock.taxable + " · GST " + Stock.gst; font-size: Theme.fs-table; color: Theme.text-secondary; horizontal-alignment: right; }
+                Text { text: (Stock.bill-off != "" ? "Discount on the bill " + Stock.bill-off + " · " : "") + "Before GST " + Stock.taxable + " · GST " + Stock.gst; font-size: Theme.fs-table; color: Theme.text-secondary; horizontal-alignment: right; wrap: word-wrap; }
                 HorizontalLayout {
                     alignment: end;
                     spacing: Theme.s5;

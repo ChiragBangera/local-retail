@@ -7,7 +7,7 @@ use slint::SharedString;
 
 use retail_domain::accounting::PaymentMode;
 use retail_domain::gst::{SupplyKind, purchase_rate_bps};
-use retail_domain::purchase::{PurchaseLineInput, compute_purchase};
+use retail_domain::purchase::{BillDiscount, PurchaseLineInput, compute_purchase};
 use retail_domain::tags::{MAX_CODE, looks_scanned, tidy_scan};
 use retail_domain::{Paise, Qty};
 use retail_store::catalog::VariantInfo;
@@ -428,6 +428,49 @@ fn pct_to_bps(s: &str) -> Result<i64, String> {
     Paise::parse(s.trim().trim_end_matches('%')).map(|p| p.0).map_err(|_| format!("'{s}' is not a percentage"))
 }
 
+/// The discount on the whole bill as typed (the user, 2026-12-06): "2%" is a percentage,
+/// "500" or "₹500" rupees; empty or zero is none. It comes off the value before GST.
+fn bill_discount(text: &str) -> Result<BillDiscount, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(BillDiscount::None);
+    }
+    let bad = || format!("Discount on the whole bill: '{t}' is not an amount or a percentage, like 500 or 2%");
+    if let Some(p) = t.strip_suffix('%') {
+        let bps = Paise::parse(p.trim()).map_err(|_| bad())?.0;
+        return Ok(if bps == 0 { BillDiscount::None } else { BillDiscount::Percent(bps) });
+    }
+    let amount = Paise::parse(t.trim_start_matches('₹').trim()).map_err(|_| bad())?;
+    Ok(if amount.is_zero() { BillDiscount::None } else { BillDiscount::Amount(amount) })
+}
+
+/// A kept discount on the whole bill as it is typed back: "2%" or "500".
+fn bill_discount_text(d: BillDiscount) -> String {
+    match d {
+        BillDiscount::None => String::new(),
+        BillDiscount::Percent(bps) => format!("{}%", Paise(bps).to_plain().trim_end_matches(".00")),
+        BillDiscount::Amount(a) => a.to_plain().trim_end_matches(".00").to_string(),
+    }
+}
+
+/// The part of each line's value left after the discount on the whole bill, as a fraction
+/// (left, before), for the line's own cost and margin; 1/1 when there is none or the bill
+/// does not add up yet.
+type Keep = (i64, i64);
+const ALL: Keep = (1, 1);
+
+fn keeps(result: &Result<(Vec<retail_domain::purchase::PurchaseLineResult>, retail_domain::purchase::PurchaseTotals), String>, n: usize) -> Vec<Keep> {
+    match result {
+        Ok((lines, _)) => lines.iter().map(|l| if l.bill_share.is_zero() || (l.gross - l.discount).0 <= 0 { ALL } else { (l.taxable.0, (l.gross - l.discount).0) }).collect(),
+        Err(_) => vec![ALL; n],
+    }
+}
+
+/// A cost price less the line's part of the discount on the whole bill.
+fn kept_rate(rate: Paise, keep: Keep) -> Paise {
+    if keep == ALL { rate } else { Paise(retail_domain::money::div_round(rate.0 as i128 * keep.0 as i128, keep.1 as i128)) }
+}
+
 fn inputs(lines: &[Line]) -> Result<Vec<PurchaseLineInput>, String> {
     lines
         .iter()
@@ -456,8 +499,9 @@ fn sell_price(l: &Line) -> Result<Paise, String> {
 
 /// What a line earns at its selling price, for the owner: "25% margin", or the safe price
 /// it is below (PRD §9.3a). Empty while the rate or the price is not a number yet.
-fn margin_text(ctx: &Shared, l: &Line) -> (String, bool) {
+fn margin_text(ctx: &Shared, l: &Line, keep: Keep) -> (String, bool) {
     let (Ok(rate), Ok(sell)) = (Paise::parse(&l.rate), sell_price(l)) else { return (String::new(), false) };
+    let rate = kept_rate(rate, keep);
     let discount = pct_to_bps(&l.discount).unwrap_or(0);
     let gst = pct_to_bps(&l.gst).unwrap_or(0);
     match ctx.store.borrow().bill_line_margin(l.variant_id, rate, discount, gst, sell) {
@@ -471,11 +515,12 @@ fn margin_text(ctx: &Shared, l: &Line) -> (String, bool) {
 /// "Our cost ₹273" under the cost price: what one piece costs the shop, less their discount
 /// and with the GST it cannot claim back (the owner, 2026-11-29: 260 on the bill, 273 ours).
 /// Empty when it is the price typed, as for a shop that claims the GST and has no discount.
-fn our_cost_text(ctx: &Shared, l: &Line) -> String {
+/// The line's part of a discount on the whole bill is off it too.
+fn our_cost_text(ctx: &Shared, l: &Line, keep: Keep) -> String {
     let Ok(rate) = Paise::parse(&l.rate) else { return String::new() };
     let discount = pct_to_bps(&l.discount).unwrap_or(0);
     let gst = pct_to_bps(&l.gst).unwrap_or(0);
-    match ctx.store.borrow().bill_line_margin(l.variant_id, rate, discount, gst, Paise::ZERO) {
+    match ctx.store.borrow().bill_line_margin(l.variant_id, kept_rate(rate, keep), discount, gst, Paise::ZERO) {
         Ok(m) if m.cost != rate => format!("Our cost {}", fmt::money_short(m.cost)),
         _ => String::new(),
     }
@@ -507,8 +552,8 @@ fn barcode_problem(ctx: &Shared, l: &Line) -> String {
     }
 }
 
-fn line_row(ctx: &Shared, i: usize, l: &Line, total: Option<Paise>) -> StockLine {
-    let (margin, below) = margin_text(ctx, l);
+fn line_row(ctx: &Shared, i: usize, l: &Line, total: Option<Paise>, keep: Keep) -> StockLine {
+    let (margin, below) = margin_text(ctx, l, keep);
     StockLine {
         index: i as i32,
         name: l.name.clone().into(),
@@ -522,7 +567,7 @@ fn line_row(ctx: &Shared, i: usize, l: &Line, total: Option<Paise>) -> StockLine
         price_now: l.price_now.to_plain().trim_end_matches(".00").into(),
         code: l.code.clone().into(),
         margin: margin.into(),
-        our_cost: our_cost_text(ctx, l).into(),
+        our_cost: our_cost_text(ctx, l, keep).into(),
         below,
         tag: l.tagging.index(),
         one: l.one.clone().into(),
@@ -540,21 +585,23 @@ fn recompute(ctx: &Shared, ed: &Ed, rebuild: bool) {
     let round = if s.get_round_off().trim().is_empty() { Ok(Paise::ZERO) } else { Paise::parse(&s.get_round_off()) };
     let result = inputs(&e.lines).and_then(|inp| {
         let r = round.clone().map_err(|e| e.to_string())?;
-        compute_purchase(&inp, supply(ctx, &e, s.get_vendor_index()), r).map_err(|e| e.to_string())
+        let off = bill_discount(&s.get_bill_discount())?;
+        compute_purchase(&inp, supply(ctx, &e, s.get_vendor_index()), off, r).map_err(|e| e.to_string())
     });
     let totals: Vec<Option<Paise>> = match &result {
         Ok((lines, _)) => lines.iter().map(|l| Some(l.total)).collect(),
         Err(_) => vec![None; e.lines.len()],
     };
+    let keep = keeps(&result, e.lines.len());
     if rebuild {
-        e.model.set_vec(e.lines.iter().enumerate().map(|(i, l)| line_row(ctx, i, l, totals[i])).collect::<Vec<_>>());
+        e.model.set_vec(e.lines.iter().enumerate().map(|(i, l)| line_row(ctx, i, l, totals[i], keep[i])).collect::<Vec<_>>());
         s.set_lines(e.model.clone().into());
     } else {
         for (i, t) in totals.iter().enumerate() {
             if let Some(mut row) = e.model.row_data(i) {
                 let text = t.map(fmt::money).unwrap_or_else(|| "–".into());
-                let (margin, below) = margin_text(ctx, &e.lines[i]);
-                let our_cost = our_cost_text(ctx, &e.lines[i]);
+                let (margin, below) = margin_text(ctx, &e.lines[i], keep[i]);
+                let our_cost = our_cost_text(ctx, &e.lines[i], keep[i]);
                 let problem = barcode_problem(ctx, &e.lines[i]);
                 let wanted = e.lines[i].tag_wanted(i + 1).is_some();
                 if row.total != text || row.margin != margin || row.our_cost != our_cost || row.below != below || row.slots != e.lines[i].slots_text() || row.tag != e.lines[i].tagging.index() || row.gst != e.lines[i].gst || row.one != e.lines[i].one || row.problem != problem || row.wanted != wanted {
@@ -582,6 +629,7 @@ fn recompute(ctx: &Shared, ed: &Ed, rebuild: bool) {
     }
     match result {
         Ok((_, t)) => {
+            s.set_bill_off(if t.bill_discount.is_zero() { "".into() } else { fmt::money(t.bill_discount) });
             s.set_taxable(fmt::money(t.taxable));
             s.set_gst(fmt::money(t.tax()));
             s.set_total(fmt::money(t.total));
@@ -589,6 +637,7 @@ fn recompute(ctx: &Shared, ed: &Ed, rebuild: bool) {
         }
         Err(err) => {
             // Never leave the last bill's figures showing.
+            s.set_bill_off("".into());
             s.set_taxable("–".into());
             s.set_gst("–".into());
             s.set_total("–".into());
@@ -761,6 +810,7 @@ fn open_editor(ctx: &Shared, ed: &Ed, bill_id: Option<i64>) {
             s.set_bill_date(display_date(d.bill_date).into());
             s.set_received_date(display_date(d.received_date).into());
             s.set_round_off(if d.round_off.is_zero() { "".into() } else { d.round_off.to_plain().into() });
+            s.set_bill_discount(bill_discount_text(d.bill_discount).into());
             s.set_notes(d.notes.clone().into());
             let lines = d
                 .lines
@@ -795,6 +845,7 @@ fn open_editor(ctx: &Shared, ed: &Ed, bill_id: Option<i64>) {
             s.set_bill_date(t.clone().into());
             s.set_received_date(t.into());
             s.set_round_off("".into());
+            s.set_bill_discount("".into());
             s.set_notes("".into());
             let mut e = ed.borrow_mut();
             e.bill_id = None;
@@ -918,6 +969,7 @@ fn draft(ctx: &Shared, ed: &Ed) -> Result<PurchaseDraft, String> {
         supplier_bill_no: s.get_supplier_no().to_string(),
         bill_date,
         received_date: received,
+        bill_discount: bill_discount(&s.get_bill_discount())?,
         round_off,
         notes: s.get_notes().to_string(),
         lines: e
@@ -1363,7 +1415,7 @@ pub fn wire(ctx: &Shared) {
         }
         let sup = supply(&c, &e.borrow(), s.get_vendor_index());
         let inp: Vec<PurchaseLineInput> = d.lines.iter().map(|l| PurchaseLineInput { qty: l.qty, rate: l.rate, discount_bps: l.discount_bps, gst_rate_bps: l.gst_rate_bps }).collect();
-        let Ok((_, t)) = compute_purchase(&inp, sup, d.round_off) else { return };
+        let Ok((_, t)) = compute_purchase(&inp, sup, d.bill_discount, d.round_off) else { return };
         let pieces: Qty = d.lines.iter().map(|l| l.qty).sum();
         let vendor = e.borrow().vendors.get(s.get_vendor_index() as usize).map(|v| v.name.clone()).unwrap_or_default();
         // Under Composition (or not registered) the GST cannot be claimed back: it is part of
@@ -1387,6 +1439,16 @@ pub fn wire(ctx: &Shared) {
                 t.total.format_inr(),
                 display_date(d.bill_date)
             )
+        };
+        // The discount on the whole bill, said once, so it can be checked against their bill.
+        let text = if t.bill_discount.is_zero() {
+            text
+        } else {
+            let typed = match d.bill_discount {
+                BillDiscount::Percent(bps) => format!(" ({})", bill_discount_text(BillDiscount::Percent(bps))),
+                _ => String::new(),
+            };
+            format!("{text}\nTheir discount on the whole bill{typed}, {}, is off the value before GST.", t.bill_discount.format_inr())
         };
         s.set_review_text(text.into());
         let changes = d.lines.iter().filter(|l| l.sell_price.0 > 0 && c.store.borrow().variant(l.variant_id).is_ok_and(|v| v.price != l.sell_price)).count() as i64;
@@ -1475,13 +1537,13 @@ fn return_totals(ctx: &Shared, r: &ReturnEditor, rebuild: bool) {
     let company_state = ctx.store.borrow().company().map(|c| c.state_code).unwrap_or_default();
     let vendor_state = r.vendors.get(s.get_r_vendor().max(0) as usize).map(|v| v.state_code.clone());
     let supply = SupplyKind::between(&company_state, vendor_state.as_deref());
-    let res = inputs(&r.lines).and_then(|i| compute_purchase(&i, supply, Paise::ZERO).map_err(|e| e.to_string()));
+    let res = inputs(&r.lines).and_then(|i| compute_purchase(&i, supply, BillDiscount::None, Paise::ZERO).map_err(|e| e.to_string()));
     let totals: Vec<Option<Paise>> = match &res {
         Ok((l, _)) => l.iter().map(|x| Some(x.total)).collect(),
         Err(_) => vec![None; r.lines.len()],
     };
     if rebuild {
-        r.model.set_vec(r.lines.iter().enumerate().map(|(i, l)| line_row(ctx, i, l, totals[i])).collect::<Vec<_>>());
+        r.model.set_vec(r.lines.iter().enumerate().map(|(i, l)| line_row(ctx, i, l, totals[i], ALL)).collect::<Vec<_>>());
         s.set_r_lines(r.model.clone().into());
     } else {
         for (i, t) in totals.iter().enumerate() {

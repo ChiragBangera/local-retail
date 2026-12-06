@@ -69,6 +69,7 @@ fn bill(vendor: i64, lines: Vec<PurchaseLineDraft>) -> PurchaseDraft {
         supplier_bill_no: "MA-7".into(),
         bill_date: retail_store::clock::today(),
         received_date: retail_store::clock::today(),
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines,

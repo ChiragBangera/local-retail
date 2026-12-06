@@ -60,6 +60,7 @@ fn draft(vendor: i64, no: &str, date: Date, vid: i64, rate: Paise) -> PurchaseDr
         supplier_bill_no: no.into(),
         bill_date: date,
         received_date: date,
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(2), rate, gst_rate_bps: 500, no_tags: true, ..Default::default() }],

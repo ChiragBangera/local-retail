@@ -68,7 +68,7 @@ fn line(vid: i64, qty: Qty, rate: i64) -> PurchaseLineDraft {
 
 fn bill(s: &mut Store, owner: &User, vendor: i64, no: &str, days_ago: i64, lines: Vec<PurchaseLineDraft>, post: bool) -> i64 {
     let day = today() - Duration::days(days_ago);
-    let d = PurchaseDraft { vendor_id: vendor, supplier_bill_no: no.into(), bill_date: day, received_date: day, round_off: Paise::ZERO, notes: String::new(), lines };
+    let d = PurchaseDraft { vendor_id: vendor, supplier_bill_no: no.into(), bill_date: day, received_date: day, bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines };
     let id = s.save_purchase_draft(owner, None, &d).unwrap();
     if post {
         s.post_purchase(owner, id, &[]).unwrap();

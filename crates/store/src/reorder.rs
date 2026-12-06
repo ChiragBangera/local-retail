@@ -258,6 +258,7 @@ impl Store {
             supplier_bill_no: String::new(),
             bill_date: t,
             received_date: t,
+            bill_discount: Default::default(),
             round_off: Paise::ZERO,
             notes: "From What should I order. Check quantities and rates against the vendor's bill before adding to stock.".into(),
             lines: draft_lines,

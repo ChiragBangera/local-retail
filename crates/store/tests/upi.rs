@@ -68,6 +68,7 @@ fn shop_without_upi() -> (Store, User, i64) {
         supplier_bill_no: "MA-1".into(),
         bill_date: retail_store::clock::today(),
         received_date: retail_store::clock::today(),
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(40), rate: rs(700), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],

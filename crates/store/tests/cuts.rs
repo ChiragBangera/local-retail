@@ -140,6 +140,7 @@ fn shop() -> (Store, User) {
         supplier_bill_no: "MA-1".into(),
         bill_date: today() - Duration::days(10),
         received_date: today() - Duration::days(10),
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![

@@ -45,7 +45,7 @@ fn product(s: &mut Store, owner: &User, name: &str, kind: ProductKind, reorder: 
 fn buy(s: &mut Store, owner: &User, vendor: i64, items: &[(i64, Qty, i64)], days_ago: i64) {
     let d = today() - time::Duration::days(days_ago);
     let lines = items.iter().map(|(v, q, rate)| PurchaseLineDraft { variant_id: *v, qty: *q, rate: rs(*rate), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }).collect();
-    let id = s.save_purchase_draft(owner, None, &PurchaseDraft { vendor_id: vendor, supplier_bill_no: format!("B{days_ago}"), bill_date: d, received_date: d, round_off: Paise::ZERO, notes: String::new(), lines }).unwrap();
+    let id = s.save_purchase_draft(owner, None, &PurchaseDraft { vendor_id: vendor, supplier_bill_no: format!("B{days_ago}"), bill_date: d, received_date: d, bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines }).unwrap();
     s.post_purchase(owner, id, &[]).unwrap();
 }
 

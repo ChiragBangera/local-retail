@@ -98,6 +98,7 @@ fn the_years_files_are_named_by_date_vendor_and_bill_number() {
         supplier_bill_no: no.into(),
         bill_date: today(),
         received_date: today(),
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(2), rate: Paise::from_rupees(500), gst_rate_bps: 500, ..Default::default() }],

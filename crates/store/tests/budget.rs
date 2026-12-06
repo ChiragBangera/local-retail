@@ -61,6 +61,7 @@ fn shop() -> (Store, User, i64) {
         supplier_bill_no: "MA-1".into(),
         bill_date: long_ago,
         received_date: long_ago,
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(60), rate: rs(500), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],

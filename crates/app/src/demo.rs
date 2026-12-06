@@ -210,7 +210,7 @@ pub fn seed(s: &mut Store) -> StoreResult<()> {
     lines.extend(lines_for(s, trouser, 5, 780)?);
     lines.extend(lines_for(s, dress, 3, 1_650)?);
     lines.extend(lines_for(s, kurti, 4, 520)?);
-    let b1 = s.save_purchase_draft(&owner, None, &PurchaseDraft { vendor_id: v1, supplier_bill_no: "MAW-2611-014".into(), bill_date: today, received_date: today, round_off: Paise::ZERO, notes: String::new(), lines })?;
+    let b1 = s.save_purchase_draft(&owner, None, &PurchaseDraft { vendor_id: v1, supplier_bill_no: "MAW-2611-014".into(), bill_date: today, received_date: today, bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines })?;
     s.post_purchase(&owner, b1, &[(PaymentMode::Bank, rs(20_000))])?;
     // The photo of their bill, and a PDF they sent for the silk weavers' bill (PRD §9.3).
     if let Ok(photo) = crate::bill_files::prepare("IMG-20261121-WA0007.jpg", sample_bill_photo(9)) {
@@ -219,12 +219,12 @@ pub fn seed(s: &mut Store) -> StoreResult<()> {
     let mut lines = lines_for(s, mysore, 1, 5_600)?;
     lines.extend(lines_for(s, kanji, 1, 12_400)?);
     lines.extend(lines_for(s, cotton, 4, 760)?);
-    let b2 = s.save_purchase_draft(&owner, None, &PurchaseDraft { vendor_id: v2, supplier_bill_no: "KSW/1187".into(), bill_date: today, received_date: today, round_off: Paise::ZERO, notes: String::new(), lines })?;
+    let b2 = s.save_purchase_draft(&owner, None, &PurchaseDraft { vendor_id: v2, supplier_bill_no: "KSW/1187".into(), bill_date: today, received_date: today, bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines })?;
     s.post_purchase(&owner, b2, &[])?;
     s.attach_bill_file(&owner, b2, &retail_store::bill_files::NewBillFile { name: "KSW-1187 tax invoice.pdf".into(), bytes: sample_bill_pdf("Kanchi Silk Weavers - Tax invoice KSW/1187") })?;
     // A draft waiting for the owner.
     let lines = lines_for(s, tee, 6, 410)?.into_iter().take(2).collect();
-    s.save_purchase_draft(&owner, None, &PurchaseDraft { vendor_id: v1, supplier_bill_no: "MAW-2611-031".into(), bill_date: today, received_date: today, round_off: Paise::ZERO, notes: "Check quantity before adding".into(), lines })?;
+    s.save_purchase_draft(&owner, None, &PurchaseDraft { vendor_id: v1, supplier_bill_no: "MAW-2611-031".into(), bill_date: today, received_date: today, bill_discount: Default::default(), round_off: Paise::ZERO, notes: "Check quantity before adding".into(), lines })?;
 
     let lakshmi = s.save_customer(&owner, None, &CustomerInput { name: "Lakshmi Rao".into(), phone: "9845012345".into(), ..Default::default() })?;
     let _meena = s.save_customer(&owner, None, &CustomerInput { name: "Meena Shetty".into(), phone: "9880011223".into(), ..Default::default() })?;
@@ -634,6 +634,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                     supplier_bill_no: "MAW-SEASON".into(),
                     bill_date: t,
                     received_date: t,
+                    bill_discount: Default::default(),
                     round_off: Paise::ZERO,
                     notes: String::new(),
                     lines: found.iter().map(|v| PurchaseLineDraft { variant_id: v.variant_id, qty: Qty::units(150), rate: rs(400), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }).collect(),
@@ -1494,7 +1495,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             let tee = ctx.store.borrow().search_variants("t-shirt black m", 1).ok().and_then(|v| v.first().map(|x| x.variant_id));
             if let (Some(vendor_id), Some(variant_id)) = (metro, tee) {
                 let day = from + time::Duration::days(6);
-                let draft = PurchaseDraft { vendor_id, supplier_bill_no: "MAW-2610-009".into(), bill_date: day, received_date: day, round_off: Paise::ZERO, notes: String::new(), lines: vec![PurchaseLineDraft { variant_id, qty: Qty::units(10), rate: rs(410), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }] };
+                let draft = PurchaseDraft { vendor_id, supplier_bill_no: "MAW-2610-009".into(), bill_date: day, received_date: day, bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines: vec![PurchaseLineDraft { variant_id, qty: Qty::units(10), rate: rs(410), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }] };
                 let mut st = ctx.store.borrow_mut();
                 if let Ok(id) = st.save_purchase_draft(&owner, None, &draft) {
                     let _ = st.post_purchase(&owner, id, &[]);
@@ -1808,6 +1809,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                             supplier_bill_no: no.into(),
                             bill_date: day,
                             received_date: day,
+                            bill_discount: Default::default(),
                             round_off: retail_domain::Paise::ZERO,
                             notes: String::new(),
                             lines: vec![retail_store::purchase::PurchaseLineDraft { variant_id: vid, qty: retail_domain::Qty::units(3), rate: retail_domain::Paise::from_rupees(rate), discount_bps: disc, gst_rate_bps: 500, ..Default::default() }],
@@ -1895,7 +1897,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                         barcodes: ["8901000000101", "8901000000202", "8901000000202", "8901000000303", "8901000000404"].iter().map(|c| c.to_string()).collect(),
                         ..Default::default()
                     };
-                    let draft = retail_store::purchase::PurchaseDraft { vendor_id, supplier_bill_no: "JK-118".into(), bill_date: retail_store::clock::today(), received_date: retail_store::clock::today(), round_off: Paise::ZERO, notes: String::new(), lines: vec![line] };
+                    let draft = retail_store::purchase::PurchaseDraft { vendor_id, supplier_bill_no: "JK-118".into(), bill_date: retail_store::clock::today(), received_date: retail_store::clock::today(), bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines: vec![line] };
                     let id = ctx.store.borrow_mut().save_purchase_draft(&owner, None, &draft);
                     if let Ok(id) = id {
                         let _ = ctx.store.borrow_mut().post_purchase(&owner, id, &[]);
@@ -2966,11 +2968,12 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 }
             }
         }
-        ("stock-new", "prices") | ("stock-new", "nobillno") | ("stock-new", "composition") => {
+        ("stock-new", "prices") | ("stock-new", "nobillno") | ("stock-new", "composition") | ("stock-new", "billdisc") | ("stock-new", "billdiscok") => {
             // Selling price and margin on each line (B3): a new price typed on one, the
             // vendor's codes, and a rate that leaves another below the safe price. With
             // "nobillno", their bill number is missing and Check and add to stock stops. With
-            // "composition", our cost (with the GST) under each price on their bill.
+            // "composition", our cost (with the GST) under each price on their bill. With
+            // "billdisc", their 2% off the whole bill, before GST ("billdiscok": then checked).
             if extra == "composition" {
                 composition(ctx);
             }
@@ -2994,6 +2997,16 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             if extra == "nobillno" {
                 st.set_supplier_no_missing(true);
                 st.invoke_review();
+            }
+            if extra.starts_with("billdisc") {
+                st.set_bill_discount("2%".into());
+                st.invoke_edit_line(-1, "billdisc".into(), "2%".into());
+                if extra == "billdiscok" {
+                    for i in 0..slint::Model::row_count(&st.get_lines()) as i32 {
+                        st.invoke_edit_line(i, "tag".into(), "0".into());
+                    }
+                    st.invoke_review();
+                }
             }
         }
         ("stock-new", "found") | ("stock-new", "sizes") => {
@@ -3422,7 +3435,7 @@ fn vendor_history(ctx: &Shared) {
     let Ok(city) = city else { return };
     let post = |vendor_id: i64, no: &str, day: time::Date, lines: &[(&str, i64, i64)]| {
         let lines: Vec<PurchaseLineDraft> = lines.iter().filter_map(|(q, n, r)| find(q).map(|v| PurchaseLineDraft { variant_id: v.variant_id, qty: Qty::units(*n), rate: rs(*r), discount_bps: 0, gst_rate_bps: 500, ..Default::default() })).collect();
-        let d = PurchaseDraft { vendor_id, supplier_bill_no: no.into(), bill_date: day, received_date: day, round_off: Paise::ZERO, notes: String::new(), lines };
+        let d = PurchaseDraft { vendor_id, supplier_bill_no: no.into(), bill_date: day, received_date: day, bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines };
         let mut st = ctx.store.borrow_mut();
         if let Ok(id) = st.save_purchase_draft(&owner, None, &d) {
             let _ = st.post_purchase(&owner, id, &[]);

@@ -58,6 +58,7 @@ fn setup() -> (Store, User, i64, i64, i64) {
         supplier_bill_no: "MA-1".into(),
         bill_date: retail_store::clock::today(),
         received_date: retail_store::clock::today(),
+        bill_discount: Default::default(),
         round_off: Paise::ZERO,
         notes: String::new(),
         lines: vec![PurchaseLineDraft { variant_id: vid, qty: Qty::units(10), rate: rs(520), discount_bps: 0, gst_rate_bps: 500, ..Default::default() }],

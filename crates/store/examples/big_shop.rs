@@ -158,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 lines.push(PurchaseLineDraft { variant_id, qty: Qty::units(2 + dice.below(9) as i64), rate: Paise(price * 6 / 10), gst_rate_bps: 500, ..Default::default() });
             }
         }
-        let draft = PurchaseDraft { vendor_id, supplier_bill_no: format!("VB-{}", 1000 + n), bill_date: day, received_date: day, round_off: Paise::ZERO, notes: String::new(), lines };
+        let draft = PurchaseDraft { vendor_id, supplier_bill_no: format!("VB-{}", 1000 + n), bill_date: day, received_date: day, bill_discount: Default::default(), round_off: Paise::ZERO, notes: String::new(), lines };
         let id = s.save_purchase_draft(&owner, None, &draft)?;
         s.post_purchase(&owner, id, &[])?;
     }

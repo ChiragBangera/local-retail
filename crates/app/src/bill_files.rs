@@ -401,7 +401,13 @@ fn refresh_bill(ctx: &Shared) -> bool {
             .collect(),
     ));
     let round = if v.round_off.is_zero() { String::new() } else { format!(" · round off {}", v.round_off.format_inr()) };
-    s.set_vb_totals(format!("Before GST {} · GST {}{round} · Bill total {}", v.taxable.format_inr(), v.gst.format_inr(), v.total.format_inr()).into());
+    // Their discount on the whole bill, as their bill has it, already off the value before GST.
+    let off = match (v.bill_discount.is_zero(), v.bill_discount_typed.ends_with('%')) {
+        (true, _) => String::new(),
+        (false, true) => format!("Discount on the bill {} ({}) · ", v.bill_discount_typed, v.bill_discount.format_inr()),
+        (false, false) => format!("Discount on the bill {} · ", v.bill_discount.format_inr()),
+    };
+    s.set_vb_totals(format!("{off}Before GST {} · GST {}{round} · Bill total {}", v.taxable.format_inr(), v.gst.format_inr(), v.total.format_inr()).into());
     s.set_vb_posted(v.status == "posted");
     s.set_vb_can_change(ctx.is_owner() && v.status == "posted");
     s.set_vb_files(fmt::model(rows));

@@ -2,7 +2,7 @@
 
 use retail_domain::accounting::{Journal, PaymentMode, acct};
 use retail_domain::gst::{SupplyKind, purchase_rate_bps};
-use retail_domain::purchase::{PurchaseLineInput, compute_purchase, piece_cost};
+use retail_domain::purchase::{BillDiscount, PurchaseLineInput, compute_purchase, piece_cost};
 use retail_domain::tags::{MAX_CODE, tidy_scan};
 use retail_domain::{Paise, Qty};
 use rusqlite::{OptionalExtension, params};
@@ -45,6 +45,8 @@ pub struct PurchaseDraft {
     pub supplier_bill_no: String,
     pub bill_date: Date,
     pub received_date: Date,
+    /// The discount on the whole bill, if their bill has one (before GST).
+    pub bill_discount: BillDiscount,
     pub round_off: Paise,
     pub notes: String,
     pub lines: Vec<PurchaseLineDraft>,
@@ -77,7 +79,8 @@ pub struct PurchaseViewLine {
     pub discount_bps: i64,
     pub gst_rate_bps: i64,
     pub total: Paise,
-    /// What one piece cost the shop: with the GST when the shop cannot claim it back.
+    /// What one piece cost the shop: after its discounts, the bill's too, and with the GST
+    /// when the shop cannot claim it back.
     pub our_cost: Paise,
 }
 
@@ -92,6 +95,10 @@ pub struct PurchaseBillView {
     pub bill_date: String,
     pub received_date: String,
     pub status: String,
+    /// The discount on the whole bill as their bill has it ("2%" or "₹500"), empty for none,
+    /// and what it came to (already off `taxable`).
+    pub bill_discount_typed: String,
+    pub bill_discount: Paise,
     pub taxable: Paise,
     pub gst: Paise,
     pub round_off: Paise,
@@ -313,7 +320,12 @@ impl Store {
             .iter()
             .map(|l| PurchaseLineInput { qty: l.qty, rate: l.rate, discount_bps: l.discount_bps, gst_rate_bps: l.gst_rate_bps })
             .collect();
-        let (results, totals) = compute_purchase(&inputs, supply, d.round_off)?;
+        let (results, totals) = compute_purchase(&inputs, supply, d.bill_discount, d.round_off)?;
+        let (off_bps, off_amount) = match d.bill_discount {
+            BillDiscount::None => (0, 0),
+            BillDiscount::Percent(bps) => (bps, 0),
+            BillDiscount::Amount(a) => (0, a.0),
+        };
         if d.round_off.abs() > Paise::from_rupees(5) {
             return invalid("Round-off on a vendor bill is normally under ₹1. Check the bill total");
         }
@@ -333,9 +345,11 @@ impl Store {
                     }
                     tx.execute(
                         "UPDATE purchase_bills SET vendor_id=?1, supplier_bill_no=?2, bill_date=?3, received_date=?4, supply=?5,
-                         taxable=?6, cgst=?7, sgst=?8, igst=?9, round_off=?10, total=?11, notes=?12 WHERE id=?13",
+                         taxable=?6, cgst=?7, sgst=?8, igst=?9, round_off=?10, total=?11, notes=?12,
+                         bill_discount_bps=?14, bill_discount_amount=?15, bill_discount=?16 WHERE id=?13",
                         params![d.vendor_id, d.supplier_bill_no.trim(), fmt_date(d.bill_date), fmt_date(d.received_date), supply_str(supply),
-                                totals.taxable.0, totals.cgst.0, totals.sgst.0, totals.igst.0, totals.round_off.0, totals.total.0, d.notes.trim(), bid],
+                                totals.taxable.0, totals.cgst.0, totals.sgst.0, totals.igst.0, totals.round_off.0, totals.total.0, d.notes.trim(), bid,
+                                off_bps, off_amount, totals.bill_discount.0],
                     )?;
                     tx.execute("DELETE FROM purchase_lines WHERE bill_id = ?1", [bid])?;
                     tx.execute("DELETE FROM purchase_line_barcodes WHERE bill_id = ?1", [bid])?;
@@ -343,10 +357,12 @@ impl Store {
                 }
                 None => {
                     tx.execute(
-                        "INSERT INTO purchase_bills(vendor_id, supplier_bill_no, bill_date, received_date, status, supply, taxable, cgst, sgst, igst, round_off, total, notes, created_at)
-                         VALUES (?1, ?2, ?3, ?4, 'draft', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        "INSERT INTO purchase_bills(vendor_id, supplier_bill_no, bill_date, received_date, status, supply, taxable, cgst, sgst, igst, round_off, total, notes, created_at,
+                                                    bill_discount_bps, bill_discount_amount, bill_discount)
+                         VALUES (?1, ?2, ?3, ?4, 'draft', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                         params![d.vendor_id, d.supplier_bill_no.trim(), fmt_date(d.bill_date), fmt_date(d.received_date), supply_str(supply),
-                                totals.taxable.0, totals.cgst.0, totals.sgst.0, totals.igst.0, totals.round_off.0, totals.total.0, d.notes.trim(), now_string()],
+                                totals.taxable.0, totals.cgst.0, totals.sgst.0, totals.igst.0, totals.round_off.0, totals.total.0, d.notes.trim(), now_string(),
+                                off_bps, off_amount, totals.bill_discount.0],
                     )?;
                     tx.last_insert_rowid()
                 }
@@ -373,12 +389,12 @@ impl Store {
     }
 
     pub fn purchase_draft(&self, id: i64) -> StoreResult<PurchaseDraft> {
-        let (vendor_id, no, bill_date, received, round_off, notes): (i64, String, String, String, i64, String) = self
+        let (vendor_id, no, bill_date, received, round_off, notes, off_bps, off_amount): (i64, String, String, String, i64, String, i64, i64) = self
             .conn()
             .query_row(
-                "SELECT vendor_id, supplier_bill_no, bill_date, received_date, round_off, notes FROM purchase_bills WHERE id = ?1",
+                "SELECT vendor_id, supplier_bill_no, bill_date, received_date, round_off, notes, bill_discount_bps, bill_discount_amount FROM purchase_bills WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
             )
             .optional()?
             .ok_or_else(|| StoreError::NotFound("Vendor bill".into()))?;
@@ -416,6 +432,13 @@ impl Store {
             supplier_bill_no: no,
             bill_date: parse_date(&bill_date)?,
             received_date: parse_date(&received)?,
+            bill_discount: if off_bps > 0 {
+                BillDiscount::Percent(off_bps)
+            } else if off_amount > 0 {
+                BillDiscount::Amount(Paise(off_amount))
+            } else {
+                BillDiscount::None
+            },
             round_off: Paise(round_off),
             notes,
             lines,
@@ -566,7 +589,7 @@ impl Store {
             .conn()
             .query_row(
                 "SELECT b.id, b.vendor_id, v.name, b.supplier_bill_no, b.bill_date, b.received_date, b.status, b.taxable, b.cgst + b.sgst + b.igst,
-                        b.round_off, b.total, b.notes, COALESCE(b.posted_at, ''), COALESCE(u.name, '')
+                        b.round_off, b.total, b.notes, COALESCE(b.posted_at, ''), COALESCE(u.name, ''), b.bill_discount_bps, b.bill_discount_amount, b.bill_discount
                  FROM purchase_bills b JOIN vendors v ON v.id = b.vendor_id LEFT JOIN users u ON u.id = b.posted_by WHERE b.id = ?1",
                 [id],
                 |r| {
@@ -578,6 +601,12 @@ impl Store {
                         bill_date: r.get(4)?,
                         received_date: r.get(5)?,
                         status: r.get(6)?,
+                        bill_discount_typed: match (r.get::<_, i64>(14)?, r.get::<_, i64>(15)?) {
+                            (bps, _) if bps > 0 => format!("{}%", retail_domain::gst::pct(bps)),
+                            (_, amount) if amount > 0 => Paise(amount).format_inr(),
+                            _ => String::new(),
+                        },
+                        bill_discount: Paise(r.get(16)?),
                         taxable: Paise(r.get(7)?),
                         gst: Paise(r.get(8)?),
                         round_off: Paise(r.get(9)?),
@@ -593,7 +622,7 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound("Vendor bill".into()))?;
         let claims = load_company(self.conn())?.scheme.charges_gst();
         let mut st = self.conn().prepare(
-            "SELECT p.name, v.size, v.color, v.sku, l.qty, l.rate, l.discount_bps, l.gst_rate_bps, l.total, v.id
+            "SELECT p.name, v.size, v.color, v.sku, l.qty, l.rate, l.discount_bps, l.gst_rate_bps, l.total, v.id, l.taxable, l.tax
              FROM purchase_lines l JOIN variants v ON v.id = l.variant_id JOIN products p ON p.id = v.product_id
              WHERE l.bill_id = ?1 ORDER BY l.line_no",
         )?;
@@ -610,7 +639,12 @@ impl Store {
                     discount_bps: r.get(6)?,
                     gst_rate_bps: r.get(7)?,
                     total: Paise(r.get(8)?),
-                    our_cost: piece_cost(Paise(r.get(5)?), r.get(6)?, r.get(7)?, claims),
+                    // From the line's value before GST, which is after the bill's discount too.
+                    our_cost: {
+                        let (qty, taxable, tax): (i64, i64, i64) = (r.get(4)?, r.get(10)?, r.get(11)?);
+                        let value = if claims { taxable } else { taxable + tax };
+                        Paise(if qty > 0 { retail_domain::money::div_round(value as i128 * 1000, qty as i128) } else { 0 })
+                    },
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -708,7 +742,7 @@ impl Store {
         let company = load_company(self.conn())?;
         let supply = SupplyKind::between(&company.state_code, Some(&vendor_state));
         let inputs: Vec<PurchaseLineInput> = lines.iter().map(|l| PurchaseLineInput { qty: l.qty, rate: l.rate, discount_bps: 0, gst_rate_bps: l.gst_rate_bps }).collect();
-        Ok(compute_purchase(&inputs, supply, Paise::ZERO)?)
+        Ok(compute_purchase(&inputs, supply, BillDiscount::None, Paise::ZERO)?)
     }
 
     /// Sends goods back to a vendor (debit note, PRD §9.4): stock OUT at average cost,
