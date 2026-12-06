@@ -119,7 +119,7 @@ pub fn open_detail(ctx: &Shared, product_id: i64) {
 fn reset_form(ctx: &Shared, form: &Form, l: &Lists, carry: bool) {
     let ui = ctx.ui();
     let p = ui.global::<Products>();
-    for set in [Products::set_item, Products::set_sub_item, Products::set_item_sold, Products::set_model, Products::set_brand, Products::set_category, Products::set_price, Products::set_mrp, Products::set_error, Products::set_carried] {
+    for set in [Products::set_item, Products::set_sub_item, Products::set_item_sold, Products::set_model, Products::set_brand, Products::set_category, Products::set_price, Products::set_mrp, Products::set_cost, Products::set_error, Products::set_carried] {
         set(&p, "".into());
     }
     p.set_department("".into());
@@ -324,6 +324,31 @@ fn save_new(c: &Shared, f: &Form, l: &Lists, next: bool) {
     }
 }
 
+/// Ends a trip to Add product from a vendor bill or from the counter. Its Save and Back end it
+/// themselves; any other way off the page (the menu, a lock) ends it here, so Edit product and
+/// the next Add product never show that bill's vendor, Qty and Cost columns, cost price, or
+/// scanned code (the user, 2026-12-06: a cost of ₹810 and another vendor's name on Edit product).
+/// What was picked for the product stays, as a half-filled form does.
+fn end_trip(c: &Shared, f: &Form) {
+    let ui = c.ui();
+    let p = ui.global::<Products>();
+    c.return_to_bill.set(false);
+    c.pending_barcode.borrow_mut().take();
+    p.set_pending_barcode("".into());
+    if !p.get_for_bill() {
+        return;
+    }
+    p.set_for_bill(false);
+    p.set_for_bill_vendor("".into());
+    p.set_cost("".into());
+    // How many came and their cost were for that bill; its codes are scanned on the bill.
+    let rows: Vec<VariantDraft> = f.data.borrow().iter().cloned().map(|d| VariantDraft { qty: "".into(), cost: "".into(), barcode: "".into(), ..d }).collect();
+    if !rows.is_empty() {
+        *f.data.borrow_mut() = rows.clone();
+        f.drafts.set_vec(rows);
+    }
+}
+
 /// Opens Edit product: the Add product page filled in with the product (the user, 2026-11-24:
 /// editing works the way adding does), its sizes and colours listed with their prices.
 fn open_edit(c: &Shared, f: &Form, l: &Lists, pid: i64) {
@@ -331,6 +356,10 @@ fn open_edit(c: &Shared, f: &Form, l: &Lists, pid: i64) {
     let p = ui.global::<Products>();
     let found = c.store.borrow().products("").ok().and_then(|v| v.into_iter().find(|x| x.id == pid));
     let Some(x) = found else { return };
+    // Editing is never part of a vendor bill or opening stock: no Qty or Cost columns, no
+    // bill banner (the user, 2026-12-06).
+    end_trip(c, f);
+    p.set_on_shelf(false);
     reset_form(c, f, l, false);
     p.set_editing(pid as i32);
     p.set_brand(x.brand.clone().into());
@@ -524,6 +553,12 @@ pub fn wire(ctx: &Shared) {
             reset_form(c, &f, &l, true);
         } else if let Some(code) = c.pending_barcode.borrow().clone() {
             p.set_pending_barcode(fmt::short_code(&code).into());
+        }
+    });
+    let f = form.clone();
+    ctx.on_page("*", move |c| {
+        if c.ui().global::<crate::App>().get_page() != "product-new" {
+            end_trip(c, &f);
         }
     });
     let (c, f, l) = (ctx.clone(), form.clone(), lists.clone());

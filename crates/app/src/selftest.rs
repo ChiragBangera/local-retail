@@ -2424,6 +2424,7 @@ fn run(c: &Shared) -> Vec<String> {
     no_returns(c, &mut f);
     bill_photos(c, &m, &mut f);
     new_item_on_vendor_bill(c, &mut f);
+    bill_trip_ends(c, &mut f);
     piece_barcodes(c, &mut f);
     bill_line_prices(c, &mut f);
     whole_bill_discount(c, &mut f);
@@ -4106,6 +4107,42 @@ fn bill_photos(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<S
     s.set_vb_open(false);
     ui.global::<crate::App>().invoke_sign_out();
     ui.global::<SignIn>().invoke_submit("4826".into());
+}
+
+/// Leaving Add new item by the menu ends the vendor bill's trip (the user, 2026-12-06: Edit
+/// product showed another vendor's bill banner, its Qty and Cost columns, and a cost of ₹810).
+/// Edit product never shows a bill, even one left over; the next Add product is a plain one.
+fn bill_trip_ends(c: &Shared, f: &mut Vec<String>) {
+    eprintln!("selftest: leaving Add new item by the menu ends the vendor bill's trip");
+    let ui = c.ui();
+    let s = ui.global::<Stock>();
+    let p = ui.global::<Products>();
+    let app = ui.global::<crate::App>();
+    s.invoke_new_bill();
+    s.set_vendor_index(0);
+    s.invoke_search_changed("green linen kurta".into());
+    s.invoke_add_new_item();
+    check(app.get_page() == "product-new" && p.get_for_bill() && !p.get_for_bill_vendor().is_empty() && p.get_with_qty(), "Add new item opens for the vendor bill", f);
+    p.set_cost("810".into());
+    app.invoke_navigate("products".into());
+    check(app.get_page() == "products" && !p.get_for_bill() && p.get_for_bill_vendor().is_empty() && p.get_cost().is_empty(), "leaving it by the menu ends the bill's trip", f);
+    let pid = c.store.borrow().products("").ok().and_then(|v| v.first().map(|x| x.id)).unwrap_or(0);
+    open_detail(c, pid);
+    p.invoke_edit_product();
+    let plain = |p: &Products| !p.get_for_bill() && p.get_for_bill_vendor().is_empty() && !p.get_with_qty() && p.get_cost().is_empty() && p.get_pending_barcode().is_empty();
+    check(app.get_page() == "product-new" && p.get_editing() == pid as i32 && plain(&p), "Edit product then shows no bill banner, no Qty or Cost columns, and no cost", f);
+    p.invoke_cancel();
+    // A trip left over (as an older version could leave one) never reaches Edit product.
+    p.set_for_bill(true);
+    p.set_for_bill_vendor("Old vendor".into());
+    p.set_on_shelf(true);
+    p.set_cost("810".into());
+    p.invoke_edit_product();
+    check(app.get_page() == "product-new" && plain(&p), "Edit product clears a bill left over from before", f);
+    p.invoke_cancel();
+    app.invoke_navigate("product-new".into());
+    check(app.get_page() == "product-new" && p.get_editing() == 0 && plain(&p), "the next Add product is a plain one", f);
+    p.invoke_cancel();
 }
 
 /// New items inside the vendor bill (B2): a scan that finds nothing offers Add new item, the
