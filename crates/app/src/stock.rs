@@ -44,6 +44,8 @@ struct Line {
     product_id: i64,
     /// The pieces of the size in the shop now, which keep their price when it changes (PRD §28).
     in_shop: Qty,
+    /// The size's pieces at each of its prices, "3 at ₹949 · 6 at ₹1,049"; "" for one price.
+    split: String,
     /// How the pieces are tagged, chosen on purpose on each line (the owner, 2026-11-29).
     tagging: Tagging,
     /// The one barcode or QR code on all the pieces (`Tagging::OneCode`).
@@ -284,9 +286,20 @@ fn found_row(g: &[VariantInfo], their_code: Option<&str>) -> ItemFound {
             (_, 0 | 1) => list("size", &sizes),
             (_, k) => format!("{} · {k} colours", list("size", &sizes)),
         };
-        // Sizes with pieces still at an older price are chosen in Which sizes (PRD §28).
-        let older = distinct(g.iter().filter(|v| v.older()).map(|v| if v.size.trim().is_empty() { v.color.as_str() } else { v.size.as_str() }));
-        if older.is_empty() { all } else { format!("{all} · {} also at an older price", older.join(", ")) }
+        // A size at two prices says how many pieces are at each (PRD §28), chosen in Which
+        // sizes: "M: 3 at ₹949, 6 at ₹1,049".
+        let mut split: Vec<String> = Vec::new();
+        for v in g.iter().filter(|v| v.older()) {
+            let colour = if colours.len() > 1 || v.size.trim().is_empty() { v.color.as_str() } else { "" };
+            let label = [v.size.as_str(), colour].into_iter().filter(|x| !x.trim().is_empty()).collect::<Vec<_>>().join(" ");
+            if split.iter().any(|x| x.starts_with(&format!("{label}:"))) {
+                continue;
+            }
+            let mut same: Vec<&VariantInfo> = g.iter().filter(|w| w.size == v.size && w.color == v.color).collect();
+            same.sort_by_key(|w| (!w.older(), w.variant_id));
+            split.push(format!("{label}: {}", same.iter().map(|w| format!("{} at {}", w.on_hand, w.price.format_inr_short())).collect::<Vec<_>>().join(", ")));
+        }
+        if split.is_empty() { all } else { format!("{all} · {}", split.join(" · ")) }
     };
     ItemFound { name: first.product_name.clone().into(), detail: detail.into(), stock: stock.to_string().into(), sizes: g.len() as i32 }
 }
@@ -581,12 +594,17 @@ fn barcode_problem(ctx: &Shared, l: &Line) -> String {
 /// it, and pieces of the size already in the shop keep their price, the new ones kept apart
 /// (PRD §9.3a, §28). Empty while no new price is typed.
 fn price_note(l: &Line) -> String {
-    let Ok(sell) = sell_price(l) else { return String::new() };
+    // A size at two prices says how many pieces are at each (the user, 2026-12-06).
+    let in_shop = if l.split.is_empty() { String::new() } else { format!("In the shop: {}", l.split) };
+    let Ok(sell) = sell_price(l) else { return in_shop };
     if sell.is_zero() || sell == l.price_now {
-        return String::new();
+        return in_shop;
     }
     let mrp = mrp_after(l.price_now, l.mrp_now, sell);
     let short = |p: Paise| p.format_inr_short();
+    if !l.split.is_empty() {
+        return format!("New pieces at {} (MRP {}), kept apart: in the shop {} stay at their prices until sold", short(sell), short(mrp), l.split);
+    }
     if l.in_shop > Qty::ZERO {
         return format!("New pieces at {} (MRP {}), kept apart: the {} in the shop stay at {} until sold", short(sell), short(mrp), l.in_shop, short(l.price_now));
     }
@@ -850,6 +868,7 @@ fn line_from_variant(ctx: &Shared, vid: i64) -> Option<Line> {
         mrp_now: v.mrp,
         product_id: v.product_id,
         in_shop: v.on_hand,
+        split: if v.other_prices { fmt::price_split(&store.size_prices(vid).unwrap_or_default()) } else { String::new() },
         tagging: Tagging::Unchosen,
         one: String::new(),
         codes: Vec::new(),

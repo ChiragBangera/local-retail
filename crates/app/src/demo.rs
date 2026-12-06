@@ -3038,7 +3038,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 }
             }
         }
-        ("stock-new", "newprice") | ("stock-new", "newpriceok") | ("products", "olderprice") | ("bill", "olderprice") | ("stock-new", "olderprice") => {
+        ("stock-new", "newprice") | ("stock-new", "newpriceok") | ("products", "olderprice") | ("bill", "olderprice") | ("stock-new", "olderprice") | ("stock-new", "split") => {
             // A new selling price on the vendor bill (the user, 2026-12-06): the new pieces are
             // kept apart at it, with the MRP moved; the pieces in the shop stay at their price.
             // "newpriceok": the check says so. "olderprice": the bill added to stock, then the
@@ -3062,7 +3062,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             if extra != "newprice" {
                 st.invoke_review();
             }
-            if page != "stock-new" || extra == "olderprice" {
+            if page != "stock-new" || extra == "olderprice" || extra == "split" {
                 st.invoke_post();
                 let found = ctx.store.borrow().search_variants("kurti mustard", 20).unwrap_or_default();
                 match page {
@@ -3072,10 +3072,26 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                         }
                     }
                     "bill" => {
+                        // The older pieces on the bill, the split under it, and the search.
                         crate::ctx::go(ctx, "bill");
                         let b = ui.global::<crate::Bill>();
-                        b.set_scan_text("kurti mustard".into());
-                        b.invoke_search_changed("kurti mustard".into());
+                        for v in found.iter().filter(|v| v.size == "L" || (v.size == "M" && !v.older())) {
+                            b.invoke_pick_result(v.variant_id as i32);
+                        }
+                    }
+                    _ if extra == "split" => {
+                        // The next vendor bill: the found item and a line of a size at two
+                        // prices say how many pieces are at each.
+                        crate::ctx::go(ctx, "stock-new");
+                        st.invoke_new_bill();
+                        st.set_vendor_index(0);
+                        st.set_supplier_no("MAW-2612-080".into());
+                        if let Some(v) = found.iter().find(|v| !v.older() && v.size == "L") {
+                            st.invoke_add_item(v.variant_id as i32);
+                            st.invoke_edit_line(0, "qty".into(), "4".into());
+                        }
+                        st.set_search("kurti mustard".into());
+                        st.invoke_search_changed("kurti mustard".into());
                     }
                     _ => {
                         crate::ctx::go(ctx, "stock-new");

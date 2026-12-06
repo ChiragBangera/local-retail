@@ -249,6 +249,9 @@ pub fn refresh(ctx: &Shared, st: &State) {
     let sales = if s.cart.is_empty() { vec![] } else { store.sales_on_bill(&s.cart).unwrap_or_default() };
     let mut rows = Vec::with_capacity(s.cart.lines.len());
     for (i, l) in s.cart.lines.iter().enumerate() {
+        // A size at two prices says how many pieces are at each, "3 at ₹949 · 6 at ₹1,299"
+        // (PRD §28; the user, 2026-12-06), in the chip under the item when nothing else is.
+        let mut split = String::new();
         let (name, detail) = match l.variant_id.and_then(|v| store.variant(v).ok()) {
             Some(v) => {
                 let mut d = Vec::new();
@@ -257,6 +260,9 @@ pub fn refresh(ctx: &Shared, st: &State) {
                 }
                 if !v.color.is_empty() {
                     d.push(v.color.clone());
+                }
+                if v.other_prices {
+                    split = fmt::price_split(&store.size_prices(v.variant_id).unwrap_or_default());
                 }
                 d.push(v.sku.clone());
                 (v.product_name, d.join(" · "))
@@ -287,7 +293,7 @@ pub fn refresh(ctx: &Shared, st: &State) {
                 (None, Some(b), _) => format!("Below safe price {}", b.floor.format_inr()),
                 (None, None, Some(sale)) if !owner && sale.note.contains("safe price") => format!("{}: not on this item at this price", sale.note.split(':').next().unwrap_or("The sale").trim_start_matches("Not in the ")),
                 (None, None, Some(sale)) if !sale.note.is_empty() => sale.note.clone(),
-                _ => String::new(),
+                _ => split,
             }
             .into(),
             warn: short.is_some() || below.is_some(),

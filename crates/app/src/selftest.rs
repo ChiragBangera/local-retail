@@ -4609,7 +4609,7 @@ fn new_prices_and_item_totals(c: &Shared, f: &mut Vec<String>) {
     s.set_search("comfy brief".into());
     s.invoke_search_changed("comfy brief".into());
     let found = s.get_results().row_data(0).unwrap_or_default();
-    check(found.detail.contains("M also at an older price"), &format!("the item found says M is also at an older price ({})", found.detail), f);
+    check(found.detail.contains("M: 4 at ₹359, 6 at ₹399"), &format!("the item found says how many pieces of M are at each price ({})", found.detail), f);
     s.invoke_pick_item(0);
     let picks: Vec<crate::SizePick> = s.get_sz_rows().iter().collect();
     check(
@@ -4620,6 +4620,11 @@ fn new_prices_and_item_totals(c: &Shared, f: &mut Vec<String>) {
     s.set_sz_open(false);
     s.set_search("".into());
     s.invoke_search_changed("".into());
+    s.invoke_add_item(newer.variant_id as i32);
+    check(row(0).price_note == "In the shop: 4 at ₹359 · 6 at ₹399", &format!("a line of a size at two prices says how many pieces are at each ({})", row(0).price_note), f);
+    s.invoke_edit_line(0, "sell".into(), "429".into());
+    check(row(0).price_note.contains("kept apart: in the shop 4 at ₹359 · 6 at ₹399 stay at their prices"), &format!("a third price keeps both in the shop at theirs ({})", row(0).price_note), f);
+    s.invoke_remove_line(0);
 
     // On the counter too, each price is a row of its own; a scan finds its exact row.
     let b = ui.global::<Bill>();
@@ -4632,6 +4637,10 @@ fn new_prices_and_item_totals(c: &Shared, f: &mut Vec<String>) {
         f,
     );
     b.invoke_search_changed("".into());
+    b.invoke_pick_result(medium.variant_id as i32);
+    let line = b.get_rows().row_data(0).unwrap_or_default();
+    check(line.note == "4 at ₹359 · 6 at ₹399" && !line.warn, &format!("the bill line says how many pieces are at each price ({})", line.note), f);
+    b.invoke_clear();
     let scanned = c.store.borrow().find_by_code(&medium.barcode).ok().flatten();
     check(medium.barcode.is_empty() || scanned.is_some_and(|v| v.variant_id == medium.variant_id), "an older tag still scans to its own pieces", f);
 

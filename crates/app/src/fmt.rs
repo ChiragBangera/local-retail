@@ -8,6 +8,16 @@ pub fn money(p: Paise) -> SharedString {
 }
 
 /// Whole rupees when there are no paise: `₹1,438`, else `₹1,438.50`.
+/// "3 at ₹949 · 6 at ₹1,049": a size's pieces at each of its prices, from
+/// `Store::size_prices` (PRD §28), so the counter and the vendor bill see the split at a
+/// glance. Empty for a size with one price.
+pub fn price_split(rows: &[retail_store::catalog::VariantInfo]) -> String {
+    if rows.len() < 2 {
+        return String::new();
+    }
+    rows.iter().map(|v| format!("{} at {}", if v.on_hand.is_positive() { v.on_hand.to_string() } else { "none".into() }, money_short(v.price))).collect::<Vec<_>>().join(" · ")
+}
+
 pub fn money_short(p: Paise) -> SharedString {
     if p.0 % 100 == 0 {
         let s = p.format_inr();

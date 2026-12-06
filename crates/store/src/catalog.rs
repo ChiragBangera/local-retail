@@ -535,6 +535,20 @@ impl Store {
         Ok(found)
     }
 
+    /// A size's prices with the pieces at each (PRD §28): its rows at older prices that still
+    /// have pieces, oldest first, then its current row. One row when the size has one price.
+    pub fn size_prices(&self, variant_id: i64) -> StoreResult<Vec<VariantInfo>> {
+        let mut st = self.conn().prepare(&format!(
+            "{VARIANT_SELECT}
+             WHERE (v.id = (SELECT COALESCE(x.newer_id, x.id) FROM variants x WHERE x.id = ?1)
+                    OR v.newer_id = (SELECT COALESCE(x.newer_id, x.id) FROM variants x WHERE x.id = ?1))
+               AND {SHOWN}
+             ORDER BY v.newer_id IS NULL, v.id"
+        ))?;
+        let rows = st.query_map([variant_id], map_variant)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn product_variants(&self, product_id: i64) -> StoreResult<Vec<VariantInfo>> {
         // A size's new-price row takes its older row's place, with the older right after it
         // (PRD §28), so the sizes keep the order they were made in.
