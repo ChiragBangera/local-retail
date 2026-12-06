@@ -122,6 +122,10 @@ impl Store {
         // The window's bills first, then their lines (CROSS JOIN keeps that order): left to
         // itself SQLite read every sale line ever, in item order, to save a sort (2026-11-28:
         // 110 ms on a busy year, 5 ms this way).
+        // A size's pieces at older prices count with its current row (PRD §28): one line per
+        // size, whatever price its pieces sell at.
+        let current: HashMap<i64, i64> = c.prepare("SELECT id, newer_id FROM variants WHERE newer_id IS NOT NULL")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        let cur = |v: i64| current.get(&v).copied().unwrap_or(v);
         let mut sold: HashMap<i64, (i64, i64)> = HashMap::new();
         let mut st = c.prepare(
             "SELECT l.variant_id, SUM(l.qty), SUM(CASE WHEN l.gross > 0 AND (l.line_discount + l.bill_share) * 5 >= l.gross THEN l.qty ELSE 0 END)
@@ -130,22 +134,29 @@ impl Store {
         )?;
         for r in st.query_map([&from], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
             let (v, q, d) = r?;
-            sold.insert(v, (q, d));
+            let e = sold.entry(cur(v)).or_default();
+            e.0 += q;
+            e.1 += d;
         }
         let mut st = c.prepare("SELECT l.variant_id, SUM(l.qty) FROM sales_return_lines l JOIN sales_returns r ON r.id = l.return_id WHERE r.date >= ?1 GROUP BY l.variant_id")?;
         for r in st.query_map([&from], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
             let (v, q) = r?;
-            sold.entry(v).or_default().0 -= q;
+            sold.entry(cur(v)).or_default().0 -= q;
         }
-        let drafts: HashMap<i64, i64> = c
+        let mut drafts: HashMap<i64, i64> = HashMap::new();
+        for r in c
             .prepare("SELECT l.variant_id, SUM(l.qty) FROM purchase_lines l JOIN purchase_bills b ON b.id = l.bill_id WHERE b.status = 'draft' GROUP BY l.variant_id")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        {
+            let (v, q) = r?;
+            *drafts.entry(cur(v)).or_default() += q;
+        }
         let items: Vec<(i64, String, String, String, String, String, String, i64, i64)> = c
             .prepare(
-                "SELECT v.id, p.name, p.brand, v.size, v.color, v.sku, p.unit, p.reorder_level, COALESCE(s.qty, 0)
+                "SELECT v.id, p.name, p.brand, v.size, v.color, v.sku, p.unit, p.reorder_level,
+                        COALESCE(s.qty, 0) + COALESCE((SELECT SUM(o.qty) FROM variants w JOIN stock_balances o ON o.variant_id = w.id WHERE w.newer_id = v.id), 0)
                  FROM variants v JOIN products p ON p.id = v.product_id LEFT JOIN stock_balances s ON s.variant_id = v.id
-                 WHERE v.active = 1 AND p.active = 1 AND p.stop_reorder = 0 ORDER BY p.name, v.id",
+                 WHERE v.active = 1 AND v.newer_id IS NULL AND p.active = 1 AND p.stop_reorder = 0 ORDER BY p.name, v.id",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?
             .collect::<Result<_, _>>()?;

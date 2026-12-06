@@ -45,6 +45,9 @@ export struct VariantRow {
     mrp: string,
     negative: bool,
     stopped: bool,
+    // Pieces at an older price, sold at it until they are gone (PRD §28): no price change,
+    // opening stock, or stop of their own.
+    older: bool,
 }
 
 export struct Attr {
@@ -907,12 +910,13 @@ export component ProductDetailPage inherits Rectangle {
                                     width: 580px;
                                     spacing: Theme.s1;
                                     alignment: end;
-                                    Button { text: "Price"; kind: "subtle"; clicked => { Products.open-price(v.id); } }
-                                    if App.is-owner: Button { text: "Opening stock"; kind: "subtle"; clicked => { Products.open-stock(v.id); } }
+                                    if v.older: Text { text: "Older price, sells until gone"; font-size: Theme.fs-small; font-weight: 600; color: Theme.info; vertical-alignment: center; }
+                                    if !v.older: Button { text: "Price"; kind: "subtle"; clicked => { Products.open-price(v.id); } }
+                                    if App.is-owner && !v.older: Button { text: "Opening stock"; kind: "subtle"; clicked => { Products.open-stock(v.id); } }
                                     if App.is-owner: Button { text: "Correct stock"; kind: "subtle"; clicked => { Products.open-correct(v.id); } }
                                     Button { text: "History"; kind: "subtle"; clicked => { Products.open-history(v.id); } }
                                     Button { text: "Tags"; kind: "subtle"; has-icon: true; icon: Icons.printer; clicked => { Products.print-tags(v.id); } }
-                                    if App.is-owner: Button { text: v.stopped ? "Resume" : "Stop"; kind: "subtle"; clicked => { Products.stop-variant(v.id); } }
+                                    if App.is-owner && !v.older: Button { text: v.stopped ? "Resume" : "Stop"; kind: "subtle"; clicked => { Products.stop-variant(v.id); } }
                                 }
                             }
                             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }

@@ -824,9 +824,10 @@ fn sort_stock(lines: &mut [StockLine], groups: bool) {
 /// service line, with no variant) and its product.
 pub(crate) const FACTS: &str = "COALESCE(v.id, 0), COALESCE(p.id, 0), COALESCE(p.name, 'Stitching and services'), COALESCE(p.brand, ''), COALESCE(p.department, ''),
     COALESCE(p.category, ''), COALESCE(p.kind, ''), COALESCE(v.size, ''), COALESCE(v.color, ''), COALESCE(v.price, 0), COALESCE(p.unit, ''), COALESCE(v.sku, ''),
-    COALESCE(p.item, ''), COALESCE(p.model, ''), COALESCE(p.attributes, ''), COALESCE(p.sub_item, '')";
+    COALESCE(p.item, ''), COALESCE(p.model, ''), COALESCE(p.attributes, ''), COALESCE(p.sub_item, ''),
+    COALESCE(v.newer_id IS NOT NULL OR EXISTS(SELECT 1 FROM variants w WHERE w.newer_id = v.id), 0)";
 /// How many columns [`FACTS`] has.
-pub(crate) const FACT_COLUMNS: usize = 16;
+pub(crate) const FACT_COLUMNS: usize = 17;
 
 /// One size and colour's details from the [`FACTS`] columns.
 pub(crate) fn facts(r: &rusqlite::Row) -> rusqlite::Result<Facts> {
@@ -847,6 +848,7 @@ pub(crate) fn facts(r: &rusqlite::Row) -> rusqlite::Result<Facts> {
         model: r.get(13)?,
         others: other_details(&r.get::<_, String>(14)?),
         sub_item: r.get(15)?,
+        other_prices: r.get(16)?,
     })
 }
 

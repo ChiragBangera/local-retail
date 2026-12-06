@@ -97,6 +97,9 @@ pub struct CountItem {
     /// The product's item (Saree, Vest).
     pub item: String,
     pub unit: String,
+    /// Where the size has pieces at another price too (PRD §28), its price, to tell the two
+    /// apart on the count; zero otherwise.
+    pub own_price: Paise,
     /// The app's stock now.
     pub on_hand: Qty,
     pub unit_cost: Paise,
@@ -115,6 +118,10 @@ impl CountItem {
                 s.push_str(" · ");
                 s.push_str(part);
             }
+        }
+        if self.own_price.0 > 0 {
+            s.push_str(" · ");
+            s.push_str(&self.own_price.format_inr_short());
         }
         s
     }
@@ -309,7 +316,8 @@ fn load_items(conn: &Connection, count_id: i64, scope: &CountScope, variant_id: 
     let filter = if variant_id.is_some() { "v.id = ?2" } else { "(l.variant_id IS NOT NULL OR COALESCE(s.qty, 0) <> 0)" };
     let sql = format!(
         "SELECT v.id, p.name, v.size, v.color, v.sku, p.item, p.unit,
-                COALESCE(s.qty, 0), COALESCE(s.value, 0), COALESCE(s.last_unit_cost, 0), l.expected, l.counted
+                COALESCE(s.qty, 0), COALESCE(s.value, 0), COALESCE(s.last_unit_cost, 0), l.expected, l.counted,
+                CASE WHEN v.newer_id IS NOT NULL OR EXISTS(SELECT 1 FROM variants w WHERE w.newer_id = v.id) THEN v.price ELSE 0 END
          FROM variants v
          JOIN products p ON p.id = v.product_id
          LEFT JOIN stock_balances s ON s.variant_id = v.id
@@ -336,6 +344,7 @@ fn load_items(conn: &Connection, count_id: i64, scope: &CountScope, variant_id: 
             sku: r.get(4)?,
             item: r.get(5)?,
             unit: r.get(6)?,
+            own_price: Paise(r.get(12)?),
             on_hand,
             unit_cost: pos.unit_cost(),
             counted,

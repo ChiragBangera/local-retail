@@ -222,6 +222,8 @@ pub(crate) struct Facts {
     pub price: Paise,
     pub metres: bool,
     pub sku: String,
+    /// The size has pieces at another price too (PRD §28): its row says its price.
+    pub other_prices: bool,
 }
 
 impl Facts {
@@ -370,7 +372,11 @@ pub(crate) fn roll_up<T: Tally>(rows: &[(Facts, T)], cut: &ItemCut, within: &Onl
                     _ => 0,
                 },
                 name: name.clone(),
-                detail: if *cut == ItemCut::Variant { tidy(&format!("{} {}", f.size, f.colour)) } else { String::new() },
+                detail: match cut {
+                    ItemCut::Variant if f.other_prices => tidy(&format!("{} {} · {}", f.size, f.colour, f.price.format_inr_short())),
+                    ItemCut::Variant => tidy(&format!("{} {}", f.size, f.colour)),
+                    _ => String::new(),
+                },
                 brand: if cut.is_group() { String::new() } else { tidy(&f.brand) },
                 items: 0,
                 metres: f.metres,

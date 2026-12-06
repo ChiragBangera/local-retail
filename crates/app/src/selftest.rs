@@ -2427,6 +2427,7 @@ fn run(c: &Shared) -> Vec<String> {
     piece_barcodes(c, &mut f);
     bill_line_prices(c, &mut f);
     whole_bill_discount(c, &mut f);
+    new_prices_and_item_totals(c, &mut f);
     expense_receipts(c, &mut f);
     price_lists(c, &mut f);
     size_curves(c, &mut f);
@@ -4431,9 +4432,16 @@ fn bill_line_prices(c: &Shared, f: &mut Vec<String>) {
     s.invoke_review();
     check(s.get_review_text().contains("selling price changes on 1 item"), "the review says which prices change", f);
     s.invoke_post();
-    check(s.get_error().is_empty() && c.store.borrow().variant(jacket.variant_id).is_ok_and(|v| v.price == Paise::from_rupees(2_199)), &format!("adding to stock sets the new price ({})", s.get_error()), f);
+    // With older pieces in the shop the new ones go on a row of their own (PRD §28): the
+    // older pieces keep their price, the size's current row has the new one.
+    let older = c.store.borrow().variant(jacket.variant_id).ok();
+    let now = older.as_ref().and_then(|v| v.newer_id).and_then(|id| c.store.borrow().variant(id).ok()).or(older.clone());
+    let held = jacket.on_hand > Qty::ZERO;
+    check(s.get_error().is_empty() && now.as_ref().is_some_and(|v| v.price == Paise::from_rupees(2_199)), &format!("adding to stock sets the new price ({})", s.get_error()), f);
+    check(!held || older.as_ref().is_some_and(|v| v.price == jacket.price && v.newer_id.is_some()), "the older pieces keep their price on their own row", f);
+    let new_id = now.as_ref().map_or(jacket.variant_id, |v| v.variant_id);
     let waiting = c.store.borrow().tags_to_print().unwrap_or_default();
-    check(waiting.iter().any(|t| t.variant_id == jacket.variant_id && t.qty == Qty::units(1)), "adding to stock lines up a tag for each piece received", f);
+    check(waiting.iter().any(|t| t.variant_id == new_id && t.qty == Qty::units(1)), "adding to stock lines up a tag for each piece received", f);
     go(c, "stock");
     check(s.get_tags_waiting().contains("wait"), "Add stock offers Print tags", f);
     // A brand's barcode on the pieces: the line starts with no tags.
@@ -4499,6 +4507,151 @@ fn whole_bill_discount(c: &Shared, f: &mut Vec<String>) {
     check(s.get_vb_open() && s.get_vb_totals().starts_with("Discount on the bill"), &format!("the bill in stock shows its discount ({})", s.get_vb_totals()), f);
     s.set_vb_open(false);
     check(c.store.borrow().books_balance().unwrap_or(false), "the books balance after a bill with a discount on the whole bill", f);
+}
+
+/// A new selling price on a vendor bill, an item's sizes added up, and the screen size (the
+/// user, 2026-12-06): the MRP moves with the price; pieces already in the shop keep their
+/// price and the new ones are kept apart, each price its own choice on both bills; an item's
+/// sizes stay together with their total under the last; Screen size is kept for the shop.
+fn new_prices_and_item_totals(c: &Shared, f: &mut Vec<String>) {
+    eprintln!("selftest: new prices kept apart, item totals, and screen size");
+    let ui = c.ui();
+    let s = ui.global::<Stock>();
+    let owner = c.actor();
+    use retail_store::details::Detail;
+    let made = {
+        let mut st = c.store.borrow_mut();
+        for (d, v) in [(Detail::Brand, "Comfy"), (Detail::Item, "Brief"), (Detail::Model("Comfy".into()), "C 4"), (Detail::Size, "S"), (Detail::Size, "M"), (Detail::Size, "L")] {
+            let _ = st.add_detail_value(&owner, d, v);
+        }
+        let input = retail_store::catalog::ProductInput {
+            item: "Brief".into(),
+            model: "C 4".into(),
+            brand: "Comfy".into(),
+            kind: retail_store::catalog::ProductKind::Garment,
+            hsn: "610711".into(),
+            unit: "PCS".into(),
+            variants: ["S", "M", "L"].iter().map(|z| retail_store::catalog::VariantInput { size: (*z).into(), price: Paise::from_rupees(359), mrp: Paise::from_rupees(359), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        st.create_product(&owner, &input).and_then(|pid| st.product_variants(pid))
+    };
+    let Ok(v) = made else { return check(false, &format!("Comfy Brief C 4 made ({:?})", made.err()), f) };
+    let (small, medium, large) = (v[0].clone(), v[1].clone(), v[2].clone());
+    let other = c.store.borrow().search_variants("jacket", 10).unwrap_or_default().into_iter().find(|v| v.size == "M");
+    let row = |i: usize| s.get_lines().row_data(i).unwrap_or_default();
+
+    // An item's sizes stay together, with all of them added up under the last.
+    go(c, "stock-new");
+    s.invoke_new_bill();
+    s.set_vendor_index(0);
+    s.set_supplier_no("NP-1".into());
+    s.invoke_add_item(small.variant_id as i32);
+    if let Some(o) = &other {
+        s.invoke_add_item(o.variant_id as i32);
+    }
+    s.invoke_add_item(medium.variant_id as i32);
+    check(row(1).detail.contains("Size M") && row(0).detail.contains("Size S"), "a size of an item already on the bill goes after its other sizes", f);
+    for i in 0..2 {
+        s.invoke_edit_line(i, "qty".into(), "4".into());
+        s.invoke_edit_line(i, "rate".into(), "200".into());
+    }
+    if other.is_some() {
+        s.invoke_edit_line(2, "rate".into(), "1100".into());
+    }
+    check(row(1).item_total.starts_with("All sizes of") && row(1).item_total.contains("8 pieces") && row(0).item_total.is_empty(), &format!("under the item's last size, all its sizes added up ({})", row(1).item_total), f);
+    if other.is_some() {
+        s.invoke_remove_line(2);
+    }
+    our_tags(&s);
+    s.invoke_review();
+    s.invoke_post();
+    let held = c.store.borrow().variant(medium.variant_id).map(|v| v.on_hand).unwrap_or(Qty::ZERO);
+    check(s.get_error().is_empty() && held == Qty::units(4), &format!("the first bill puts 4 of each size in the shop ({})", s.get_error()), f);
+
+    // A new price with pieces in the shop: the new pieces are kept apart, at the new MRP too.
+    go(c, "stock-new");
+    s.invoke_new_bill();
+    s.set_vendor_index(0);
+    s.set_supplier_no("NP-2".into());
+    s.invoke_add_item(medium.variant_id as i32);
+    s.invoke_add_item(large.variant_id as i32);
+    s.invoke_edit_line(0, "qty".into(), "6".into());
+    s.invoke_edit_line(0, "rate".into(), "220".into());
+    s.invoke_edit_line(0, "sell".into(), "399".into());
+    s.invoke_edit_line(1, "rate".into(), "220".into());
+    s.invoke_edit_line(1, "sell".into(), "399".into());
+    check(row(0).price_note.contains("kept apart") && row(0).price_note.contains("4 in the shop stay at ₹359"), &format!("the line says the new pieces are kept apart ({})", row(0).price_note), f);
+    // L has none in the shop yet, so its price changes on the same row.
+    let large_now = c.store.borrow().variant(large.variant_id).map(|v| v.on_hand).unwrap_or(Qty::ZERO);
+    if large_now.is_zero() {
+        check(row(1).price_note == "Price and MRP become ₹399", &format!("with none in the shop the price and MRP change together ({})", row(1).price_note), f);
+    }
+    our_tags(&s);
+    s.invoke_review();
+    let text = s.get_review_text().to_string();
+    check(text.contains("the 6 new pieces sell at ₹399 (MRP ₹399) with new tags; the 4 older pieces stay at ₹359 until sold"), &format!("the check says which pieces sell at which price ({text})"), f);
+    s.invoke_post();
+    let older = c.store.borrow().variant(medium.variant_id).ok();
+    let newer = older.as_ref().and_then(|v| v.newer_id).and_then(|id| c.store.borrow().variant(id).ok());
+    check(
+        older.as_ref().is_some_and(|v| v.price == Paise::from_rupees(359) && v.on_hand == Qty::units(4))
+            && newer.as_ref().is_some_and(|n| n.price == Paise::from_rupees(399) && n.mrp == Paise::from_rupees(399) && n.on_hand == Qty::units(6))
+            && newer.as_ref().zip(older.as_ref()).is_some_and(|(n, o)| n.barcode != o.barcode && !n.barcode.is_empty()),
+        &format!("the older pieces keep ₹359 and the new ones sell at ₹399 with a code of their own ({:?})", newer.as_ref().map(|n| (n.price, n.on_hand))),
+        f,
+    );
+    let Some(newer) = newer else { return };
+
+    // Each price is its own choice on the next vendor bill.
+    s.invoke_new_bill();
+    s.set_vendor_index(0);
+    s.set_search("comfy brief".into());
+    s.invoke_search_changed("comfy brief".into());
+    let found = s.get_results().row_data(0).unwrap_or_default();
+    check(found.detail.contains("M also at an older price"), &format!("the item found says M is also at an older price ({})", found.detail), f);
+    s.invoke_pick_item(0);
+    let picks: Vec<crate::SizePick> = s.get_sz_rows().iter().collect();
+    check(
+        picks.iter().any(|p| p.size == "M · ₹399") && picks.iter().any(|p| p.size == "M · ₹359" && p.stock == "4" && p.detail.starts_with("Older price")),
+        &format!("Which sizes has M at each price ({:?})", picks.iter().map(|p| p.size.to_string()).collect::<Vec<_>>()),
+        f,
+    );
+    s.set_sz_open(false);
+    s.set_search("".into());
+    s.invoke_search_changed("".into());
+
+    // On the counter too, each price is a row of its own; a scan finds its exact row.
+    let b = ui.global::<Bill>();
+    go(c, "bill");
+    b.invoke_search_changed("comfy brief".into());
+    let rows: Vec<crate::SearchRow> = b.get_results().iter().collect();
+    check(
+        rows.iter().any(|r| r.id == newer.variant_id as i32 && r.price.contains("399")) && rows.iter().any(|r| r.id == medium.variant_id as i32 && r.detail.contains("Older price")),
+        "New bill's search lists M at each price, the older one said so",
+        f,
+    );
+    b.invoke_search_changed("".into());
+    let scanned = c.store.borrow().find_by_code(&medium.barcode).ok().flatten();
+    check(medium.barcode.is_empty() || scanned.is_some_and(|v| v.variant_id == medium.variant_id), "an older tag still scans to its own pieces", f);
+
+    // The product page lists the older pieces, not to be priced again.
+    open_detail(c, small.product_id);
+    let p = ui.global::<Products>();
+    let shown: Vec<crate::VariantRow> = p.get_variants().iter().collect();
+    check(shown.iter().filter(|r| r.older).count() == 1 && shown.iter().position(|r| r.older) == shown.iter().position(|r| r.id == newer.variant_id as i32).map(|i| i + 1), "the product page shows the older price under its size", f);
+    let again = c.store.borrow_mut().update_variant_price(&owner, medium.variant_id, Paise::from_rupees(399), Paise::from_rupees(399));
+    check(again.is_err_and(|e| e.to_string().contains("older price")), "the older pieces' price cannot be changed", f);
+    check(c.store.borrow().books_balance().unwrap_or(false) && c.store.borrow().stock_reconciles().is_ok_and(|(a, b)| a == b), "the books balance and stock reconciles with two prices of a size", f);
+
+    // Screen size, kept for the whole shop.
+    go(c, "settings");
+    let a = ui.global::<crate::Admin>();
+    a.invoke_zoom_changed(0);
+    check(c.store.borrow().setting("ui.zoom").ok().flatten().as_deref() == Some("80"), "Screen size Smallest is kept for the shop as 80%", f);
+    a.invoke_zoom_changed(2);
+    crate::admin::refresh_settings(c);
+    check(c.store.borrow().setting("ui.zoom").ok().flatten().as_deref() == Some("100") && a.get_zoom() == 2, "Screen size back to Normal", f);
 }
 
 /// Expense receipts (PRD §15): attached on Money's Record an expense and kept when it is

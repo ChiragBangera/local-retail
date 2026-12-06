@@ -89,11 +89,13 @@ pub fn open_detail(ctx: &Shared, product_id: i64) {
     p.set_detail_info(info.into());
     let attrs = store.product_attributes(product_id).unwrap_or_default();
     p.set_detail_attrs(fmt::model(attrs.into_iter().map(|(n, v)| Attr { name: n.into(), value: v.into() }).collect()));
-    let rows = store
-        .product_variants(product_id)
-        .unwrap_or_default()
+    // Each size's current row, then (while they have pieces) its pieces at an older price.
+    let mut all = store.product_variants(product_id).unwrap_or_default();
+    all.retain(|v| !v.older() || v.on_hand.milli() != 0);
+    let rows = all
         .into_iter()
         .map(|v| VariantRow {
+            older: v.older(),
             id: v.variant_id as i32,
             size: v.size.into(),
             color: v.color.into(),
@@ -351,7 +353,8 @@ fn open_edit(c: &Shared, f: &Form, l: &Lists, pid: i64) {
         .product_variants(pid)
         .unwrap_or_default()
         .into_iter()
-        .filter(|v| v.active)
+        // Pieces at an older price keep it (PRD §28): only each size's current row is edited.
+        .filter(|v| v.active && !v.older())
         .map(|v| VariantDraft {
             id: v.variant_id as i32,
             size: v.size.into(),

@@ -114,12 +114,28 @@ pub struct VariantInfo {
     pub on_hand: Qty,
     pub unit_cost: Paise,
     pub active: bool,
+    /// For pieces at an older price (PRD §28, 2026-12-06): the size's current row, whose
+    /// newer pieces sell at the new price. `None` for the current row.
+    pub newer_id: Option<i64>,
+    /// Whether the size has pieces at another price too, so its name says its price.
+    pub other_prices: bool,
 }
 
 impl VariantInfo {
     /// `Everyday Cotton T-Shirt · M · Black`
     pub fn display_name(&self) -> String {
         variant_name(&self.product_name, &self.size, &self.color)
+    }
+
+    /// Pieces at an older price: they sell at it until they are gone.
+    pub fn older(&self) -> bool {
+        self.newer_id.is_some()
+    }
+
+    /// The name with the price where the size has pieces at another price too
+    /// (`Jockey Brief · M · ₹359`), so the two can be told apart in a list.
+    pub fn priced_name(&self) -> String {
+        if self.other_prices { format!("{} · {}", self.display_name(), self.price.format_inr_short()) } else { self.display_name() }
     }
 }
 
@@ -216,11 +232,16 @@ fn search_words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_lowercase).take(8).collect()
 }
 
+/// Which rows a list shows (PRD §28): every current row, and a row at an older price only
+/// while it has pieces; an emptied one is history (a scan of its tag still finds it).
+pub(crate) const SHOWN: &str = "(v.newer_id IS NULL OR COALESCE((SELECT sb.qty FROM stock_balances sb WHERE sb.variant_id = v.id), 0) > 0)";
+
 const VARIANT_SELECT: &str = "
     SELECT v.id, p.id, p.name, p.brand, p.kind, v.size, v.color, v.sku,
            COALESCE((SELECT code FROM barcodes b WHERE b.variant_id = v.id ORDER BY b.rowid LIMIT 1), ''),
            p.hsn, p.unit, v.mrp, v.price, v.rate_override_bps,
-           COALESCE(s.qty, 0), COALESCE(s.value, 0), COALESCE(s.last_unit_cost, 0), v.active
+           COALESCE(s.qty, 0), COALESCE(s.value, 0), COALESCE(s.last_unit_cost, 0), v.active,
+           v.newer_id, v.newer_id IS NOT NULL OR EXISTS(SELECT 1 FROM variants w WHERE w.newer_id = v.id)
     FROM variants v
     JOIN products p ON p.id = v.product_id
     LEFT JOIN stock_balances s ON s.variant_id = v.id";
@@ -253,6 +274,8 @@ fn map_variant(r: &rusqlite::Row) -> rusqlite::Result<VariantInfo> {
         on_hand: qty,
         unit_cost: pos.unit_cost(),
         active: r.get(17)?,
+        newer_id: r.get(18)?,
+        other_prices: r.get(19)?,
     })
 }
 
@@ -269,6 +292,11 @@ pub fn ean13_check_digit(body: &str) -> u32 {
         .map(|(i, d)| if i % 2 == 0 { d } else { d * 3 })
         .sum();
     (10 - sum % 10) % 10
+}
+
+/// A new code of the shop's own for a size's tags (EAN-13 starting with 2).
+pub(crate) fn new_shop_code(conn: &Connection) -> StoreResult<String> {
+    generate_barcode(conn)
 }
 
 /// In-store barcode in the GS1 "restricted circulation" range (prefix 2), so it never
@@ -362,6 +390,14 @@ impl Store {
             return invalid("The selling price cannot be more than the MRP");
         }
         self.tx(|tx| {
+            // Pieces at an older price keep it until they are gone (PRD §28).
+            let older: Option<(i64, i64)> = tx.query_row("SELECT price, mrp FROM variants WHERE id = ?1 AND newer_id IS NOT NULL", [variant_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            if let Some((was, was_mrp)) = older
+                && (was, was_mrp) != (price.0, mrp.0)
+            {
+                let name = load_variant(tx, variant_id)?.display_name();
+                return invalid(format!("{name} at {} is an older price: those pieces sell at it until they are gone", Paise(was).format_inr_short()));
+            }
             let n = tx.execute("UPDATE variants SET mrp = ?1, price = ?2 WHERE id = ?3", (mrp.0, price.0, variant_id))?;
             if n == 0 {
                 return Err(StoreError::NotFound("Item".into()));
@@ -400,9 +436,16 @@ impl Store {
             }
             let name: String = tx.query_row("SELECT name FROM products WHERE id = ?1", [product_id], |r| r.get(0))?;
             for v in sizes {
-                let (mrp, price, of): (i64, i64, i64) = tx.query_row("SELECT mrp, price, product_id FROM variants WHERE id = ?1", [v.variant_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                let (mrp, price, of, newer): (i64, i64, i64, Option<i64>) =
+                    tx.query_row("SELECT mrp, price, product_id, newer_id FROM variants WHERE id = ?1", [v.variant_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
                 if of != product_id {
                     return invalid("That size is not on this product");
+                }
+                // Pieces at an older price keep it until they are gone (the user, 2026-12-06:
+                // "we don't change prices of old items").
+                if newer.is_some() && (mrp, price) != (v.mrp.0, v.price.0) {
+                    let name = load_variant(tx, v.variant_id)?.display_name();
+                    return invalid(format!("{name} at {} is an older price: those pieces sell at it until they are gone", Paise(price).format_inr_short()));
                 }
                 if (mrp, price) != (v.mrp.0, v.price.0) {
                     tx.execute("UPDATE variants SET mrp = ?1, price = ?2 WHERE id = ?3", params![v.mrp.0, v.price.0, v.variant_id])?;
@@ -431,7 +474,8 @@ impl Store {
     /// Stops (or resumes) selling one size/colour. History is kept.
     pub fn set_variant_active(&mut self, user: &User, variant_id: i64, active: bool) -> StoreResult<()> {
         self.tx(|tx| {
-            tx.execute("UPDATE variants SET active = ?1 WHERE id = ?2", params![active, variant_id])?;
+            // A size stopped stops its pieces at older prices too.
+            tx.execute("UPDATE variants SET active = ?1 WHERE id = ?2 OR newer_id = ?2", params![active, variant_id])?;
             audit(tx, Some(user.id), if active { "variant.resume" } else { "variant.stop" }, "variant", Some(variant_id), "")
         })
     }
@@ -471,7 +515,7 @@ impl Store {
             "WITH said AS MATERIALIZED (
                  SELECT v.id AS vid, {SEARCH_HAY} AS h
                  FROM variants v JOIN products p ON p.id = v.product_id
-                 WHERE v.active = 1 AND p.active = 1),
+                 WHERE v.active = 1 AND p.active = 1 AND {SHOWN}),
              hay AS MATERIALIZED (SELECT vid, {SEARCH_SPACED} AS t FROM said)
              {VARIANT_SELECT} WHERE v.id IN (SELECT vid FROM hay WHERE 1"
         );
@@ -487,12 +531,18 @@ impl Store {
         let mut found: Vec<VariantInfo> = rows.collect::<Result<_, _>>()?;
         // Sizes in the order they are worn (M, L, XL), as everywhere else.
         let key = |v: &VariantInfo| crate::details::size_order(&v.size.trim().to_lowercase());
-        found.sort_by(|a, b| a.product_name.cmp(&b.product_name).then_with(|| key(a).cmp(&key(b))).then_with(|| a.color.cmp(&b.color)));
+        found.sort_by(|a, b| a.product_name.cmp(&b.product_name).then_with(|| key(a).cmp(&key(b))).then_with(|| a.color.cmp(&b.color)).then_with(|| a.older().cmp(&b.older())));
         Ok(found)
     }
 
     pub fn product_variants(&self, product_id: i64) -> StoreResult<Vec<VariantInfo>> {
-        let mut st = self.conn().prepare(&format!("{VARIANT_SELECT} WHERE v.product_id = ?1 ORDER BY v.id"))?;
+        // A size's new-price row takes its older row's place, with the older right after it
+        // (PRD §28), so the sizes keep the order they were made in.
+        let mut st = self.conn().prepare(&format!(
+            "{VARIANT_SELECT} WHERE v.product_id = ?1
+             ORDER BY (SELECT MIN(w.id) FROM variants w WHERE w.id = COALESCE(v.newer_id, v.id) OR w.newer_id = COALESCE(v.newer_id, v.id)),
+                      v.newer_id IS NOT NULL, v.id"
+        ))?;
         let rows = st.query_map([product_id], map_variant)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

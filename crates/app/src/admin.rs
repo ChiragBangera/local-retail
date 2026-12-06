@@ -4364,6 +4364,7 @@ pub(crate) fn refresh_settings(ctx: &Shared) {
     a.set_job_types(fmt::model(store.job_types().unwrap_or_default().into_iter().map(|j| row(j.id, j.name, j.fields.join(", "), crate::fmt::money_short(j.default_charge), "", "", "", "")).collect()));
     a.set_high_contrast(store.setting("ui.high_contrast").ok().flatten().as_deref() == Some("1"));
     a.set_big_text(store.setting("ui.big_text").ok().flatten().as_deref() == Some("1"));
+    a.set_zoom(ZOOMS.iter().position(|z| *z == zoom_pct(&store)).unwrap_or(2) as i32);
     a.set_less_motion(store.setting("ui.less_motion").ok().flatten().as_deref() == Some("1"));
     let margin: i64 = store.setting("pricing.min_margin_bps").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(1_000);
     a.set_min_margin(pct(margin).into());
@@ -4379,6 +4380,45 @@ pub(crate) fn settings_message(ctx: &Shared, text: &str, kind: &str) {
     a.set_s_message_kind(kind.into());
 }
 
+/// The screen sizes the shop can choose, in per cent of the computer's own (UI/UX foundation
+/// §10.3).
+const ZOOMS: [u32; 5] = [80, 90, 100, 110, 125];
+
+/// The shop's screen size, in per cent.
+fn zoom_pct(store: &retail_store::Store) -> u32 {
+    store.setting("ui.zoom").ok().flatten().and_then(|v| v.parse().ok()).filter(|z| ZOOMS.contains(z)).unwrap_or(100)
+}
+
+/// Sizes every screen by the shop's Screen size (the user, 2026-12-06): the window is drawn at
+/// the computer's own scale times it, so text, spacing, and fixed widths all follow and more
+/// fits at a smaller size. `LR_ZOOM=0.8` tries a size in snapshots.
+pub fn apply_zoom(ctx: &Shared) {
+    let zoom = std::env::var("LR_ZOOM").ok().and_then(|z| z.parse::<f32>().ok()).filter(|z| (0.5..=2.0).contains(z)).unwrap_or(zoom_pct(&ctx.store.borrow()) as f32 / 100.0);
+    zoom_window(ctx.ui().as_weak(), zoom, 0);
+}
+
+/// Sets the window's scale to the computer's times `zoom`, once the window is on screen (its
+/// own scale is known only then): tried again every tenth of a second until it is.
+fn zoom_window(weak: slint::Weak<crate::AppWindow>, zoom: f32, tries: u32) {
+    use slint::winit_030::WinitWindowAccessor;
+    let Some(ui) = weak.upgrade() else { return };
+    let window = ui.window();
+    let Some(system) = window.with_winit_window(|w| w.scale_factor() as f32) else {
+        if tries < 100 {
+            slint::Timer::single_shot(Duration::from_millis(100), move || zoom_window(weak, zoom, tries + 1));
+        }
+        return;
+    };
+    let factor = system * zoom;
+    if (window.scale_factor() - factor).abs() < 0.001 {
+        return;
+    }
+    let size = window.size();
+    window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: factor });
+    window.dispatch_event(slint::platform::WindowEvent::Resized { size: size.to_logical(factor) });
+    window.request_redraw();
+}
+
 pub fn apply_contrast(ctx: &Shared) {
     let store = ctx.store.borrow();
     let on = store.setting("ui.high_contrast").ok().flatten().as_deref() == Some("1");
@@ -4389,6 +4429,7 @@ pub fn apply_contrast(ctx: &Shared) {
     ui.global::<Theme>().set_high_contrast(on);
     ui.global::<Theme>().set_scale(if big { 1.2 } else { 1.0 });
     ui.global::<Theme>().set_less_motion(still);
+    apply_zoom(ctx);
 }
 
 /// Follows the computer's own setting to reduce motion (UI/UX foundation §7.8), asked off the
@@ -5025,6 +5066,13 @@ pub fn wire(ctx: &Shared) {
     a.on_big_text_changed(move |on| {
         let _ = c.store.borrow_mut().set_setting("ui.big_text", if on { "1" } else { "0" });
         apply_contrast(&c);
+    });
+
+    let c = ctx.clone();
+    a.on_zoom_changed(move |i| {
+        let pct = ZOOMS.get(i.max(0) as usize).copied().unwrap_or(100);
+        let _ = c.store.borrow_mut().set_setting("ui.zoom", &pct.to_string());
+        apply_zoom(&c);
     });
 
     let c = ctx.clone();

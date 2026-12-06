@@ -87,6 +87,11 @@ fn rs(r: i64) -> Paise {
     Paise::from_rupees(r)
 }
 
+/// The size `size` of the item the words find (a search for "m" alone also finds Mustard).
+fn sized(ctx: &Shared, words: &str, size: &str) -> Option<retail_store::catalog::VariantInfo> {
+    ctx.store.borrow().search_variants(words, 100).ok()?.into_iter().find(|v| v.size.eq_ignore_ascii_case(size))
+}
+
 /// Shows one section of Settings, scrolled down by `y` pixels.
 fn settings_section(ctx: &Shared, section: i32, y: f32) {
     crate::ctx::go(ctx, "settings");
@@ -1134,6 +1139,13 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
         ("settings", "panel") => {
             // Opening balances, in Starting out.
             settings_section(ctx, 6, 0.0);
+        }
+        ("settings", "screensize") => {
+            // Screen size for the whole shop at its smallest (the user, 2026-12-06).
+            let _ = ctx.store.borrow_mut().set_setting("ui.zoom", "80");
+            crate::admin::refresh_settings(ctx);
+            crate::admin::apply_zoom(ctx);
+            settings_section(ctx, 7, 0.0);
         }
         ("settings", "easier") => {
             // Easier to see: bigger text, high contrast, less movement.
@@ -3006,6 +3018,73 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                         st.invoke_edit_line(i, "tag".into(), "0".into());
                     }
                     st.invoke_review();
+                }
+            }
+        }
+        ("stock-new", "itemtotals") => {
+            // An item's sizes together on the vendor bill, with all of them added up under the
+            // last (the user, 2026-12-06); a size put on after another item still joins them.
+            let st = ui.global::<crate::Stock>();
+            st.invoke_new_bill();
+            st.set_vendor_index(0);
+            st.set_supplier_no("MAW-2612-070".into());
+            for (q, size, qty, rate) in [("kurti mustard", "M", "4", "520"), ("kurti mustard", "L", "6", "520"), ("t-shirt black", "M", "6", "260"), ("kurti mustard", "XL", "2", "540"), ("t-shirt black", "L", "4", "260")] {
+                if let Some(v) = sized(ctx, q, size) {
+                    st.invoke_add_item(v.variant_id as i32);
+                    let lines: Vec<crate::StockLine> = slint::Model::iter(&st.get_lines()).collect();
+                    let i = lines.iter().position(|l| l.detail.contains(&v.sku)).unwrap_or(0) as i32;
+                    st.invoke_edit_line(i, "qty".into(), qty.into());
+                    st.invoke_edit_line(i, "rate".into(), rate.into());
+                }
+            }
+        }
+        ("stock-new", "newprice") | ("stock-new", "newpriceok") | ("products", "olderprice") | ("bill", "olderprice") | ("stock-new", "olderprice") => {
+            // A new selling price on the vendor bill (the user, 2026-12-06): the new pieces are
+            // kept apart at it, with the MRP moved; the pieces in the shop stay at their price.
+            // "newpriceok": the check says so. "olderprice": the bill added to stock, then the
+            // product page, New bill's search, and Which sizes on the next vendor bill.
+            let st = ui.global::<crate::Stock>();
+            st.invoke_new_bill();
+            st.set_vendor_index(0);
+            st.set_supplier_no("MAW-2612-071".into());
+            for (size, rate, sell) in [("M", "560", "1049"), ("L", "560", "1299")] {
+                if let Some(v) = sized(ctx, "kurti mustard", size) {
+                    st.invoke_add_item(v.variant_id as i32);
+                    let i = slint::Model::row_count(&st.get_lines()) as i32 - 1;
+                    st.invoke_edit_line(i, "qty".into(), "6".into());
+                    st.invoke_edit_line(i, "rate".into(), rate.into());
+                    st.invoke_edit_line(i, "sell".into(), sell.into());
+                    if extra != "newprice" {
+                        st.invoke_edit_line(i, "tag".into(), "0".into());
+                    }
+                }
+            }
+            if extra != "newprice" {
+                st.invoke_review();
+            }
+            if page != "stock-new" || extra == "olderprice" {
+                st.invoke_post();
+                let found = ctx.store.borrow().search_variants("kurti mustard", 20).unwrap_or_default();
+                match page {
+                    "products" => {
+                        if let Some(v) = found.first() {
+                            crate::products::open_detail(ctx, v.product_id);
+                        }
+                    }
+                    "bill" => {
+                        crate::ctx::go(ctx, "bill");
+                        let b = ui.global::<crate::Bill>();
+                        b.set_scan_text("kurti mustard".into());
+                        b.invoke_search_changed("kurti mustard".into());
+                    }
+                    _ => {
+                        crate::ctx::go(ctx, "stock-new");
+                        st.invoke_new_bill();
+                        st.set_vendor_index(0);
+                        st.set_search("kurti mustard".into());
+                        st.invoke_search_changed("kurti mustard".into());
+                        st.invoke_pick_item(0);
+                    }
                 }
             }
         }

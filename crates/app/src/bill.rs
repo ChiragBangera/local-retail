@@ -79,6 +79,13 @@ fn search_row(v: &VariantInfo) -> SearchRow {
     if !v.color.is_empty() {
         detail.push(v.color.clone());
     }
+    // A size at two prices is two rows, each sold at its own (PRD §28): the older pieces
+    // until they are gone.
+    if v.older() {
+        detail.push("Older price, until sold".into());
+    } else if v.other_prices {
+        detail.push("New price".into());
+    }
     detail.push(v.sku.clone());
     SearchRow {
         id: v.variant_id as i32,

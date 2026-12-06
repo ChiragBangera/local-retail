@@ -759,6 +759,14 @@ documents where required.
 - Dense tables provide a Standard density by default and an optional Compact
   density for experienced users; font size is not reduced below the table role.
 - Users can enlarge UI without losing commands or totals.
+- Screen size (Settings → Easier to see), one choice for the whole shop: Smallest
+  80%, Smaller 90%, Normal 100%, Bigger 110%, Biggest 125%. The whole window is
+  drawn at the computer's own display scale times the choice, so text, spacing,
+  and fixed widths all follow evenly and nothing is laid out twice. It is for a
+  computer whose display scale (Windows' 125% or 150% on a small screen) makes
+  every screen feel too big, with too much scrolling. "Bigger text and buttons"
+  stays a separate, larger type and target size on top of it. Snapshots check a
+  size with `LR_ZOOM=0.8`.
 - Critical states never flash.
 
 ## 11. Performance is interaction design
@@ -971,7 +979,9 @@ A screen is ready to build or merge only when:
 - Whether optional scan sounds help or annoy in the shop.
 - First regional language and typeface validation.
 - Exact target Windows display resolution, scale, touch capability, and input
-  hardware plus the initial macOS and Linux certification matrix.
+  hardware plus the initial macOS and Linux certification matrix. Screen size
+  (§10.3) lets a shop correct for a display scale that makes the app too big;
+  the size that suits each certified screen is still to be found.
 
 These decisions do not block low-fidelity workflow design. They must be resolved
 before the affected component or pilot is finalized.
@@ -980,6 +990,7 @@ before the affected component or pilot is finalized.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-06 | 0.10 | Screen size (§10.3), from the user (every screen felt too big, with too much scrolling): one setting for the whole shop, 80% to 125% of the computer's own display scale, applied to the whole window at once |
 | 2026-12-04 | 0.9 | Colour (§7.5) as one OKLCH family with its generator and checks (`scripts/palette.py`), accent `#385CC1`; a dark navigation rail with a light work area (§4.1); motion tokens, Less movement, and the computer's reduce-motion setting (§7.8). From the user: the look, colour, and feel of SolidCraft |
 | 2026-12-03 | 0.8 | Report (§5.6), from the user (reports not usable for an older person): period days always visible and editable, a fixed order of rows, and a headline-figures band (`KpiBand`) above the table |
 | 2026-12-01 | 0.7 | Counter billing (§6.2), from the user: the customer bar opens on the mobile number box with Walk-in as a tick; a new mobile is added there with a name; Finish asks who the bill is for until one is chosen |

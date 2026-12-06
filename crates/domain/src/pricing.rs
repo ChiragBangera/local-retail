@@ -15,9 +15,28 @@ pub fn floor_incl(cost: Paise, allowance: Paise, min_margin_bps: i64, rate_bps: 
     f + f.mul_bps(rate_bps)
 }
 
+/// The MRP that goes with a new selling price set on a vendor bill (the user, 2026-12-06: in
+/// this shop the MRP and the selling price are the same, so a new price moves the MRP too).
+/// An MRP equal to the old price, or not set, becomes the new price; an MRP above the old
+/// price (an item sold below its MRP) stays, unless the new price is above it, when it rises
+/// to the new price. Never below the price.
+pub fn mrp_after(old_price: Paise, old_mrp: Paise, new_price: Paise) -> Paise {
+    if old_mrp.0 <= 0 || old_mrp == old_price { new_price } else { old_mrp.max(new_price) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mrp_moves_with_a_new_price_where_they_were_the_same() {
+        let rs = Paise::from_rupees;
+        assert_eq!(mrp_after(rs(359), rs(359), rs(399)), rs(399), "MRP = price: both move up");
+        assert_eq!(mrp_after(rs(359), rs(359), rs(329)), rs(329), "and down");
+        assert_eq!(mrp_after(rs(359), Paise::ZERO, rs(399)), rs(399), "no MRP yet: it is the price");
+        assert_eq!(mrp_after(rs(949), rs(1_199), rs(999)), rs(1_199), "sold below its MRP: the MRP stays");
+        assert_eq!(mrp_after(rs(949), rs(1_199), rs(1_299)), rs(1_299), "never below the price");
+    }
 
     #[test]
     fn module_example() {

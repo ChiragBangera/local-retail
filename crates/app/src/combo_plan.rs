@@ -60,10 +60,12 @@ fn sizes(ctx: &Shared, product: i64) -> Vec<(i64, String)> {
         .product_variants(product)
         .unwrap_or_default()
         .into_iter()
-        .filter(|v| v.active)
+        // Pieces at an older price while they last, each price named (PRD §28).
+        .filter(|v| v.active && (!v.older() || v.on_hand.is_positive()))
         .map(|v| {
             let label = [v.size.as_str(), v.color.as_str()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
-            (v.variant_id, if label.is_empty() { "One size".to_string() } else { label })
+            let label = if label.is_empty() { "One size".to_string() } else { label };
+            (v.variant_id, if v.other_prices { format!("{label} · {}", v.price.format_inr_short()) } else { label })
         })
         .collect()
 }

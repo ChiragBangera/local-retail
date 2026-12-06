@@ -9,6 +9,7 @@ use retail_domain::accounting::PaymentMode;
 use retail_domain::gst::{SupplyKind, purchase_rate_bps};
 use retail_domain::purchase::{BillDiscount, PurchaseLineInput, compute_purchase};
 use retail_domain::tags::{MAX_CODE, looks_scanned, tidy_scan};
+use retail_domain::pricing::mrp_after;
 use retail_domain::{Paise, Qty};
 use retail_store::catalog::VariantInfo;
 use retail_store::clock::{display_date, fmt_date, parse_date, today};
@@ -37,6 +38,12 @@ struct Line {
     code: String,
     /// The item's selling price now, shown until a new one is typed.
     price_now: Paise,
+    /// Its MRP now, which a new selling price moves (PRD §9.3a).
+    mrp_now: Paise,
+    /// The item the size is of, so an item's sizes stay together on the bill.
+    product_id: i64,
+    /// The pieces of the size in the shop now, which keep their price when it changes (PRD §28).
+    in_shop: Qty,
     /// How the pieces are tagged, chosen on purpose on each line (the owner, 2026-11-29).
     tagging: Tagging,
     /// The one barcode or QR code on all the pieces (`Tagging::OneCode`).
@@ -211,7 +218,11 @@ fn put_on(c: &Shared, e: &Ed, vid: i64) {
         None => {
             let l = new_line(c, &e.borrow(), vid);
             if let Some(l) = l {
-                e.borrow_mut().lines.push(l);
+                // A size of an item already on the bill goes after its other sizes, so the
+                // item's sizes stay together under their total (the user, 2026-12-06).
+                let mut ed = e.borrow_mut();
+                let at = ed.lines.iter().rposition(|x| x.product_id == l.product_id).map_or(ed.lines.len(), |i| i + 1);
+                ed.lines.insert(at, l);
             }
         }
     }
@@ -251,7 +262,12 @@ fn found_row(g: &[VariantInfo], their_code: Option<&str>) -> ItemFound {
     let first = &g[0];
     let stock = g.iter().fold(Qty::ZERO, |a, v| a + v.on_hand);
     let detail = if let [v] = g {
-        [their_code.map(|c| format!("Their code {c}")).unwrap_or_default(), v.size.clone(), v.color.clone(), v.sku.clone()]
+        let price = match (v.older(), v.other_prices) {
+            (true, _) => format!("Older price {}", v.price.format_inr_short()),
+            (false, true) => v.price.format_inr_short(),
+            _ => String::new(),
+        };
+        [their_code.map(|c| format!("Their code {c}")).unwrap_or_default(), v.size.clone(), v.color.clone(), price, v.sku.clone()]
             .into_iter()
             .filter(|x| !x.is_empty())
             .collect::<Vec<_>>()
@@ -263,11 +279,14 @@ fn found_row(g: &[VariantInfo], their_code: Option<&str>) -> ItemFound {
             let shown: Vec<&str> = xs.iter().take(8).copied().collect();
             format!("{} {kind}{}: {}{}", xs.len(), if xs.len() == 1 { "" } else { "s" }, shown.join(", "), if xs.len() > 8 { ", …" } else { "" })
         };
-        match (sizes.len(), colours.len()) {
+        let all = match (sizes.len(), colours.len()) {
             (0, _) => list("colour", &colours),
             (_, 0 | 1) => list("size", &sizes),
             (_, k) => format!("{} · {k} colours", list("size", &sizes)),
-        }
+        };
+        // Sizes with pieces still at an older price are chosen in Which sizes (PRD §28).
+        let older = distinct(g.iter().filter(|v| v.older()).map(|v| if v.size.trim().is_empty() { v.color.as_str() } else { v.size.as_str() }));
+        if older.is_empty() { all } else { format!("{all} · {} also at an older price", older.join(", ")) }
     };
     ItemFound { name: first.product_name.clone().into(), detail: detail.into(), stock: stock.to_string().into(), sizes: g.len() as i32 }
 }
@@ -304,10 +323,16 @@ fn open_sizes(c: &Shared, e: &Ed, g: Vec<VariantInfo>) {
             if (colours > 1 || !has_sizes) && !v.color.trim().is_empty() {
                 name.push(&v.color);
             }
-            let name = if name.is_empty() { v.sku.clone() } else { name.join(" · ") };
+            let mut name = if name.is_empty() { v.sku.clone() } else { name.join(" · ") };
+            // A size with pieces at two prices is two choices, each with its price (PRD §28):
+            // pieces that still come at the old price go on the older row.
+            if v.other_prices {
+                name = format!("{name} · {}", v.price.format_inr_short());
+            }
+            let detail = if v.older() { "Older price · sells until gone".to_string() } else { v.sku.clone() };
             SizePick {
                 size: name.into(),
-                detail: v.sku.clone().into(),
+                detail: detail.into(),
                 stock: v.on_hand.to_string().into(),
                 on_bill: on_bill.contains(&v.variant_id),
                 ticked: false,
@@ -552,6 +577,72 @@ fn barcode_problem(ctx: &Shared, l: &Line) -> String {
     }
 }
 
+/// What a new selling price typed on a line does (the user, 2026-12-06): the MRP moves with
+/// it, and pieces of the size already in the shop keep their price, the new ones kept apart
+/// (PRD §9.3a, §28). Empty while no new price is typed.
+fn price_note(l: &Line) -> String {
+    let Ok(sell) = sell_price(l) else { return String::new() };
+    if sell.is_zero() || sell == l.price_now {
+        return String::new();
+    }
+    let mrp = mrp_after(l.price_now, l.mrp_now, sell);
+    let short = |p: Paise| p.format_inr_short();
+    if l.in_shop > Qty::ZERO {
+        return format!("New pieces at {} (MRP {}), kept apart: the {} in the shop stay at {} until sold", short(sell), short(mrp), l.in_shop, short(l.price_now));
+    }
+    match () {
+        _ if mrp == l.mrp_now => format!("MRP stays {}", short(mrp)),
+        _ if mrp == sell => format!("Price and MRP become {}", short(sell)),
+        _ => format!("MRP becomes {}", short(mrp)),
+    }
+}
+
+/// The check's sentence for a line with a new selling price: "Brief · M: the 12 new pieces
+/// sell at ₹399 (MRP ₹399) with new tags; the 4 older pieces stay at ₹359 until sold."
+fn price_sentence(ctx: &Shared, l: &Line) -> Option<String> {
+    let sell = sell_price(l).ok().filter(|p| !p.is_zero() && *p != l.price_now)?;
+    let name = ctx.store.borrow().variant(l.variant_id).map(|v| v.display_name()).unwrap_or_else(|_| l.name.clone());
+    let mrp = mrp_after(l.price_now, l.mrp_now, sell);
+    let short = |p: Paise| p.format_inr_short();
+    let mrp_said = if mrp == l.mrp_now && mrp != sell { format!("MRP stays {}", short(mrp)) } else { format!("MRP {}", short(mrp)) };
+    if l.in_shop > Qty::ZERO {
+        let tags = if l.tagging == Tagging::Ours { " with new tags" } else { "" };
+        let qty = Qty::parse(&l.qty).unwrap_or(Qty::ZERO);
+        let new = if qty == Qty::ONE { "the new piece sells".to_string() } else { format!("the {qty} new pieces sell") };
+        let old = if l.in_shop == Qty::ONE { "the older piece stays".to_string() } else { format!("the {} older pieces stay", l.in_shop) };
+        Some(format!("{name}: {new} at {} ({mrp_said}){tags}; {old} at {} until sold.", short(sell), short(l.price_now)))
+    } else {
+        Some(format!("{name} sells at {} from now ({mrp_said}).", short(sell)))
+    }
+}
+
+/// "All sizes of Brief: 18 pieces · ₹12,340.00" under the last line of each item with two
+/// or more lines on the bill (the user, 2026-12-06), "" on the others.
+fn item_totals(lines: &[Line], totals: &[Option<Paise>]) -> Vec<String> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let last = lines.get(i + 1).is_none_or(|n| n.product_id != l.product_id);
+            let of: Vec<usize> = (0..lines.len()).filter(|&j| lines[j].product_id == l.product_id).collect();
+            if !last || of.len() < 2 {
+                return String::new();
+            }
+            let pieces: Qty = of.iter().filter_map(|&j| Qty::parse(&lines[j].qty).ok()).sum();
+            let money: Option<Paise> = of.iter().try_fold(Paise::ZERO, |a, &j| totals.get(j).copied().flatten().map(|t| a + t));
+            let pieces = match pieces.to_string() {
+                n if n == "1" => "1 piece".to_string(),
+                n if n.contains('.') => format!("quantity {n}"),
+                n => format!("{n} pieces"),
+            };
+            match money {
+                Some(m) => format!("All sizes of {}: {pieces} · {}", l.name, fmt::money(m)),
+                None => format!("All sizes of {}: {pieces}", l.name),
+            }
+        })
+        .collect()
+}
+
 fn line_row(ctx: &Shared, i: usize, l: &Line, total: Option<Paise>, keep: Keep) -> StockLine {
     let (margin, below) = margin_text(ctx, l, keep);
     StockLine {
@@ -574,6 +665,8 @@ fn line_row(ctx: &Shared, i: usize, l: &Line, total: Option<Paise>, keep: Keep) 
         problem: barcode_problem(ctx, l).into(),
         wanted: l.tag_wanted(i + 1).is_some(),
         slots: l.slots_text().into(),
+        price_note: price_note(l).into(),
+        item_total: Default::default(),
     }
 }
 
@@ -593,8 +686,9 @@ fn recompute(ctx: &Shared, ed: &Ed, rebuild: bool) {
         Err(_) => vec![None; e.lines.len()],
     };
     let keep = keeps(&result, e.lines.len());
+    let items = item_totals(&e.lines, &totals);
     if rebuild {
-        e.model.set_vec(e.lines.iter().enumerate().map(|(i, l)| line_row(ctx, i, l, totals[i], keep[i])).collect::<Vec<_>>());
+        e.model.set_vec(e.lines.iter().enumerate().map(|(i, l)| StockLine { item_total: items[i].clone().into(), ..line_row(ctx, i, l, totals[i], keep[i]) }).collect::<Vec<_>>());
         s.set_lines(e.model.clone().into());
     } else {
         for (i, t) in totals.iter().enumerate() {
@@ -604,7 +698,8 @@ fn recompute(ctx: &Shared, ed: &Ed, rebuild: bool) {
                 let our_cost = our_cost_text(ctx, &e.lines[i], keep[i]);
                 let problem = barcode_problem(ctx, &e.lines[i]);
                 let wanted = e.lines[i].tag_wanted(i + 1).is_some();
-                if row.total != text || row.margin != margin || row.our_cost != our_cost || row.below != below || row.slots != e.lines[i].slots_text() || row.tag != e.lines[i].tagging.index() || row.gst != e.lines[i].gst || row.one != e.lines[i].one || row.problem != problem || row.wanted != wanted {
+                let note = price_note(&e.lines[i]);
+                if row.price_note != note || row.item_total != items[i] || row.total != text || row.margin != margin || row.our_cost != our_cost || row.below != below || row.slots != e.lines[i].slots_text() || row.tag != e.lines[i].tagging.index() || row.gst != e.lines[i].gst || row.one != e.lines[i].one || row.problem != problem || row.wanted != wanted {
                     row.total = text;
                     row.margin = margin.into();
                     row.our_cost = our_cost.into();
@@ -622,6 +717,8 @@ fn recompute(ctx: &Shared, ed: &Ed, rebuild: bool) {
                     row.one = l.one.clone().into();
                     row.problem = problem.into();
                     row.wanted = wanted;
+                    row.price_note = note.into();
+                    row.item_total = items[i].clone().into();
                     e.model.set_row_data(i, row);
                 }
             }
@@ -731,6 +828,12 @@ fn line_from_variant(ctx: &Shared, vid: i64) -> Option<Line> {
     if !v.color.is_empty() {
         detail.push(v.color.clone());
     }
+    // Pieces at an older price are a choice of their own, said with their price.
+    if v.older() {
+        detail.push(format!("Older price {}", v.price.format_inr_short()));
+    } else if v.other_prices {
+        detail.push(format!("Price now {}", v.price.format_inr_short()));
+    }
     detail.push(v.sku.clone());
     Some(Line {
         variant_id: vid,
@@ -744,6 +847,9 @@ fn line_from_variant(ctx: &Shared, vid: i64) -> Option<Line> {
         sell: String::new(),
         code: String::new(),
         price_now: v.price,
+        mrp_now: v.mrp,
+        product_id: v.product_id,
+        in_shop: v.on_hand,
         tagging: Tagging::Unchosen,
         one: String::new(),
         codes: Vec::new(),
@@ -1451,9 +1557,12 @@ pub fn wire(ctx: &Shared) {
             format!("{text}\nTheir discount on the whole bill{typed}, {}, is off the value before GST.", t.bill_discount.format_inr())
         };
         s.set_review_text(text.into());
-        let changes = d.lines.iter().filter(|l| l.sell_price.0 > 0 && c.store.borrow().variant(l.variant_id).is_ok_and(|v| v.price != l.sell_price)).count() as i64;
-        if changes > 0 {
-            let text = format!("{}\nThe selling price changes on {} as typed.", s.get_review_text(), fmt::plural(changes, "item", "items"));
+        // Each new selling price, said plainly: the MRP moves with it, and pieces already in
+        // the shop keep their price, the new ones kept apart (the user, 2026-12-06).
+        let said: Vec<String> = e.borrow().lines.iter().filter_map(|l| price_sentence(&c, l)).collect();
+        if !said.is_empty() {
+            let head = format!("The selling price changes on {} as typed:", fmt::plural(said.len() as i64, "item", "items"));
+            let text = format!("{}\n{head}\n{}", s.get_review_text(), said.iter().map(|x| format!("• {x}")).collect::<Vec<_>>().join("\n"));
             s.set_review_text(text.into());
         }
         s.set_pay_amount(t.total.to_plain().into());

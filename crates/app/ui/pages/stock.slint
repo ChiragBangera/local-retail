@@ -79,6 +79,12 @@ export struct StockLine {
     wanted: bool,
     // Codes scanned of the pieces, "3 of 5".
     slots: string,
+    // What a new selling price does: the MRP with it, and the pieces already in the shop kept
+    // at their price (PRD §9.3a, §28). Empty while none is typed.
+    price-note: string,
+    // Under an item's last size on the bill: all its sizes' pieces and money (the user,
+    // 2026-12-06).
+    item-total: string,
 }
 
 export global Stock {
@@ -797,13 +803,47 @@ export component StockEditPage inherits Rectangle {
                             }
                             Text {
                                 text: l.problem != "" ? l.problem : l.tag < 0 ? "Choose one" : l.tag == 1 && l.wanted ? "Needed before it goes into stock" : "";
-                                horizontal-stretch: 1;
+                                horizontal-stretch: l.price-note == "" ? 1 : 0;
                                 vertical-alignment: center;
                                 overflow: elide;
                                 font-size: Theme.fs-small;
                                 font-weight: 600;
                                 color: l.problem != "" ? Theme.danger : Theme.warning;
                             }
+                            if l.price-note != "": Text {
+                                text: l.price-note;
+                                horizontal-stretch: 1;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                font-size: Theme.fs-small;
+                                font-weight: 600;
+                                color: Theme.info;
+                            }
+                          }
+                          // An item's sizes stay together; under the last, all of them.
+                          if l.item-total != "": HorizontalLayout {
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s2;
+                            padding-bottom: Theme.s2;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 28px * Theme.scale;
+                                border-radius: Theme.radius;
+                                background: Theme.accent-soft;
+                                Text {
+                                    x: Theme.s3;
+                                    width: parent.width - 2 * Theme.s3;
+                                    text: l.item-total;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: right;
+                                    overflow: elide;
+                                    font-size: Theme.fs-table;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                }
+                            }
+                            Rectangle { width: 40px + Theme.s2; }
                           }
                           Divider { }
                         }

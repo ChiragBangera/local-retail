@@ -121,6 +121,13 @@ impl Paise {
         format!("{sign}₹{}.{:02}", group_indian(v / 100), v % 100)
     }
 
+    /// Like `format_inr`, without `.00` for whole rupees, e.g. `₹359` or `₹359.50`: a price
+    /// in a name or a sentence.
+    pub fn format_inr_short(self) -> String {
+        let s = self.format_inr();
+        s.strip_suffix(".00").map(str::to_string).unwrap_or(s)
+    }
+
     /// Indian-grouped display without the symbol, e.g. `1,23,456.50`.
     pub fn format_grouped(self) -> String {
         let sign = if self.0 < 0 { "-" } else { "" };

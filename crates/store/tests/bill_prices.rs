@@ -97,10 +97,13 @@ fn a_new_selling_price_waits_for_the_bill_to_go_into_stock() {
 }
 
 #[test]
-fn a_selling_price_above_the_mrp_is_refused() {
+fn a_selling_price_above_the_mrp_raises_the_mrp_and_one_below_zero_is_refused() {
     let Shop { mut s, owner, metro, m, .. } = shop();
-    let e = s.save_purchase_draft(&owner, None, &bill(metro, vec![line(m, 250, 450, "")])).unwrap_err().to_string();
-    assert!(e.contains("Line 1") && e.contains("MRP"), "{e}");
+    // The MRP moves with a new price (the user, 2026-12-06): above it, it rises to it.
+    let id = s.save_purchase_draft(&owner, None, &bill(metro, vec![line(m, 250, 450, "")])).unwrap();
+    s.post_purchase(&owner, id, &[]).unwrap();
+    let v = s.variant(m).unwrap();
+    assert_eq!((v.price, v.mrp), (rs(450), rs(450)));
     let e = s.save_purchase_draft(&owner, None, &bill(metro, vec![line(m, 250, -5, "")])).unwrap_err().to_string();
     assert!(e.contains("above zero"), "{e}");
 }

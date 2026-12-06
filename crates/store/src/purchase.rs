@@ -172,12 +172,80 @@ fn check_sell_price(conn: &rusqlite::Connection, line: usize, l: &PurchaseLineDr
     if l.sell_price.is_negative() {
         return invalid(format!("Line {line}: the selling price must be above zero"));
     }
-    let mrp: Option<i64> = conn.query_row("SELECT mrp FROM variants WHERE id = ?1", [l.variant_id], |r| r.get(0)).optional()?;
-    match mrp {
-        None => Err(StoreError::NotFound("Item".into())),
-        Some(m) if m > 0 && l.sell_price > Paise(m) => invalid(format!("Line {line}: the selling price is above the item's MRP of {}. Change the MRP on the item first", Paise(m).format_inr())),
-        _ => Ok(()),
+    // The MRP moves with a new price (`mrp_after`), so a price above it is not refused.
+    let found: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM variants WHERE id = ?1)", [l.variant_id], |r| r.get(0))?;
+    if found { Ok(()) } else { Err(StoreError::NotFound("Item".into())) }
+}
+
+/// A new selling price on a vendor bill while older pieces of the size are still in the shop
+/// (the user, 2026-12-06: "old ones sell at the old price, new ones at the new price"): the
+/// line's pieces go on a row of their own, with the new price, the MRP that goes with it,
+/// and a new code of the shop's, so the older pieces keep their price, tags, and code and
+/// sell until they are gone. A row of the size already at that price and MRP takes them
+/// instead. Without older pieces the price simply changes on the same row (when the bill's
+/// lines are applied). Before the stock goes in, in the posting's transaction.
+fn split_new_prices(tx: &rusqlite::Transaction, owner: &User, bill_id: i64, bill_no: &str) -> StoreResult<()> {
+    let lines: Vec<(i64, i64, i64)> = {
+        let mut st = tx.prepare("SELECT line_no, variant_id, sell_price FROM purchase_lines WHERE bill_id = ?1 AND sell_price > 0 ORDER BY line_no")?;
+        st.query_map([bill_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?
+    };
+    for (line_no, vid, sell) in lines {
+        let (price, mrp, have, newer, product_id, size, color, rate, sku): (i64, i64, i64, Option<i64>, i64, String, String, Option<i64>, String) = tx.query_row(
+            "SELECT v.price, v.mrp, COALESCE(s.qty, 0), v.newer_id, v.product_id, v.size, v.color, v.rate_override_bps, v.sku
+             FROM variants v LEFT JOIN stock_balances s ON s.variant_id = v.id WHERE v.id = ?1",
+            [vid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+        )?;
+        if sell == price || have <= 0 {
+            continue;
+        }
+        let new_mrp = retail_domain::pricing::mrp_after(Paise(price), Paise(mrp), Paise(sell)).0;
+        let current = newer.unwrap_or(vid);
+        let same: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM variants WHERE (id = ?1 OR newer_id = ?1) AND id != ?2 AND price = ?3 AND mrp = ?4 AND active = 1 ORDER BY newer_id IS NOT NULL, id DESC LIMIT 1",
+                params![current, vid, sell, new_mrp],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let target = match same {
+            Some(t) => t,
+            None => {
+                // The item code with -P2, -P3… for each new price ("KUR-MUS-L-P2").
+                let base = match sku.rsplit_once("-P") {
+                    Some((b, n)) if !b.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => b.to_string(),
+                    _ => sku.clone(),
+                };
+                let mut n = 2;
+                let mut new_sku = format!("{base}-P{n}");
+                while tx.query_row("SELECT EXISTS(SELECT 1 FROM variants WHERE sku = ?1)", [&new_sku], |r| r.get::<_, bool>(0))? {
+                    n += 1;
+                    new_sku = format!("{base}-P{n}");
+                }
+                tx.execute(
+                    "INSERT INTO variants(product_id, size, color, sku, mrp, price, rate_override_bps, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![product_id, size, color, new_sku, new_mrp, sell, rate, now_string()],
+                )?;
+                let id = tx.last_insert_rowid();
+                let code = crate::catalog::new_shop_code(tx)?;
+                tx.execute("INSERT INTO barcodes(code, variant_id, created_at) VALUES (?1, ?2, ?3)", (&code, id, now_string()))?;
+                tx.execute("INSERT INTO stock_balances(variant_id) VALUES (?1)", [id])?;
+                // The new row is the size's current one; every older row points at it.
+                tx.execute("UPDATE variants SET newer_id = ?1 WHERE id = ?2 OR newer_id = ?2", [id, current])?;
+                audit(
+                    tx,
+                    Some(owner.id),
+                    "variant.new_price",
+                    "variant",
+                    Some(id),
+                    &format!("{} → {} from vendor bill {bill_no}; the {} older pieces stay at {}", Paise(price).to_plain(), Paise(sell).to_plain(), Qty(have), Paise(price).to_plain()),
+                )?;
+                id
+            }
+        };
+        tx.execute("UPDATE purchase_lines SET variant_id = ?1 WHERE bill_id = ?2 AND line_no = ?3", params![target, bill_id, line_no])?;
     }
+    Ok(())
 }
 
 /// When a vendor bill goes into stock: each new selling price is set on its item, each
@@ -203,8 +271,16 @@ fn apply_line_extras(tx: &rusqlite::Transaction, owner: &User, bill_id: i64, ven
         match crate::catalog::barcode_owner(tx, &code)? {
             Some(v) if v == variant_id => {}
             Some(other) => {
-                let name = crate::catalog::load_variant(tx, other)?.display_name();
-                return invalid(format!("Barcode {code} is already on {name}. Take it off this bill first"));
+                let theirs = crate::catalog::load_variant(tx, other)?;
+                let ours = crate::catalog::load_variant(tx, variant_id)?;
+                if (theirs.product_id, &theirs.size, &theirs.color) == (ours.product_id, &ours.size, &ours.color) {
+                    return invalid(format!(
+                        "Barcode {code} is the same on the older pieces at {}, so the counter could not tell them apart from the new ones at {}. Choose Our tag for these pieces",
+                        theirs.price.format_inr_short(),
+                        ours.price.format_inr_short()
+                    ));
+                }
+                return invalid(format!("Barcode {code} is already on {}. Take it off this bill first", theirs.display_name()));
             }
             None => {
                 tx.execute("INSERT INTO barcodes(code, variant_id, created_at) VALUES (?1, ?2, ?3)", (&code, variant_id, now_string()))?;
@@ -218,13 +294,20 @@ fn apply_line_extras(tx: &rusqlite::Transaction, owner: &User, bill_id: i64, ven
             crate::shelf::queue_tags(tx, owner, variant_id, Qty(qty), &format!("New from {vendor}'s bill{bill}"))?;
         }
         if price > 0 {
+            // No older pieces in the shop (they went on a row of their own otherwise): the
+            // size's price changes, and its MRP with it (`mrp_after`).
             let (old, mrp): (i64, i64) = tx.query_row("SELECT price, mrp FROM variants WHERE id = ?1", [variant_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            if mrp > 0 && price > mrp {
-                return invalid(format!("The new selling price of an item is above its MRP of {}. Change the MRP first", Paise(mrp).format_inr()));
-            }
             if old != price {
-                tx.execute("UPDATE variants SET price = ?1 WHERE id = ?2", (price, variant_id))?;
-                audit(tx, Some(owner.id), "variant.price", "variant", Some(variant_id), &format!("price {} → {} from vendor bill {bill_no}", Paise(old).to_plain(), Paise(price).to_plain()))?;
+                let new_mrp = retail_domain::pricing::mrp_after(Paise(old), Paise(mrp), Paise(price));
+                tx.execute("UPDATE variants SET price = ?1, mrp = ?2 WHERE id = ?3", (price, new_mrp.0, variant_id))?;
+                audit(
+                    tx,
+                    Some(owner.id),
+                    "variant.price",
+                    "variant",
+                    Some(variant_id),
+                    &format!("price {} → {}, MRP {} → {} from vendor bill {bill_no}", Paise(old).to_plain(), Paise(price).to_plain(), Paise(mrp).to_plain(), new_mrp.to_plain()),
+                )?;
             }
         }
         let key = code_key(&code);
@@ -284,7 +367,10 @@ impl Store {
             return Ok(vec![]);
         }
         let ids: Vec<i64> = {
-            let mut st = self.conn().prepare("SELECT c.variant_id FROM vendor_item_codes c JOIN variants v ON v.id = c.variant_id WHERE c.vendor_id = ?1 AND c.key = ?2 AND v.active = 1 ORDER BY v.id")?;
+            let mut st = self.conn().prepare(&format!(
+                "SELECT c.variant_id FROM vendor_item_codes c JOIN variants v ON v.id = c.variant_id WHERE c.vendor_id = ?1 AND c.key = ?2 AND v.active = 1 AND {} ORDER BY v.newer_id IS NOT NULL, v.id",
+                crate::catalog::SHOWN
+            ))?;
             st.query_map(params![vendor_id, key], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
         ids.into_iter().map(|id| crate::catalog::load_variant(self.conn(), id)).collect()
@@ -493,6 +579,7 @@ impl Store {
             // Under Composition or not registered, GST paid to the vendor cannot be claimed back:
             // it is part of what the goods cost (GST Composition module).
             let credit = load_company(tx)?.scheme.charges_gst();
+            split_new_prices(tx, owner, bill_id, &bill_no)?;
             let lines: Vec<(i64, i64, i64, i64)> = {
                 let mut st = tx.prepare("SELECT variant_id, qty, taxable, tax FROM purchase_lines WHERE bill_id = ?1 ORDER BY line_no")?;
                 st.query_map([bill_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?

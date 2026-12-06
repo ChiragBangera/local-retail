@@ -37,6 +37,16 @@ pub fn wire(ctx: &Shared) {
         if used && let Some(c) = w.upgrade() {
             c.note_use();
         }
+        // Moved to a screen with another scale: the shop's Screen size is put back on it once
+        // the window has taken the new scale.
+        if matches!(e, WindowEvent::ScaleFactorChanged { .. }) && let Some(c) = w.upgrade() {
+            let w2 = Rc::downgrade(&c);
+            slint::Timer::single_shot(Duration::from_millis(50), move || {
+                if let Some(c) = w2.upgrade() {
+                    crate::admin::apply_zoom(&c);
+                }
+            });
+        }
         EventResult::Propagate
     });
     // The self-test and snapshots run with nobody at the window; they check the lock directly.

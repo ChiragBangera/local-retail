@@ -347,6 +347,9 @@ export global Admin {
     callback contrast-changed(bool);
     in-out property <bool> big-text;
     callback big-text-changed(bool);
+    // Screen size for the whole shop (the user, 2026-12-06): 0 80% … 2 Normal … 4 125%.
+    in-out property <int> zoom: 2;
+    callback zoom-changed(int);
     // No fading or sliding (Theme.still).
     in-out property <bool> less-motion;
     callback less-motion-changed(bool);
@@ -1398,6 +1401,28 @@ export component SettingsPage inherits Rectangle {
                 }
                 if Admin.settings-section == 7: VerticalLayout {
                     spacing: Theme.s4;
+                    // How much fits on every screen, for the whole shop (the user, 2026-12-06:
+                    // "UI feels too big, more scroll"), set apart from the computer's own scale.
+                    Panel {
+                        VerticalLayout {
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+                            SectionTitle { text: "Screen size"; }
+                            Muted { text: "Everything on every screen, for the whole shop. Smaller fits more on each screen, with less scrolling; bigger is easier to read. It changes at once."; wrap: word-wrap; }
+                            HorizontalLayout {
+                                alignment: start;
+                                Segmented {
+                                    show-label: false;
+                                    label: "Screen size";
+                                    options: ["Smallest 80%", "Smaller 90%", "Normal 100%", "Bigger 110%", "Biggest 125%"];
+                                    current: Admin.zoom;
+                                    property <int> shown: Admin.zoom;
+                                    changed shown => { self.current = self.shown; }
+                                    changed(i) => { Admin.zoom-changed(i); }
+                                }
+                            }
+                        }
+                    }
                     Panel {
                         VerticalLayout {
                             padding: Theme.s4;
