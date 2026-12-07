@@ -149,6 +149,8 @@ export global Bill {
     callback set-qty(int, string);
     callback step-qty(int, int);
     callback set-discount(int, string);
+    // Each key typed in a line's discount box: the discount counts at once.
+    callback typing-discount(int, string);
     callback remove(int);
     callback clear();
     callback hold();
@@ -159,7 +161,10 @@ export global Bill {
     callback print(string);
     callback share();
     callback payment-changed();
+    // The whole-bill discount: Enter, each key typed, and leaving its box or changing the reason.
     callback apply-discount();
+    callback typing-bill-discount();
+    callback check-bill-discount();
     callback open-customer();
     callback customer-phone-changed(string);
     callback customer-save();
@@ -735,14 +740,34 @@ export component BillPage inherits Rectangle {
                                             nav-up: row.index == 0 ? "bill-scan" : "bill-disc-" + (row.index - 1);
                                             nav-down: row.index == Bill.rows.length - 1 ? root.pay-box : "bill-disc-" + (row.index + 1);
                                             nav-next: "bill-scan";
+                                            // It counts as it is typed, so leaving by a click
+                                            // or Tab keeps it too (2026-12-07).
+                                            edited(t) => { Bill.typing-discount(row.index, t); }
                                             accepted(t) => { Bill.set-discount(row.index, t); }
                                             moving => {
                                                 if (self.text != row.discount) {
                                                     Bill.set-discount(row.index, self.text);
                                                 }
                                             }
+                                            // On leaving: a mistake is said, and the box shows
+                                            // the discount as the bill has it ("₹100", "10%").
+                                            changed has-focus => {
+                                                if (!self.has-focus) {
+                                                    if (self.text != row.discount) {
+                                                        Bill.set-discount(row.index, self.text);
+                                                    }
+                                                    if (row.discount != "") {
+                                                        self.text = row.discount;
+                                                    }
+                                                }
+                                            }
                                             property <string> shown: row.discount;
-                                            changed shown => { self.text = self.shown; }
+                                            // While typing, the box keeps what is typed.
+                                            changed shown => {
+                                                if (!self.has-focus) {
+                                                    self.text = self.shown;
+                                                }
+                                            }
                                         }
                                         Td { text: row.amount; width: 104px; horizontal-alignment: right; font-weight: 600; }
                                         IconButton {
@@ -812,14 +837,24 @@ export component BillPage inherits Rectangle {
                         if App.discount-note != "": Muted { text: App.discount-note; }
                         HorizontalLayout {
                             spacing: Theme.s2;
-                            Field { label: "Bill discount"; placeholder: "₹ or %"; text <=> Bill.bill-discount; accepted => { Bill.apply-discount(); } }
-                            Select { label: "Reason"; options: Bill.reasons; current-index <=> Bill.reason-index; }
+                            // It counts as it is typed: no Apply button (the user, 2026-12-07).
+                            Field {
+                                label: "Bill discount";
+                                placeholder: "₹ or %";
+                                text <=> Bill.bill-discount;
+                                edited => { Bill.typing-bill-discount(); }
+                                accepted => { Bill.apply-discount(); }
+                                changed has-focus => {
+                                    if (!self.has-focus) {
+                                        Bill.check-bill-discount();
+                                    }
+                                }
+                            }
+                            Select { label: "Reason"; options: Bill.reasons; current-index <=> Bill.reason-index; selected => { Bill.typing-bill-discount(); } }
                         }
                         HorizontalLayout {
-                            spacing: Theme.s2;
                             alignment: end;
-                            Button { text: "Remove"; kind: "subtle"; clicked => { Bill.bill-discount = ""; Bill.apply-discount(); Bill.discount-open = false; } }
-                            Button { text: "Apply"; clicked => { Bill.apply-discount(); } }
+                            Button { text: "Remove"; kind: "subtle"; clicked => { Bill.bill-discount = ""; Bill.typing-bill-discount(); Bill.discount-open = false; } }
                         }
                     }
 

@@ -44,6 +44,9 @@ pub struct BillState {
     card: Option<(i64, retail_store::customers::CounterCard)>,
     /// The customers the customer bar's box matches, as its list shows them.
     cust_found: Vec<retail_store::parties::Customer>,
+    /// The line whose discount box is being typed in, and its discount before: a scan that
+    /// goes into the box puts it back.
+    typing: Option<(usize, CartDiscount)>,
 }
 
 pub type State = Rc<RefCell<BillState>>;
@@ -212,7 +215,52 @@ pub fn refresh_card_now(ctx: &Shared) {
     refresh_card(ctx, &st);
 }
 
+/// The whole-bill discount as its box has it (`10%` of the bill, or rupees) goes on the bill,
+/// with the reason chosen beside it. What can't be taken off takes none off, and says why.
+fn take_bill_discount(ctx: &Shared, st: &State) -> Result<(), String> {
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    let reason = DISCOUNT_REASONS[b.get_reason_index().max(0) as usize].to_string();
+    let subtotal: Paise = {
+        let s = st.borrow();
+        match ctx.store.borrow().preview_sale(&Cart { bill_discount: 0, ..s.cart.clone() }) {
+            Ok(p) => p.totals.net,
+            Err(_) => Paise::ZERO,
+        }
+    };
+    let amount = parse_discount(&b.get_bill_discount()).map(|d| match d {
+        CartDiscount::None => Paise::ZERO,
+        CartDiscount::Percent(bps) => subtotal.mul_bps(bps),
+        CartDiscount::Amount(p) => Paise(p),
+    });
+    let mut s = st.borrow_mut();
+    let amount = match amount {
+        Ok(a) if a > subtotal => {
+            s.cart.bill_discount = 0;
+            return Err("The discount is more than the bill".into());
+        }
+        Ok(a) => a,
+        Err(e) => {
+            s.cart.bill_discount = 0;
+            return Err(e);
+        }
+    };
+    s.cart.bill_discount = amount.0;
+    if amount.0 > 0 {
+        s.cart.discount_reason = reason;
+    }
+    Ok(())
+}
+
 pub fn refresh(ctx: &Shared, st: &State) {
+    // A percentage off the whole bill follows the items as they change.
+    {
+        let ui = ctx.ui();
+        let b = ui.global::<Bill>();
+        if b.get_discount_open() && b.get_bill_discount().trim().ends_with('%') {
+            let _ = take_bill_discount(ctx, st);
+        }
+    }
     refresh_upi_choices(ctx, st);
     refresh_card(ctx, st);
     let ui = ctx.ui();
@@ -452,13 +500,19 @@ fn stay_on_scan(ctx: &Shared, st: &State) {
 /// A barcode scanned while the keyboard was in a quantity or discount box (six or more letters
 /// and digits, which no quantity or discount is): the item goes on the bill as if scanned in
 /// the scan box, and the box keeps its number.
-fn scanned_into_box(ctx: &Shared, st: &State, text: &str) -> bool {
+/// Whether what came into a quantity or discount box is a scan rather than a number.
+fn scan_like(text: &str) -> bool {
     let t = &*tidy_scan(text);
     let n = t.chars().count();
     let barcode = n >= 6 && t.chars().all(|c| c.is_ascii_alphanumeric());
-    if !barcode && !t.contains("://") && n <= 12 {
+    barcode || t.contains("://") || n > 12
+}
+
+fn scanned_into_box(ctx: &Shared, st: &State, text: &str) -> bool {
+    if !scan_like(text) {
         return false;
     }
+    let t = &*tidy_scan(text);
     let ui = ctx.ui();
     let b = ui.global::<Bill>();
     // The lines are made again, so the box shows its own number, not the code.
@@ -509,6 +563,7 @@ fn reset(ctx: &Shared, st: &State) {
         let mut s = st.borrow_mut();
         s.cart = Cart::default();
         s.editing = None;
+        s.typing = None;
         s.client_key = new_client_key();
         s.focus_tick += 1;
     }
@@ -835,6 +890,14 @@ pub fn wire(ctx: &Shared) -> State {
 
     let (c, s) = (ctx.clone(), st.clone());
     b.on_set_discount(move |idx, text| {
+        let before = s.borrow_mut().typing.take();
+        if scan_like(&text)
+            && let Some((i, d)) = before
+            && let Some(l) = s.borrow_mut().cart.lines.get_mut(i)
+        {
+            // A scan is not a discount: the line keeps what it had before the box was typed in.
+            l.discount = d;
+        }
         if scanned_into_box(&c, &s, &text) {
             return;
         }
@@ -860,9 +923,39 @@ pub fn wire(ctx: &Shared) -> State {
     });
 
     let (c, s) = (ctx.clone(), st.clone());
+    b.on_typing_discount(move |idx, text| {
+        // What is typed counts at once: the line's amount and To pay follow it, and it is
+        // kept however the box is left, by Enter, a click elsewhere, or Tab (the user's dad,
+        // 2026-12-07: a discount typed and then a click elsewhere was not taken off). A
+        // mistake is said on leaving the box (`set-discount`).
+        {
+            let mut st = s.borrow_mut();
+            let i = idx as usize;
+            let Some(now) = st.cart.lines.get(i).map(|l| l.discount) else { return };
+            if !matches!(st.typing, Some((j, _)) if j == i) {
+                st.typing = Some((i, now));
+            }
+            let before = st.typing.map_or(now, |(_, d)| d);
+            // A scan going into the box is not a discount; half-typed text keeps the one before.
+            let d = if scan_like(&text) { before } else { parse_discount(&text).unwrap_or(before) };
+            if d == now {
+                return;
+            }
+            st.cart.lines[i].discount = d;
+            if d != CartDiscount::None && st.cart.discount_reason.is_empty() {
+                let ui = c.ui();
+                let b = ui.global::<Bill>();
+                st.cart.discount_reason = DISCOUNT_REASONS[b.get_reason_index().max(0) as usize].into();
+            }
+        }
+        refresh(&c, &s);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
     b.on_remove(move |idx| {
         {
             let mut b = s.borrow_mut();
+            b.typing = None;
             if (idx as usize) < b.cart.lines.len() {
                 let gone = b.cart.lines.remove(idx as usize);
                 note_removed(&c, &gone, Qty(gone.qty));
@@ -881,42 +974,29 @@ pub fn wire(ctx: &Shared) -> State {
     let (c, s) = (ctx.clone(), st.clone());
     b.on_payment_changed(move || refresh(&c, &s));
 
+    // The whole-bill discount counts as it is typed, with no Apply button (the user,
+    // 2026-12-07: "it should apply automatically when value is added"); a mistake is said
+    // on Enter or on leaving the box, and Enter takes the keyboard back to the scan box.
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_typing_bill_discount(move || {
+        let _ = take_bill_discount(&c, &s);
+        refresh(&c, &s);
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_check_bill_discount(move || {
+        if let Err(e) = take_bill_discount(&c, &s) {
+            c.toast(e, "danger");
+        }
+        refresh(&c, &s);
+    });
+
     let (c, s) = (ctx.clone(), st.clone());
     b.on_apply_discount(move || {
-        let ui = c.ui();
-        let b = ui.global::<Bill>();
-        let reason = DISCOUNT_REASONS[b.get_reason_index().max(0) as usize].to_string();
-        let parsed = parse_discount(&b.get_bill_discount());
-        let subtotal: Paise = {
-            let st = s.borrow();
-            match c.store.borrow().preview_sale(&Cart { bill_discount: 0, ..st.cart.clone() }) {
-                Ok(p) => p.totals.net,
-                Err(_) => Paise::ZERO,
-            }
-        };
-        match parsed {
-            Ok(d) => {
-                let amount = match d {
-                    CartDiscount::None => Paise::ZERO,
-                    CartDiscount::Percent(bps) => subtotal.mul_bps(bps),
-                    CartDiscount::Amount(p) => Paise(p),
-                };
-                if amount > subtotal {
-                    c.toast("The discount is more than the bill", "danger");
-                    return;
-                }
-                let mut st = s.borrow_mut();
-                st.cart.bill_discount = amount.0;
-                if amount.0 > 0 {
-                    st.cart.discount_reason = reason;
-                }
-            }
-            Err(e) => {
-                c.toast(e, "danger");
-                return;
-            }
+        match take_bill_discount(&c, &s) {
+            Ok(()) => bump_focus(&s),
+            Err(e) => c.toast(e, "danger"),
         }
-        bump_focus(&s);
         refresh(&c, &s);
     });
 

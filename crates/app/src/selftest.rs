@@ -2441,6 +2441,7 @@ fn run(c: &Shared) -> Vec<String> {
     printer_dots(c, &mut f);
     printers_kept(c, &mut f);
     keyboard_moves(c, &m, &mut f);
+    typed_discounts(c, &mut f);
 
     eprintln!("selftest: books");
     let store = c.store.borrow();
@@ -2454,6 +2455,77 @@ fn run(c: &Shared) -> Vec<String> {
     gst_composition(c, &mut f);
     starting_rate(c, &m, &mut f);
     f
+}
+
+/// The user's dad (2026-12-07): a line discount typed and then left by a click was not taken
+/// off. Each key typed counts, on a line and on the whole bill (which has no Apply button);
+/// leaving the box only says a mistake. Its own item at ₹949, so no other step's stock moves.
+fn typed_discounts(c: &Shared, f: &mut Vec<String>) {
+    eprintln!("selftest: a discount counts as it is typed, with no Enter and no Apply");
+    let ui = c.ui();
+    let owner = c.actor();
+    let made = {
+        use retail_store::details::Detail;
+        let mut st = c.store.borrow_mut();
+        for (d, x) in [(Detail::Brand, "Tdisc"), (Detail::Item, "Kurti"), (Detail::Model("Tdisc".into()), "D 1"), (Detail::Size, "M")] {
+            let _ = st.add_detail_value(&owner, d, x);
+        }
+        let input = retail_store::catalog::ProductInput {
+            item: "Kurti".into(),
+            model: "D 1".into(),
+            brand: "Tdisc".into(),
+            kind: retail_store::catalog::ProductKind::Garment,
+            hsn: "620444".into(),
+            unit: "PCS".into(),
+            variants: vec![retail_store::catalog::VariantInput { size: "M".into(), price: Paise::from_rupees(949), mrp: Paise::from_rupees(949), ..Default::default() }],
+            ..Default::default()
+        };
+        st.create_product(&owner, &input).and_then(|pid| st.product_variants(pid))
+    };
+    let Some(v) = made.ok().and_then(|v| v.into_iter().next()) else { return check(false, "the ₹949 kurti for typed discounts is made", f) };
+    let _ = c.store.borrow_mut().post_opening_stock(&owner, v.variant_id, Qty::units(3), Paise::from_rupees(500));
+    go(c, "bill");
+    let b = ui.global::<Bill>();
+    b.invoke_new_bill();
+    b.invoke_scan(v.barcode.clone().into());
+    for t in ["1", "10", "100"] {
+        b.invoke_typing_discount(0, t.into());
+    }
+    let amount = |b: &Bill| b.get_rows().row_data(0).map(|r| r.amount.to_string()).unwrap_or_default();
+    check(amount(&b) == "₹849.00" && b.get_total() == "₹849", &format!("₹100 typed in the line's box comes off at once ({}, to pay {})", amount(&b), b.get_total()), f);
+    b.invoke_typing_discount(0, "10a".into());
+    check(amount(&b) == "₹949.00", "a half-typed mistake takes nothing off", f);
+    b.invoke_typing_discount(0, "100".into());
+    b.invoke_set_discount(0, "100".into());
+    // A scan that lands in the discount box adds the item and keeps the discount.
+    let code = v.barcode.to_string();
+    for n in 1..=code.chars().count() {
+        b.invoke_typing_discount(0, code.chars().take(n).collect::<String>().into());
+    }
+    b.invoke_set_discount(0, code.clone().into());
+    check(
+        b.get_rows().row_data(0).map(|r| (r.qty.to_string(), r.discount.to_string())) == Some(("2".into(), "₹100".into())) && amount(&b) == "₹1,798.00",
+        &format!("a scan into the discount box adds the piece and leaves the ₹100 as it was ({})", amount(&b)),
+        f,
+    );
+    // The whole-bill discount has no Apply button: 10% typed counts, and follows the items.
+    b.set_discount_open(true);
+    b.set_bill_discount("10%".into());
+    b.invoke_typing_bill_discount();
+    check(b.get_total() == "₹1,618", &format!("10% typed off the whole bill comes off at once (to pay {})", b.get_total()), f);
+    b.invoke_step_qty(0, -1);
+    check(b.get_total() == "₹764", &format!("the 10% follows when a piece comes off (to pay {})", b.get_total()), f);
+    b.set_bill_discount("5000".into());
+    b.invoke_typing_bill_discount();
+    check(b.get_total() == "₹849", "more than the bill takes nothing off", f);
+    b.set_bill_discount("10%".into());
+    b.invoke_typing_bill_discount();
+    b.set_pay_mode(0);
+    b.set_cash_given("".into());
+    b.invoke_payment_changed();
+    b.invoke_finish();
+    check(b.get_finished() && b.get_done_total() == "₹764", &format!("the bill is saved with both discounts ({})", b.get_done_total()), f);
+    b.invoke_new_bill();
 }
 
 /// Under Composition the vendor's GST is part of what an item costs: a new vendor bill line

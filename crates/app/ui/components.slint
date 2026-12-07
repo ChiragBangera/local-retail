@@ -339,6 +339,7 @@ export component Field inherits Rectangle {
     // Each word gets a capital first letter as it is typed (a brand, an item).
     in property <bool> proper: false;
     in-out property <string> text;
+    out property <bool> has-focus: edit.has-focus;
     callback edited(string);
     callback accepted(string);
     // Moving with the keyboard (Nav, TextBox). `key` sees each key first, for a list of its
