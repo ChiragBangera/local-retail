@@ -5367,7 +5367,7 @@ dependencies = [
 
 [[package]]
 name = "retail_app"
-version = "1.0.19"
+version = "1.0.20"
 dependencies = [
  "base64 0.22.1",
  "cargo-packager-updater",
@@ -5388,7 +5388,7 @@ dependencies = [
 
 [[package]]
 name = "retail_docs"
-version = "1.0.19"
+version = "1.0.20"
 dependencies = [
  "image",
  "qrcodegen",
@@ -5404,7 +5404,7 @@ dependencies = [
 
 [[package]]
 name = "retail_domain"
-version = "1.0.19"
+version = "1.0.20"
 dependencies = [
  "thiserror 2.0.21",
  "time",
@@ -5412,7 +5412,7 @@ dependencies = [
 
 [[package]]
 name = "retail_store"
-version = "1.0.19"
+version = "1.0.20"
 dependencies = [
  "argon2",
  "getrandom 0.4.3",
