@@ -268,6 +268,8 @@ component CustomerBar inherits Rectangle {
                 placeholder: "Type to find the customer";
                 has-list: false;
                 nav-name: "bill-customer";
+                // A search by mobile or name.
+                proper: false;
                 nav-next: "bill-scan";
                 text <=> Bill.cust-search;
                 suggestions: Bill.cust-matches;
@@ -283,6 +285,7 @@ component CustomerBar inherits Rectangle {
                 label: "New customer's name";
                 placeholder: "Name as they say it";
                 nav-name: "bill-cust-name";
+                enter-stays: true;
                 text <=> Bill.cust-name;
                 error: Bill.cust-error;
                 accepted => { Bill.customer-add(); }
@@ -430,6 +433,8 @@ export component BillPage inherits Rectangle {
     // Keyboard: F9 finishes the bill, F8 holds it, F4 goes to the customer, Esc clears the
     // search.
     keys := FocusScope {
+        // Only holds the keys: Enter's move (Nav.next) passes over it.
+        focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.F9 && Bill.can-finish && !Bill.finished) {
                 root.finish-or-ask("finish");
@@ -497,6 +502,7 @@ export component BillPage inherits Rectangle {
                 // The keys reach the scan box itself first (`scan-keys`): a text box takes ↑ and
                 // ↓ for itself, so they never came up here (2026-11-29).
                 scan-box := FocusScope {
+                    focus-on-tab-navigation: !Nav.entering;
                     key-pressed(e) => {
                         return reject;
                     }
@@ -842,6 +848,7 @@ export component BillPage inherits Rectangle {
                                 label: "Bill discount";
                                 placeholder: "₹ or %";
                                 text <=> Bill.bill-discount;
+                                enter-stays: true;
                                 edited => { Bill.typing-bill-discount(); }
                                 accepted => { Bill.apply-discount(); }
                                 changed has-focus => {
@@ -970,6 +977,7 @@ export component BillPage inherits Rectangle {
             placeholder: "10 digits";
             input-type: InputType.number;
             text <=> Bill.cust-phone;
+            enter-stays: true;
             edited(t) => { Bill.customer-phone-changed(t); }
             accepted => {
                 if (Bill.cust-found != "") {
@@ -981,12 +989,13 @@ export component BillPage inherits Rectangle {
             init => { self.focus-input(); }
         }
         if Bill.cust-found != "": Pill { text: Bill.cust-found; kind: "success"; }
-        cust-name := Field { label: "Name"; text <=> Bill.cust-name; accepted => { Bill.customer-save(); } }
+        cust-name := Field { label: "Name"; enter-stays: true; text <=> Bill.cust-name; accepted => { Bill.customer-save(); } }
         Field {
             label: "GSTIN (only for business customers)";
             caps: true;
             help: "A customer from another state pays IGST instead of CGST + SGST.";
             text <=> Bill.cust-gstin;
+            enter-stays: true;
             accepted => { Bill.customer-save(); }
         }
         if Bill.cust-error != "": Banner { kind: "danger"; text: Bill.cust-error; }
@@ -1007,6 +1016,7 @@ export component BillPage inherits Rectangle {
             label: "Find the item";
             placeholder: "Type name, colour or size";
             text <=> Bill.unknown-search;
+            proper: false; enter-stays: true;
             edited(t) => { Bill.unknown-search-changed(t); }
             init => { self.focus-input(); }
         }

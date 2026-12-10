@@ -157,6 +157,7 @@ component FullCounting inherits VerticalLayout {
             label: "Scan each piece";
             placeholder: "Scan a tag, or type a name and press Enter to find it";
             text <=> Count.f-search;
+            proper: false; enter-stays: true;
             horizontal-stretch: 1;
             accepted(t) => { Count.f-scan(t); }
             init => { self.focus-input(); }
@@ -288,6 +289,7 @@ export component StockCountPage inherits Rectangle {
                     label: "Scan or search the item you counted";
                     placeholder: "Scan a tag, or type name, colour, size";
                     text <=> Count.search;
+                    proper: false; enter-stays: true;
                     horizontal-stretch: 1;
                     edited(t) => { Count.search-changed(t); }
                     accepted(t) => { Count.scan(t); }

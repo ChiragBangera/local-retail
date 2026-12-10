@@ -207,7 +207,7 @@ export component RemindersTab inherits HorizontalLayout {
             HorizontalLayout {
                 spacing: Theme.s2;
                 if Crm.rm-can-message: Button { text: "Sent"; kind: Crm.rm-opened ? "primary" : "secondary"; horizontal-stretch: 1; has-icon: true; icon: Icons.check; clicked => { Crm.rm-sent(); } }
-                Button { text: "Called"; horizontal-stretch: 1; clicked => { Crm.rm-called(); } }
+                Button { text: "Called"; enter-stop: !Crm.rm-can-message; horizontal-stretch: 1; clicked => { Crm.rm-called(); } }
                 Button { text: "Skip…"; kind: "subtle"; horizontal-stretch: 1; clicked => { Crm.skip-when = 0; Crm.skip-reason = ""; Crm.skip-open = true; } }
                 Button { text: "Next"; kind: "subtle"; horizontal-stretch: 1; clicked => { Crm.rm-next(); } }
             }
@@ -322,7 +322,7 @@ export component CrmDialogs inherits Rectangle {
             spacing: Theme.s3;
             DateField { label: "Birthday"; with-year: false; help: "Year optional"; text <=> Crm.ed-birthday; horizontal-stretch: 1; }
             DateField { label: "Anniversary"; with-year: false; text <=> Crm.ed-anniversary; horizontal-stretch: 1; }
-            Field { label: "Email"; text <=> Crm.ed-email; horizontal-stretch: 1; }
+            Field { label: "Email"; text <=> Crm.ed-email; proper: false; horizontal-stretch: 1; }
         }
         HorizontalLayout {
             spacing: Theme.s3;
@@ -353,7 +353,7 @@ export component CrmDialogs inherits Rectangle {
         close => { Crm.more-open = false; }
         SectionTitle { text: "Same person twice?"; }
         Muted { text: "Find the other record (another number, or a spelling difference). Its bills, dues, stitching orders, and measurements move to this customer, and the other record goes."; }
-        Field { label: "Find the other record"; placeholder: "Name or mobile"; text <=> Crm.merge-search; edited(t) => { Crm.merge-search-changed(t); } }
+        Field { label: "Find the other record"; placeholder: "Name or mobile"; text <=> Crm.merge-search; proper: false; enter-stays: true; edited(t) => { Crm.merge-search-changed(t); } }
         for r in Crm.merge-results: Rectangle {
             height: 44px;
             background: mt.has-hover ? Theme.surface-hover : transparent;

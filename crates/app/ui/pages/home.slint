@@ -2,7 +2,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { Button, Metric, Panel, PageTitle, SectionTitle, Muted, Icons, Icon, Divider, EmptyState, Dialog, Field, Td, Select, Banner } from "../components.slint";
+import { Nav, Button, Metric, Panel, PageTitle, SectionTitle, Muted, Icons, Icon, Divider, EmptyState, Dialog, Field, Td, Select, Banner } from "../components.slint";
 import { App, Home, WorkItem, ListRow } from "../state.slint";
 
 component CommandTile inherits Rectangle {
@@ -24,6 +24,8 @@ component CommandTile inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     forward-focus: fs;
     fs := FocusScope {
+        // A button: Enter's move (Nav.next) passes over it.
+        focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
                 root.clicked();
@@ -158,6 +160,7 @@ export component HomePage inherits Rectangle {
         Field {
             label: "Scan the item's barcode, or type part of its name";
             text <=> Home.pt-search;
+            proper: false; enter-stays: true;
             init => { self.focus-input(); }
             edited => { Home.pt-changed(); }
             accepted => { Home.pt-changed(); }
@@ -180,8 +183,8 @@ export component HomePage inherits Rectangle {
         dialog-width: 460px;
         close => { Home.dc-open = false; }
         Muted { text: "Count all the cash in the drawer and type what is there. The owner compares it with the day's bills when closing the day."; }
-        Field { label: "Cash in the drawer ₹"; input-type: InputType.decimal; text <=> Home.dc-amount; init => { self.focus-input(); } accepted => { Home.dc-save(); } }
-        Field { label: "Note (optional)"; text <=> Home.dc-note; }
+        Field { label: "Cash in the drawer ₹"; input-type: InputType.decimal; text <=> Home.dc-amount; init => { self.focus-input(); } }
+        Field { label: "Note (optional)"; text <=> Home.dc-note; enter-stays: true; accepted => { Home.dc-save(); } }
         if Home.dc-error != "": Banner { kind: "danger"; text: Home.dc-error; }
         HorizontalLayout {
             spacing: Theme.s2;
@@ -198,7 +201,7 @@ export component HomePage inherits Rectangle {
         Muted { text: Home.se-left; }
         Select { label: "What for"; options: Home.se-heads; current-index <=> Home.se-head; }
         Field { label: "Amount ₹"; input-type: InputType.decimal; text <=> Home.se-amount; init => { self.focus-input(); } }
-        Field { label: "Note"; placeholder: "e.g. Tea for a wedding party, courier to Mysuru"; text <=> Home.se-note; accepted => { Home.se-save(); } }
+        Field { label: "Note"; placeholder: "e.g. Tea for a wedding party, courier to Mysuru"; text <=> Home.se-note; enter-stays: true; accepted => { Home.se-save(); } }
         if Home.se-error != "": Banner { kind: "danger"; text: Home.se-error; }
         HorizontalLayout {
             spacing: Theme.s2;

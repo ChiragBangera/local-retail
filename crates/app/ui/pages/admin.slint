@@ -598,6 +598,7 @@ export component ReportsPage inherits Rectangle {
                 width: 170px * Theme.scale;
                 placeholder: "31-03-2027";
                 text <=> Admin.r-to;
+                enter-stays: true;
                 edited => { Admin.r-dates-edited(); }
                 accepted => { Admin.period = 6; Admin.report-changed(); }
             }
@@ -609,6 +610,7 @@ export component ReportsPage inherits Rectangle {
                 width: 184px * Theme.scale;
                 placeholder: "31-03-2026";
                 text <=> Admin.r-as-of;
+                enter-stays: true;
                 edited => { Admin.r-as-of-edited(); }
                 accepted => { Admin.report-changed(); }
             }
@@ -888,7 +890,7 @@ export component ReportsPage inherits Rectangle {
         if Admin.cmp-can-pay: HorizontalLayout {
             spacing: Theme.s3;
             Segmented { label: "Paid from"; options: ["Cash", "Bank"]; current <=> Admin.cmp-mode; width: 200px; }
-            Field { label: "Challan or reference (optional)"; text <=> Admin.cmp-ref; horizontal-stretch: 1; }
+            Field { label: "Challan or reference (optional)"; text <=> Admin.cmp-ref; proper: false; horizontal-stretch: 1; }
         }
         HorizontalLayout {
             alignment: end;
@@ -1057,7 +1059,7 @@ export component SettingsPage inherits Rectangle {
                                 spacing: Theme.s3;
                                 Field { label: "Address"; text <=> Admin.s-address; horizontal-stretch: 2; }
                                 Field { label: "Phone"; text <=> Admin.s-phone; horizontal-stretch: 1; }
-                                Field { label: "Email"; text <=> Admin.s-email; horizontal-stretch: 1; }
+                                Field { label: "Email"; text <=> Admin.s-email; proper: false; horizontal-stretch: 1; }
                             }
                             Field { label: "Message at the bottom of bills"; placeholder: "e.g. Exchange within 30 days with this bill. No returns on sale items."; text <=> Admin.s-footer; }
                             HorizontalLayout { alignment: start; Button { text: "Save shop details"; kind: "primary"; clicked => { Admin.save-company(); } } }
@@ -1109,7 +1111,7 @@ export component SettingsPage inherits Rectangle {
                                 Segmented { label: "Add a"; options: Admin.can-add-owner ? ["Cashier", "Accountant", "Second owner"] : ["Cashier", "Accountant"]; current <=> Admin.user-role; }
                                 Field { label: "Name"; text <=> Admin.cashier-name; }
                                 Field { label: "A first PIN (4–6 digits)"; input-type: InputType.password; text <=> Admin.cashier-pin; }
-                                VerticalLayout { alignment: end; Button { text: Admin.user-role == 1 ? "Add accountant" : Admin.user-role == 2 ? "Add second owner" : "Add cashier"; clicked => { Admin.add-cashier(); } } }
+                                VerticalLayout { alignment: end; Button { text: Admin.user-role == 1 ? "Add accountant" : Admin.user-role == 2 ? "Add second owner" : "Add cashier"; enter-stop: true; clicked => { Admin.add-cashier(); } } }
                             }
                             if App.is-owner: HorizontalLayout {
                                 spacing: Theme.s3;
@@ -1217,7 +1219,7 @@ export component SettingsPage inherits Rectangle {
                             HorizontalLayout {
                                 spacing: Theme.s3;
                                 Field { label: "Minimum margin %"; input-type: InputType.decimal; text <=> Admin.min-margin; width: 180px; }
-                                VerticalLayout { alignment: end; Button { text: "Save"; clicked => { Admin.save-margin(); } } }
+                                VerticalLayout { alignment: end; Button { text: "Save"; enter-stop: true; clicked => { Admin.save-margin(); } } }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             Divider { }
@@ -1245,7 +1247,7 @@ export component SettingsPage inherits Rectangle {
                                         Check { text: "100%"; checked <=> Admin.db-warn-100; }
                                     }
                                 }
-                                VerticalLayout { alignment: end; Button { text: "Save budget"; clicked => { Admin.save-budget(); } } }
+                                VerticalLayout { alignment: end; Button { text: "Save budget"; enter-stop: true; clicked => { Admin.save-budget(); } } }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             if Admin.db-note != "": Muted { text: Admin.db-note; }
@@ -1261,7 +1263,7 @@ export component SettingsPage inherits Rectangle {
                                 Select { label: "Item"; options: Admin.cb-categories; current-index <=> Admin.cb-category; width: 220px * Theme.scale; }
                                 Field { label: "Budget ₹"; placeholder: "e.g. 20000"; input-type: InputType.decimal; text <=> Admin.cb-amount; width: 160px * Theme.scale; }
                                 Field { label: "At most % of its sales"; placeholder: "e.g. 8"; input-type: InputType.decimal; text <=> Admin.cb-pct; width: 190px * Theme.scale; }
-                                VerticalLayout { alignment: end; Button { text: "Save for item"; clicked => { Admin.save-cat-budget(); } } }
+                                VerticalLayout { alignment: end; Button { text: "Save for item"; enter-stop: true; clicked => { Admin.save-cat-budget(); } } }
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             for r in Admin.cb-rows: HorizontalLayout {
@@ -1288,7 +1290,7 @@ export component SettingsPage inherits Rectangle {
                             }
                             HorizontalLayout {
                                 spacing: Theme.s3;
-                                Field { label: "Usual most a customer may owe ₹"; placeholder: "No limit"; input-type: InputType.decimal; text <=> Admin.cl-usual; width: 280px * Theme.scale; accepted => { Admin.save-usual-limit(); } }
+                                Field { label: "Usual most a customer may owe ₹"; placeholder: "No limit"; input-type: InputType.decimal; text <=> Admin.cl-usual; enter-stays: true; width: 280px * Theme.scale; accepted => { Admin.save-usual-limit(); } }
                                 VerticalLayout { alignment: end; Button { text: "Save"; clicked => { Admin.save-usual-limit(); } } }
                                 Rectangle { horizontal-stretch: 1; }
                             }
@@ -1310,7 +1312,7 @@ export component SettingsPage inherits Rectangle {
                                 alignment: start;
                                 if Admin.refunds == 1: Field { label: "Refund within (days)"; input-type: InputType.number; text <=> Admin.refund-days; width: 180px * Theme.scale; }
                                 Field { label: "Exchange within (days)"; input-type: InputType.number; text <=> Admin.exchange-days; width: 180px * Theme.scale; }
-                                VerticalLayout { alignment: end; Button { text: "Save"; clicked => { Admin.save-refunds(); } } }
+                                VerticalLayout { alignment: end; Button { text: "Save"; enter-stop: true; clicked => { Admin.save-refunds(); } } }
                             }
                             if Admin.policy-note != "": Muted { text: Admin.policy-note; wrap: word-wrap; }
                         }
@@ -1347,7 +1349,7 @@ export component SettingsPage inherits Rectangle {
                                 Field { label: "New job"; placeholder: "e.g. Sherwani"; text <=> Admin.jt-name; }
                                 Field { label: "Usual charge ₹"; input-type: InputType.decimal; text <=> Admin.jt-charge; width: 140px; }
                                 Field { label: "Measurements (comma separated)"; placeholder: "Length, Chest, Waist"; text <=> Admin.jt-fields; horizontal-stretch: 1; }
-                                VerticalLayout { alignment: end; Button { text: "Add job"; clicked => { Admin.add-job-type(); } } }
+                                VerticalLayout { alignment: end; Button { text: "Add job"; enter-stop: true; clicked => { Admin.add-job-type(); } } }
                             }
                         }
                     }
@@ -1588,7 +1590,7 @@ export component OffersPage inherits Rectangle {
                     HorizontalLayout {
                         spacing: Theme.s3;
                         Field { label: "Name"; placeholder: "e.g. Wholesale"; text <=> Admin.pl-name; width: 220px * Theme.scale; }
-                        Field { label: "% off the selling price"; placeholder: "e.g. 10"; input-type: InputType.decimal; text <=> Admin.pl-off; width: 200px * Theme.scale; accepted => { Admin.pl-save(); } }
+                        Field { label: "% off the selling price"; placeholder: "e.g. 10"; input-type: InputType.decimal; text <=> Admin.pl-off; enter-stays: true; width: 200px * Theme.scale; accepted => { Admin.pl-save(); } }
                         VerticalLayout { alignment: end; Button { text: "Save"; clicked => { Admin.pl-save(); } } }
                         Rectangle { horizontal-stretch: 1; }
                     }
@@ -1618,7 +1620,7 @@ export component OwnUsePage inherits Rectangle {
         }
         HorizontalLayout {
             spacing: Theme.s3;
-            Field { label: "Find item"; placeholder: "Scan or type name, colour, size"; text <=> Admin.ou-search; horizontal-stretch: 1; edited(t) => { Admin.ou-search-changed(t); } }
+            Field { label: "Find item"; placeholder: "Scan or type name, colour, size"; text <=> Admin.ou-search; proper: false; enter-stays: true; horizontal-stretch: 1; edited(t) => { Admin.ou-search-changed(t); } }
             Segmented { label: "Reason"; options: ["Own use (family)", "Gift", "Sample"]; current <=> Admin.ou-reason; }
         }
         if Admin.ou-results.length > 0: Panel {

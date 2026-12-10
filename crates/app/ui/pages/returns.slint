@@ -242,6 +242,7 @@ export component ReturnsPage inherits Rectangle {
                     label: "Find the bill";
                     placeholder: "Scan the item's tag, or type the bill number or customer's mobile";
                     text <=> Returns.find;
+                    proper: false; enter-stays: true;
                     horizontal-stretch: 1;
                     edited(t) => { Returns.find-changed(t); }
                     accepted(t) => { Returns.find-changed(t); }

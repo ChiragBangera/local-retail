@@ -58,9 +58,9 @@ export component SignInPage inherits Rectangle {
         dialog-width: 480px;
         close => { SignIn.fg-open = false; }
         Muted { text: "Type the recovery code you kept at home, then a new PIN. Without the code, the only way back in is restoring a backup."; wrap: word-wrap; }
-        Field { label: "Recovery code"; placeholder: "Like K7QM-4PXR-9TWD"; text <=> SignIn.fg-code; init => { self.focus-input(); } }
+        Field { label: "Recovery code"; placeholder: "Like K7QM-4PXR-9TWD"; text <=> SignIn.fg-code; proper: false; init => { self.focus-input(); } }
         Field { label: "New PIN"; input-type: InputType.password; text <=> SignIn.fg-pin; }
-        Field { label: "The new PIN again"; input-type: InputType.password; text <=> SignIn.fg-pin2; accepted => { SignIn.fg-submit(); } }
+        Field { label: "The new PIN again"; input-type: InputType.password; text <=> SignIn.fg-pin2; enter-stays: true; accepted => { SignIn.fg-submit(); } }
         if SignIn.fg-error != "": Banner { kind: "danger"; text: SignIn.fg-error; }
         HorizontalLayout {
             alignment: end;

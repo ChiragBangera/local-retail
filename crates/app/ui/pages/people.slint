@@ -451,7 +451,7 @@ component VendorEditDialog inherits Dialog {
     Muted { text: "The name is saved in capitals. Bills already entered keep the vendor; only the name and details change."; wrap: word-wrap; }
     Field { label: "Vendor's name"; caps: true; text <=> People.ve-name; init => { self.focus-input(); } }
     Field { label: "Phone"; text <=> People.ve-phone; }
-    Field { label: "GSTIN (if they have one)"; text <=> People.ve-gstin; }
+    Field { label: "GSTIN (if they have one)"; text <=> People.ve-gstin; caps: true; }
     SearchSelect { opens-up: true; z: self.open ? 100 : 0; label: "Vendor's state"; options: People.ve-states; current-index <=> People.ve-state; help: "Decides whether their bill has CGST + SGST or IGST. Filled in from the GSTIN if you enter one."; }
     Field { label: "Notes"; text <=> People.ve-notes; }
     if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
@@ -468,7 +468,7 @@ component JoinVendorDialog inherits Dialog {
     dialog-width: 640px;
     close => { People.vj-open = false; }
     Muted { text: "Choose the other record of " + People.vh-title + ". Its vendor bills, goods sent back, payments, and old dues move to " + People.vh-title + ", and the other record goes."; wrap: word-wrap; }
-    Field { label: "Find the other record"; placeholder: "Part of the vendor's name"; text <=> People.vj-search; init => { self.focus-input(); } edited(t) => { People.vj-search-changed(t); } }
+    Field { label: "Find the other record"; placeholder: "Part of the vendor's name"; text <=> People.vj-search; proper: false; enter-stays: true; init => { self.focus-input(); } edited(t) => { People.vj-search-changed(t); } }
     if People.vj-rows-title != "": Text { text: People.vj-rows-title; font-size: Theme.fs-small; font-weight: 600; color: Theme.text-secondary; }
     for r in People.vj-rows: Rectangle {
         height: 56px;
@@ -541,7 +541,7 @@ component CompareDialog inherits Dialog {
     Muted { text: People.vc-summary; wrap: word-wrap; }
     HorizontalLayout {
         alignment: start;
-        Segmented { options: ["Last 12 months", "This year", "All"]; current <=> People.vc-range; changed => { People.vc-range-changed(); } }
+        Segmented { options: ["Last 12 months", "This year", "All"]; current <=> People.vc-range; enter-stays: true; changed => { People.vc-range-changed(); } }
     }
     ListTable {
         height: max(180px, min(420px, root.height - 330px));
@@ -579,7 +579,7 @@ export component BillsPage inherits Rectangle {
             spacing: Theme.s3;
             if !App.is-employee: Segmented { options: People.has-old ? ["Today", "Last 7 days", "This month", "All", "Old program"] : ["Today", "Last 7 days", "This month", "All"]; current <=> People.bill-range; changed => { People.bills-changed(); } }
             Rectangle { horizontal-stretch: 1; }
-            Field { placeholder: People.bill-range == 4 ? "Bill number, day, item or customer" : "Bill number, customer or mobile"; text <=> People.bill-search; width: App.is-employee ? 420px : 320px; edited => { People.bills-changed(); } }
+            Field { placeholder: People.bill-range == 4 ? "Bill number, day, item or customer" : "Bill number, customer or mobile"; text <=> People.bill-search; proper: false; enter-stays: true; width: App.is-employee ? 420px : 320px; edited => { People.bills-changed(); } }
         }
         ListTable {
             vertical-stretch: 1;
@@ -829,7 +829,7 @@ export component CustomersPage inherits Rectangle {
             spacing: Theme.s3;
             Segmented { options: ["Everyone", "Owe money"]; current <=> People.cust-filter; changed => { People.customers-changed(); } }
             Rectangle { horizontal-stretch: 1; }
-            Field { placeholder: "Name or mobile"; text <=> People.cust-search; width: 320px; edited => { People.customers-changed(); } }
+            Field { placeholder: "Name or mobile"; nav-name: "cust-search"; text <=> People.cust-search; proper: false; enter-stays: true; width: 320px; edited => { People.customers-changed(); } }
         }
         if Crm.tab == 0: ListTable {
             vertical-stretch: 1;

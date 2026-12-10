@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.9 |
+| Version | 0.11 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -678,8 +678,21 @@ Rules:
   in a table); ←/→ stay inside the text. Product components take this from the
   screen by name (`Nav`: `nav-name`, `nav-next`, `nav-up`, `nav-down`), never
   by moving Tab order. A list box's own list takes ↓/↑ while it is open.
-- Name boxes show the stored casing while typing (PRD §7.1): capitals for
-  models, sizes, colours, and vendors; proper case for brands and items.
+- Every screen and window moves on with Enter (2026-12-10), with no wiring per
+  screen: where no `nav-next` is named, Enter's move (`Nav.next`) is the
+  window's own Tab while `Nav.entering` is on, and only boxes, lists of
+  choices, segmented choices, and buttons that are a stop (`enter-stop`: the
+  primary or danger button, or an outlined button that is a box's own action)
+  take the keyboard then. Cancel, side buttons, icon buttons, rows, tick boxes,
+  and the menu are passed over (Tab still reaches them). A box reached by Enter
+  selects its text. `enter-stays` keeps the keyboard in a box whose Enter does
+  its own work (scan, search, PIN). Each step or window starts with the
+  keyboard in its first box.
+- Text boxes write a capital at the start of each word as typed (PRD §7.1,
+  2026-12-10), by default in every product box (`proper`); `caps` for vendors,
+  models, sizes, colours, and GSTIN; `proper: false` for search, codes,
+  reference numbers, email, UPI ID, folders, and dates. Passwords and PINs are
+  never changed, and multi-line messages stay as typed.
 
 ## 9. Content design
 
@@ -990,6 +1003,7 @@ before the affected component or pilot is finalized.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-10 | 0.11 | Keyboard and scanner (§8.6), from the user's father (Enter did not move on outside three screens; capitals only on product names): Enter moves on from every box on every screen and window, with stops at the main button and a box's own action; every box writes a capital at the start of each word, with its exceptions; tick boxes drawn by the app so Enter passes over them |
 | 2026-12-06 | 0.10 | Screen size (§10.3), from the user (every screen felt too big, with too much scrolling): one setting for the whole shop, 80% to 125% of the computer's own display scale, applied to the whole window at once |
 | 2026-12-04 | 0.9 | Colour (§7.5) as one OKLCH family with its generator and checks (`scripts/palette.py`), accent `#385CC1`; a dark navigation rail with a light work area (§4.1); motion tokens, Less movement, and the computer's reduce-motion setting (§7.8). From the user: the look, colour, and feel of SolidCraft |
 | 2026-12-03 | 0.8 | Report (§5.6), from the user (reports not usable for an older person): period days always visible and editable, a fixed order of rows, and a headline-figures band (`KpiBand`) above the table |

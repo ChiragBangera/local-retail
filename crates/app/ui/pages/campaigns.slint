@@ -673,7 +673,7 @@ export component CompareDialog inherits Dialog {
     HorizontalLayout {
         spacing: Theme.s4;
         VerticalLayout { alignment: end; horizontal-stretch: 1; Muted { text: Promo.cmp-intro; } }
-        Field { label: "If sales go up by %"; input-type: InputType.decimal; text <=> Promo.cmp-lift; width: 170px * Theme.scale; edited => { Promo.cmp-changed(); } }
+        Field { label: "If sales go up by %"; input-type: InputType.decimal; text <=> Promo.cmp-lift; enter-stays: true; width: 170px * Theme.scale; edited => { Promo.cmp-changed(); } }
     }
     if Promo.cmp-heads.length == 0: Banner { kind: "info"; text: Promo.cmp-note; }
     if Promo.cmp-heads.length > 0: Panel {
@@ -869,6 +869,7 @@ export component TestBillDialog inherits Dialog {
         label: "Scan or find an item";
         placeholder: "Scan a tag, or type a name, colour, or size";
         text <=> Promo.tb-search;
+        proper: false; enter-stays: true;
         edited(t) => { Promo.tb-search-changed(t); }
         accepted(t) => { Promo.tb-search-accepted(t); }
     }

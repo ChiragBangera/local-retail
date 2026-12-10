@@ -2,7 +2,7 @@
 
 import { ScrollView, ListView, LineEdit, CheckBox } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { TextBox, FieldLabel, DateField, Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, ResultsBox, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, CountButton, RowButton, ListCheck } from "../components.slint";
+import { Nav, TextBox, FieldLabel, DateField, Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, ResultsBox, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, CountButton, RowButton, ListCheck } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { SearchRow } from "bill.slint";
 
@@ -288,6 +288,8 @@ export component FileChip inherits Rectangle {
     accessible-action-default => { root.open(); }
     forward-focus: fs;
     fs := FocusScope {
+        // A button: Enter's move (Nav.next) passes over it.
+        focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
                 root.open();
@@ -314,8 +316,8 @@ export component VendorBillDialog inherits Dialog {
     Muted { text: Stock.vb-summary; }
     if !Stock.vb-expense && Stock.vb-posted && Stock.vb-can-change: HorizontalLayout {
         spacing: Theme.s2;
-        Field { label: "Their bill no."; placeholder: "As on the vendor's bill"; text <=> Stock.vb-number; width: 260px; }
-        VerticalLayout { alignment: end; Button { text: "Save number"; clicked => { Stock.vb-save-number(); } } }
+        Field { label: "Their bill no."; placeholder: "As on the vendor's bill"; text <=> Stock.vb-number; width: 260px; proper: false; }
+        VerticalLayout { alignment: end; Button { text: "Save number"; enter-stop: true; clicked => { Stock.vb-save-number(); } } }
         Rectangle { horizontal-stretch: 1; }
         VerticalLayout { alignment: end; Button { text: "Edit this bill…"; has-icon: true; icon: Icons.pencil; clicked => { Stock.vb-reopen-ask = true; } } }
     }
@@ -549,6 +551,8 @@ export component StockEditPage inherits Rectangle {
                 horizontal-stretch: 1;
                 nav-name: "vb-number";
                 nav-next: "vb-date";
+                // As printed on their bill.
+                proper: false;
                 nav-down: "vb-search";
                 edited => { Stock.supplier-no-missing = false; }
             }
@@ -563,6 +567,7 @@ export component StockEditPage inherits Rectangle {
                 text <=> Stock.search;
                 horizontal-stretch: 1;
                 nav-name: "vb-search";
+                proper: false; enter-stays: true;
                 nav-up: "vb-number";
                 nav-down: Stock.lines.length > 0 ? "vb-qty-0" : "";
                 // ↓ ↑ choose among the items found, Enter adds the one chosen.
@@ -793,6 +798,7 @@ export component StockEditPage inherits Rectangle {
                                 text: l.one; placeholder-text: "Scan their barcode or QR code"; a11y-label: "Their barcode or QR code on " + l.name;
                                 nav-name: "vb-code-" + l.index;
                                 nav-next: l.index == Stock.lines.length - 1 ? "vb-search" : "vb-qty-" + (l.index + 1);
+                                proper: false;
                                 nav-up: "vb-tag-" + l.index;
                                 nav-down: l.index == Stock.lines.length - 1 ? "" : "vb-qty-" + (l.index + 1);
                                 edited(t) => { Stock.edit-line(l.index, "one", t); }
@@ -930,6 +936,7 @@ export component StockEditPage inherits Rectangle {
         Text { text: Stock.sz-item; font-weight: 600; font-size: Theme.fs-body; color: Theme.text-primary; wrap: word-wrap; }
         Muted { text: "Tick the ones on the vendor's bill (↑ ↓ and Space), then Add; type each one's quantity on its line."; wrap: word-wrap; }
         sz-keys := FocusScope {
+            focus-on-tab-navigation: !Nav.entering;
             init => { self.focus(); }
             key-pressed(e) => {
                 if (e.text == Key.DownArrow) {
@@ -1016,6 +1023,8 @@ export component StockEditPage inherits Rectangle {
         Field {
             label: "Scan the next piece";
             placeholder: "Scan a barcode or QR code";
+            proper: false;
+            enter-stays: true;
             init => { self.focus-input(); }
             accepted(t) => { Stock.pc-scan(t); self.text = ""; }
         }
@@ -1031,7 +1040,7 @@ export component StockEditPage inherits Rectangle {
                     spacing: Theme.s2;
                     height: 40px;
                     Text { text: "Piece " + (k + 1); width: 70px; vertical-alignment: center; color: Theme.text-secondary; }
-                    TextBox { text: code; height: 36px; horizontal-stretch: 1; placeholder-text: "Not scanned"; a11y-label: "Barcode of piece " + (k + 1); edited(t) => { Stock.pc-edit(k, t); } }
+                    TextBox { text: code; height: 36px; horizontal-stretch: 1; placeholder-text: "Not scanned"; a11y-label: "Barcode of piece " + (k + 1); proper: false; edited(t) => { Stock.pc-edit(k, t); } }
                     if code != "": IconButton { icon: Icons.x; label: "Clear piece " + (k + 1); clicked => { Stock.pc-clear(k); } }
                     if code == "": Rectangle { width: 40px; }
                 }
@@ -1082,6 +1091,8 @@ export component StockReturnPage inherits Rectangle {
             label: "Scan or search the items going back";
             placeholder: "Scan the tag, or type name, colour, size";
             text <=> Stock.r-search;
+            proper: false;
+            enter-stays: true;
             edited(t) => { Stock.r-search-changed(t); }
         }
         if Stock.r-results.length > 0: Panel {

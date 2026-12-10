@@ -267,7 +267,7 @@ export component TagDesignDialog inherits Dialog {
                     ? "Print a test tag, then scan it here. QR tags need a scanner that reads QR codes."
                     : "Print a test tag, then scan it here to check the printer and the scanner together.";
             }
-            Field { label: "Scan the test tag"; text <=> Tags.scan; accepted(t) => { Tags.scan-done(t); } }
+            Field { label: "Scan the test tag"; text <=> Tags.scan; proper: false; enter-stays: true; accepted(t) => { Tags.scan-done(t); } }
             if Tags.scan-result != "": Banner { kind: Tags.scan-kind; text: Tags.scan-result; }
         }
     }

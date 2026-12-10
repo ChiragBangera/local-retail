@@ -2579,9 +2579,26 @@ fn keyboard_moves(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Ve
         ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         ui.window().dispatch_event(WindowEvent::KeyReleased { text });
     };
+    // The self-test runs inside one of the window's timers, and the window runs no timer from
+    // inside another, so Enter's move (a timer in the app) is made here right after the key,
+    // as the app makes it right after the key is done.
+    let moves = std::rc::Rc::new(std::cell::Cell::new(0));
+    {
+        let moves = moves.clone();
+        nav.on_next(move || moves.set(moves.get() + 1));
+    }
     let key = |k: Key| {
         press(k.into());
+        let moved = moves.get() > 0;
+        while moves.get() > 0 {
+            moves.set(moves.get() - 1);
+            crate::ctx::enter_move(&ui);
+        }
         settle();
+        if moved {
+            nav.set_entering(false);
+            settle();
+        }
     };
     let typ = |t: &str| {
         for ch in t.chars() {
@@ -2785,6 +2802,44 @@ fn keyboard_moves(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Ve
     typ("x");
     check(p.get_item() == "Jacket" && p.get_sub_item() == "X", &format!("Enter takes the one item that matches and goes on to the sub-item ({} / {})", p.get_item(), p.get_sub_item()), f);
     p.invoke_cancel();
+
+    // Every screen (the user's dad, 2026-12-10): Enter goes on to the next box, also where the
+    // screen names none, then to the blue main button past Cancel, and Enter there presses it;
+    // every box writes a capital at the start of each word as it is typed.
+    go(c, "customers");
+    let pe = ui.global::<People>();
+    for set in [People::set_c_name, People::set_c_phone, People::set_c_gstin, People::set_c_address] {
+        set(&pe, "".into());
+    }
+    pe.set_customer_open(true);
+    settle();
+    let phone = (0..100).map(|i| format!("98765002{i:02}")).find(|p| c.store.borrow().customer_by_phone(p).ok().flatten().is_none()).unwrap_or_default();
+    typ("lakshmi devi");
+    let named = pe.get_c_name().to_string();
+    key(Key::Return);
+    typ(&phone);
+    key(Key::Return);
+    typ("29aaaaa0000a1zy");
+    key(Key::Return);
+    typ("2nd cross, MG road");
+    let address = pe.get_c_address().to_string();
+    key(Key::Return);
+    key(Key::Return);
+    settle();
+    let saved = c.store.borrow().customer_by_phone(&phone).ok().flatten();
+    check(
+        named == "Lakshmi Devi" && address == "2nd Cross, MG Road" && saved.as_ref().is_some_and(|k| k.name == "Lakshmi Devi" && k.gstin == "29AAAAA0000A1ZY" && k.address == "2nd Cross, MG Road") && !pe.get_customer_open(),
+        &format!("Add customer by Enter alone: name, mobile, GSTIN, address, then Save customer ({named:?}, {address:?}, saved {:?}, error {:?})", saved.map(|k| (k.name, k.gstin, k.address)), pe.get_dialog_error()),
+        f,
+    );
+    // A search box keeps what is typed as it is, and Enter stays in it.
+    pe.set_cust_search("".into());
+    go_to("cust-search");
+    typ("lakshmi");
+    key(Key::Return);
+    typ(" d");
+    check(pe.get_cust_search() == "lakshmi d", &format!("a search box keeps small letters, and Enter stays in it ({})", pe.get_cust_search()), f);
+    pe.set_cust_search("".into());
 }
 
 fn gst_composition(c: &Shared, f: &mut Vec<String>) {

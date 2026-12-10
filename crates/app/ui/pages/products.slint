@@ -325,9 +325,11 @@ component ListPicker inherits SuggestField {
     open-list => { Products.detail-open(root.slot); }
     picked(v) => { Products.detail-picked(root.slot, v); }
     add-new(t) => { Products.detail-add(root.slot, t); }
+    // Enter on something typed: on to the next box once the list takes it (Nav).
+    enter-stays: true;
     accepted(t) => {
         if (Products.detail-accepted(root.slot, t)) {
-            Nav.go(root.nav-next);
+            Nav.move-on(root.nav-next);
         }
     }
     changed open => {
@@ -520,6 +522,7 @@ export component DetailsDialog inherits Dialog {
         caps: Products.rename-casing == "caps";
         proper: Products.rename-casing == "proper";
         text <=> Products.rename-to;
+        enter-stays: true;
         suggestions: Products.sug-rename;
         edited(t) => { Products.rename-typed(t); }
         accepted => { Products.save-rename(); }
@@ -547,6 +550,7 @@ export component ProductsPage inherits Rectangle {
             Field {
                 placeholder: "Search " + Products.brand-label.to-lowercase() + ", " + Products.item-label.to-lowercase() + ", or " + Products.model-label.to-lowercase();
                 text <=> Products.search;
+                proper: false; enter-stays: true;
                 width: 320px;
                 edited(t) => { Products.search-changed(t); }
             }
@@ -798,6 +802,7 @@ export component ProductNewPage inherits Rectangle {
                                 TextBox {
                                     text: d.barcode; horizontal-stretch: 1; placeholder-text: d.codes != "" ? "Add a barcode" : ""; a11y-label: "Barcode, line \{i + 1}";
                                     nav-name: "p-dcode-" + i;
+                                    proper: false;
                                     nav-next: Products.with-qty ? "p-dqty-" + i : d.down < 0 ? "p-save" : "p-dprice-" + d.down;
                                     nav-up: d.up < 0 ? "" : "p-dcode-" + d.up; nav-down: d.down < 0 ? "" : "p-dcode-" + d.down;
                                     edited(t) => { Products.edit-draft(i, "barcode", t); }
@@ -962,7 +967,7 @@ export component ProductDetailPage inherits Rectangle {
         dialog-width: 820px;
         close => { Products.history-open = false; }
         HorizontalLayout {
-            Segmented { options: ["Stock movements", "Cost by vendor"]; current <=> Products.history-view; }
+            Segmented { options: ["Stock movements", "Cost by vendor"]; current <=> Products.history-view; enter-stays: true; }
             Rectangle { horizontal-stretch: 1; }
         }
         if Products.history-view == 1: Muted { text: Products.cost-summary; }

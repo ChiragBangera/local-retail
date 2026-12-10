@@ -63,6 +63,9 @@ pub fn proper_as_typed(s: &str) -> String {
 /// One word of a name in proper case; `i` is where it is in the name.
 fn proper_word(w: &str, i: usize, has_lower: bool, single: bool) -> String {
     let letters = w.chars().filter(|c| c.is_alphabetic()).count();
+    if ordinal(w) {
+        return w.to_lowercase();
+    }
     if w.chars().any(|c| c.is_ascii_digit()) {
         return w.to_uppercase();
     }
@@ -77,6 +80,17 @@ fn proper_word(w: &str, i: usize, has_lower: bool, single: bool) -> String {
         return lower;
     }
     capital_parts(&lower)
+}
+
+/// "1st", "2nd", "3rd", "4th" in an address stay small (the user's dad, 2026-12-10: every box
+/// writes names this way), also while the ending is typed ("3r"); a comma may follow.
+fn ordinal(w: &str) -> bool {
+    let core = w.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let end = core.trim_start_matches(|c: char| c.is_ascii_digit());
+    if end.len() == core.len() || end.is_empty() {
+        return false;
+    }
+    matches!(end.to_lowercase().as_str(), "st" | "nd" | "rd" | "th" | "s" | "n" | "r" | "t")
 }
 
 /// A capital after the start, a hyphen, or a full stop: "t-shirt" → "T-Shirt", "s.v." →
@@ -119,6 +133,8 @@ mod tests {
         assert_eq!(proper("and more"), "And More");
         assert_eq!(proper("s.v. textiles"), "S.V. Textiles");
         assert_eq!(proper("ಮೈಸೂರು silk"), "ಮೈಸೂರು Silk");
+        assert_eq!(proper("2nd cross, 3RD main, 11th block"), "2nd Cross, 3rd Main, 11th Block");
+        assert_eq!(proper("2xl 40s"), "2XL 40s");
         assert_eq!(proper(""), "");
     }
 
@@ -133,6 +149,9 @@ mod tests {
         assert_eq!(proper_as_typed("shirt with pocket"), "Shirt with Pocket");
         assert_eq!(proper_as_typed("t-shirt"), "T-Shirt");
         assert_eq!(proper_as_typed(""), "");
+        // An address's "3rd" stays small while its ending is typed.
+        let steps: Vec<String> = ["3", "3r", "3rd", "3rd m"].iter().map(|s| proper_as_typed(s)).collect();
+        assert_eq!(steps, ["3", "3r", "3rd", "3rd M"]);
         // What is typed ends as the store writes it.
         for typed in ["allen solly", "JOCKEY", "men's formal shirt with pocket", "us20 vest", "VIP"] {
             assert_eq!(proper_as_typed(typed), proper(typed), "{typed}");

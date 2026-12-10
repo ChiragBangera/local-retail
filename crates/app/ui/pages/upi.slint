@@ -244,7 +244,7 @@ export component UpiDialogs inherits Rectangle {
         close => { Upi.id-open = false; }
         HorizontalLayout {
             spacing: Theme.s3;
-            Field { label: "UPI ID"; placeholder: "e.g. demosilks@sbi"; text <=> Upi.id-upi; horizontal-stretch: 1; init => { self.focus-input(); } }
+            Field { label: "UPI ID"; placeholder: "e.g. demosilks@sbi"; text <=> Upi.id-upi; proper: false; horizontal-stretch: 1; init => { self.focus-input(); } }
             Field { label: "Name the customer's app shows"; placeholder: "e.g. Demo Silks"; text <=> Upi.id-payee; horizontal-stretch: 1; }
         }
         Segmented { label: "Kind"; options: ["Business (merchant) UPI ID", "Personal UPI ID"]; current <=> Upi.id-kind; }

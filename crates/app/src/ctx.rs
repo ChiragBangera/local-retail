@@ -236,6 +236,15 @@ pub fn go(ctx: &Shared, page: &str) {
     }
 }
 
+/// Enter's move (Nav.next) itself: on with `entering`, then the window's own Tab, which goes
+/// to the next item that takes the keyboard while `entering` is on.
+pub fn enter_move(ui: &AppWindow) {
+    ui.global::<crate::Nav>().set_entering(true);
+    let tab: slint::SharedString = slint::platform::Key::Tab.into();
+    ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: tab.clone() });
+    ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: tab });
+}
+
 pub fn wire(ctx: &Shared) {
     let ui = ctx.ui();
     // The calendar beside a date box opens on the day typed there, or today.
@@ -243,8 +252,27 @@ pub fn wire(ctx: &Shared) {
         let d = retail_store::clock::parse_date(&text).unwrap_or_else(|_| retail_store::clock::today());
         crate::Ymd { year: d.year(), month: d.month() as i32, day: d.day() as i32 }
     });
-    // Brands and items take their capitals as they are typed, as the store writes them.
+    // Every box writes each word with a capital first letter as it is typed, as the store
+    // writes names (Casing).
     ui.global::<crate::Casing>().on_proper(|text| retail_domain::casing::proper_as_typed(&text).into());
+    // Enter's move on to the next box where a screen names none (Nav.next): a Tab press while
+    // `entering` is on, so only boxes, lists of choices, tick boxes, and a main button take the
+    // keyboard. It comes after the key that asked for it is done, and `entering` stays on a
+    // moment so the box it reached selects what it holds.
+    let weak = ui.as_weak();
+    ui.global::<crate::Nav>().on_next(move || {
+        let weak = weak.clone();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            let Some(ui) = weak.upgrade() else { return };
+            enter_move(&ui);
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_millis(30), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.global::<crate::Nav>().set_entering(false);
+                }
+            });
+        });
+    });
     // Long fixed lists (the states) are found by typing part of a name (SearchSelect).
     ui.global::<crate::Pick>().on_filter(|choices, typed| {
         let choices: Vec<String> = slint::Model::iter(&choices).map(|c| c.to_string()).collect();

@@ -66,6 +66,10 @@ export component Button inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> large: false;
     in property <string> shortcut;
+    // Enter's move from the box before it stops here (Nav.next): the main button, or an
+    // outlined one that is the box's own action (Save next to its box). Other outlined
+    // buttons (Cancel, Change folder) are passed over.
+    in property <bool> enter-stop: root.kind == "primary" || root.kind == "danger";
     // Where Enter in the box before it brings the keyboard (Nav): Enter again presses it.
     in property <string> nav-name;
     property <int> nav-tick: Nav.tick;
@@ -105,6 +109,8 @@ export component Button inherits Rectangle {
 
     fs := FocusScope {
         enabled: root.enabled;
+        // Enter's move (Nav.next) stops only at a main button, blue or red.
+        focus-on-tab-navigation: !Nav.entering || root.enter-stop;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
                 root.clicked();
@@ -182,6 +188,8 @@ export component IconButton inherits Rectangle {
     forward-focus: fs;
     fs := FocusScope {
         enabled: root.enabled;
+        // Passed over by Enter's move (Nav.next).
+        focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
                 root.clicked();
@@ -216,18 +224,41 @@ export component IconButton inherits Rectangle {
 // `nav-up`); the box or button whose `nav-name` it is takes it, with what it holds selected
 // so typing replaces it. Names are the screen's own ("bill-qty-0"). Rust can stop a move
 // by setting `target` to "" in the handler the move came with.
+//
+// Every other box needs no names (the user's dad, 2026-12-10: Enter did not move on most
+// screens): Enter goes on to the next thing in the order Tab goes, passing over everything
+// but the boxes, the lists of choices, the tick boxes, and a main button (blue or red),
+// where it stops so Enter again presses it. `next` (Rust, `ctx::wire`) is a Tab press
+// while `entering` is on; a box that Enter reaches has its text selected, so typing
+// replaces it. A box whose Enter does its own work (a scan, a search, a save) stays.
 export global Nav {
     in-out property <string> target;
     in-out property <int> tick;
+    // On from Enter's move until the box it reached has taken the keyboard.
+    in-out property <bool> entering;
+    callback next();
     public function go(name: string) {
         if (name != "") {
             self.target = name;
             self.tick += 1;
         }
     }
+    // Enter's move: to the box named, or on to the next one.
+    public function move-on(name: string) {
+        if (name != "") {
+            self.go(name);
+        } else {
+            self.next();
+        }
+    }
 }
 
 // Names written as they are typed (retail_domain::casing; the user's dad, 2026-11-29).
+// Every box writes each word with a capital first letter as it is typed (the user's dad,
+// 2026-12-10: "every word should start with a capital letter, automatically"), unless it
+// is in capitals (`caps`: vendors, models, sizes, colours, GSTIN) or holds something that
+// must stay as typed (`proper: false`: a scan or search, a code, an email, a UPI ID, a
+// folder, a date). A PIN is never changed.
 export global Casing {
     // Each word with a capital first letter, spaces kept where they are typed.
     pure callback proper(string) -> string;
@@ -253,16 +284,22 @@ export component TextBox inherits Rectangle {
     in property <bool> read-only: false;
     // What screen readers call the box (it has no visible label of its own).
     in property <string> a11y-label;
+    // Each word with a capital first letter as it is typed, or all capitals (Casing); false
+    // for a code, which stays as typed.
+    in property <bool> proper: true;
+    in property <bool> caps: false;
     out property <bool> has-focus: edit.has-focus;
     callback edited(string);
     callback accepted(string);
     // Moving with the keyboard (Nav): this box's name, and where Enter (after `accepted`), ↓
     // and ↑ take the keyboard. `moving` comes just before ↓ or ↑ leaves, to keep what was
-    // typed.
+    // typed. With no `nav-next`, Enter goes on to the next box (Nav.next), unless
+    // `enter-stays` (Enter does the box's own work).
     in property <string> nav-name;
     in property <string> nav-next;
     in property <string> nav-up;
     in property <string> nav-down;
+    in property <bool> enter-stays: false;
     callback moving();
     property <int> nav-tick: Nav.tick;
     changed nav-tick => {
@@ -271,6 +308,13 @@ export component TextBox inherits Rectangle {
             edit.select-all();
             // The whole box comes into view, not just its edge (Slint 1.19).
             root.ensure-visible(ScrollBehavior.instant);
+        }
+    }
+    // Reached by Enter's move: what it holds is selected, so typing replaces it.
+    property <bool> arrived: edit.has-focus && Nav.entering;
+    changed arrived => {
+        if (self.arrived) {
+            edit.select-all();
         }
     }
     public function select-all() {
@@ -297,9 +341,20 @@ export component TextBox inherits Rectangle {
             enabled: root.enabled;
             read-only: root.read-only;
             accessible-label: root.a11y-label;
-            edited(t) => { root.edited(t); }
+            edited(t) => {
+                if (root.input-type == InputType.text) {
+                    if (root.caps && t != t.to-uppercase()) {
+                        self.text = t.to-uppercase();
+                    } else if (root.proper && !root.caps && Casing.proper(t) != t) {
+                        self.text = Casing.proper(t);
+                    }
+                }
+                root.edited(self.text);
+            }
             accepted(t) => {
-                Nav.go(root.nav-next);
+                if (root.nav-next != "" || !root.enter-stays) {
+                    Nav.move-on(root.nav-next);
+                }
                 root.accepted(t);
             }
             key-pressed(e) => {
@@ -336,18 +391,21 @@ export component Field inherits Rectangle {
     // Letters become capitals as they are typed (a GSTIN, the user 2026-11-24; a vendor's
     // name, the user's dad 2026-11-29).
     in property <bool> caps: false;
-    // Each word gets a capital first letter as it is typed (a brand, an item).
-    in property <bool> proper: false;
+    // Each word gets a capital first letter as it is typed, in every box (Casing); false for
+    // what must stay as typed (a search, a code, an email, a UPI ID, a folder).
+    in property <bool> proper: true;
     in-out property <string> text;
     out property <bool> has-focus: edit.has-focus;
     callback edited(string);
     callback accepted(string);
     // Moving with the keyboard (Nav, TextBox). `key` sees each key first, for a list of its
-    // own under the box (accept to keep it).
+    // own under the box (accept to keep it). With no `nav-next`, Enter goes on to the next
+    // box (Nav.next), unless `enter-stays` (a scan, a search, a box whose Enter saves).
     in property <string> nav-name;
     in property <string> nav-next;
     in property <string> nav-up;
     in property <string> nav-down;
+    in property <bool> enter-stays: false;
     callback moving();
     callback key(KeyEvent) -> EventResult;
     property <int> nav-tick: Nav.tick;
@@ -357,6 +415,13 @@ export component Field inherits Rectangle {
             edit.select-all();
             // The whole box comes into view, not just its edge (Slint 1.19).
             root.ensure-visible(ScrollBehavior.instant);
+        }
+    }
+    // Reached by Enter's move: what it holds is selected, so typing replaces it.
+    property <bool> arrived: edit.has-focus && Nav.entering;
+    changed arrived => {
+        if (self.arrived) {
+            edit.select-all();
         }
     }
     public function focus-input() {
@@ -400,15 +465,19 @@ export component Field inherits Rectangle {
                     accessible-label: root.label != "" ? root.label : root.a11y-label;
                     accessible-description: root.error != "" ? root.error : root.help;
                     edited(t) => {
-                        if (root.caps && t != t.to-uppercase()) {
-                            self.text = t.to-uppercase();
-                        } else if (root.proper && Casing.proper(t) != t) {
-                            self.text = Casing.proper(t);
+                        if (root.input-type == InputType.text) {
+                            if (root.caps && t != t.to-uppercase()) {
+                                self.text = t.to-uppercase();
+                            } else if (root.proper && !root.caps && Casing.proper(t) != t) {
+                                self.text = Casing.proper(t);
+                            }
                         }
                         root.edited(self.text);
                     }
                     accepted(t) => {
-                        Nav.go(root.nav-next);
+                        if (root.nav-next != "" || !root.enter-stays) {
+                            Nav.move-on(root.nav-next);
+                        }
                         root.accepted(t);
                     }
                     key-pressed(e) => {
@@ -484,18 +553,22 @@ export component SuggestField inherits Rectangle {
     // a list): the arrow beside the box opens or closes the whole list, and so does clicking
     // into the box, whatever it holds. False for a box that only suggests (a new name).
     in property <bool> has-list: true;
-    // Capitals, or a capital first letter on each word, as it is typed (Field).
+    // Capitals, or a capital first letter on each word, as it is typed (Field); false for a
+    // search, which stays as typed.
     in property <bool> caps: false;
-    in property <bool> proper: false;
+    in property <bool> proper: true;
     // Moving with the keyboard (Nav, TextBox): Enter on a value picked from the list, or on
     // an empty box, goes to `nav-next`; ↓ and ↑ go to `nav-down` and `nav-up` while the list
     // is closed or nothing on it is chosen. `many` keeps the keyboard here after a pick, to
-    // pick more (sizes, colours).
+    // pick more (sizes, colours). With no `nav-next`, Enter goes on to the next box
+    // (Nav.next); after something typed and not picked, too, unless `enter-stays` (the
+    // screen's own Enter decides).
     in property <string> nav-name;
     in property <string> nav-next;
     in property <string> nav-up;
     in property <string> nav-down;
     in property <bool> many: false;
+    in property <bool> enter-stays: false;
     // The list opens above the box instead of below it: in a window that clips what goes
     // past its edge (a Dialog) when the box is near the bottom.
     in property <bool> opens-up: false;
@@ -508,6 +581,13 @@ export component SuggestField inherits Rectangle {
             edit.select-all();
             // The whole box comes into view, not just its edge (Slint 1.19).
             root.ensure-visible(ScrollBehavior.instant);
+        }
+    }
+    // Reached by Enter's move: what it holds is selected, so typing replaces it.
+    property <bool> arrived: edit.has-focus && Nav.entering;
+    changed arrived => {
+        if (self.arrived) {
+            edit.select-all();
         }
     }
     // The row the arrow keys are on: a suggestion, the add row (suggestions.length), or -1.
@@ -656,7 +736,7 @@ export component SuggestField inherits Rectangle {
                             edited(t) => {
                                 if (root.caps && t != t.to-uppercase()) {
                                     self.text = t.to-uppercase();
-                                } else if (root.proper && Casing.proper(t) != t) {
+                                } else if (root.proper && !root.caps && Casing.proper(t) != t) {
                                     self.text = Casing.proper(t);
                                 }
                                 root.hidden = false;
@@ -667,14 +747,18 @@ export component SuggestField inherits Rectangle {
                                 if (root.showing && root.current >= 0) {
                                     if (root.current < root.suggestions.length && !root.many) {
                                         root.choose(root.current);
-                                        Nav.go(root.nav-next);
+                                        Nav.move-on(root.nav-next);
                                     } else {
                                         root.choose(root.current);
                                     }
                                 } else {
-                                    // An empty box is skipped: on to the next one.
+                                    // An empty box is skipped: on to the next one. Something
+                                    // typed: the screen's Enter takes it, then on, where the
+                                    // screen names no box of its own.
                                     if (root.text == "") {
-                                        Nav.go(root.nav-next);
+                                        Nav.move-on(root.nav-next);
+                                    } else if (root.nav-next == "" && !root.enter-stays && !root.many) {
+                                        Nav.next();
                                     }
                                     root.accepted(t);
                                 }
@@ -820,6 +904,10 @@ export component SearchSelect inherits SuggestField {
     in-out property <int> current-index: -1;
     callback selected(int);
     placeholder: "Type a few letters, or pick from the list";
+    // What is typed only finds a choice, which shows as it is written.
+    proper: false;
+    // Enter on part of a name takes the choice it names, then goes on (`accepted` below).
+    enter-stays: true;
     // The choice held; the box shows it, or what is being typed.
     property <string> chosen: root.current-index >= 0 && root.current-index < root.options.length ? root.options[root.current-index] : "";
     // What the list is narrowed by: nothing shows every choice.
@@ -884,7 +972,7 @@ export component SearchSelect inherits SuggestField {
         if (root.typed-choice() >= 0) {
             root.take(root.typed-choice());
             root.close-list();
-            Nav.go(root.nav-next);
+            Nav.move-on(root.nav-next);
         }
     }
     // Leaving the box: it shows the choice in full, the one there was if what is typed is not
@@ -955,7 +1043,7 @@ export component ChipsField inherits Rectangle {
     callback remove(int);
     // Capitals as typed, and moving with the keyboard (SuggestField); a pick stays here.
     in property <bool> caps: false;
-    in property <bool> proper: false;
+    in property <bool> proper: true;
     in property <string> nav-name;
     in property <string> nav-next;
     in property <string> nav-up;
@@ -1041,6 +1129,7 @@ export component DateField inherits Rectangle {
     in property <string> nav-next;
     in property <string> nav-up;
     in property <string> nav-down;
+    in property <bool> enter-stays: false;
     public function focus-input() {
         box.focus-input();
     }
@@ -1077,6 +1166,9 @@ export component DateField inherits Rectangle {
             nav-next: root.nav-next;
             nav-up: root.nav-up;
             nav-down: root.nav-down;
+            enter-stays: root.enter-stays;
+            // A date is read as typed ("12-03-2026", "12 mar").
+            proper: false;
             edited(t) => { root.edited(t); }
             accepted(t) => { root.accepted(t); }
         }
@@ -1110,6 +1202,8 @@ export component DateField inherits Rectangle {
     }
 }
 
+// A message of several lines, kept as typed: Enter starts a new line (Tab goes on), and
+// {name} and {shop} in a message to customers must stay as they are.
 export component TextArea inherits Rectangle {
     in property <string> label;
     in property <string> placeholder;
@@ -1154,15 +1248,28 @@ export component Select inherits Rectangle {
             border-width: combo.has-focus ? 2px : 1px;
             border-color: combo.has-focus ? Theme.accent : Theme.border-strong;
             animate border-color { duration: Theme.t-fast; }
-            HorizontalLayout {
-                padding: 1px;
-                combo := ComboBox {
-                    model: root.options;
-                    enabled: root.enabled;
-                    current-index <=> root.current-index;
-                    min-height: Theme.control - 2px;
-                    accessible-label: root.label != "" ? root.label : root.a11y-label;
-                    selected(v) => { root.selected(self.current-index); }
+            // Enter goes on to the next box (Nav.next) instead of opening the list; ↑ ↓ change
+            // the choice, and a click opens the list.
+            FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                capture-key-pressed(e) => {
+                    if (e.text == Key.Return && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta) {
+                        Nav.next();
+                        return accept;
+                    }
+                    return reject;
+                }
+                HorizontalLayout {
+                    padding: 1px;
+                    combo := ComboBox {
+                        model: root.options;
+                        enabled: root.enabled;
+                        current-index <=> root.current-index;
+                        min-height: Theme.control - 2px;
+                        accessible-label: root.label != "" ? root.label : root.a11y-label;
+                        selected(v) => { root.selected(self.current-index); }
+                    }
                 }
             }
         }
@@ -1175,18 +1282,94 @@ export component Select inherits Rectangle {
     }
 }
 
+// The square of a tick box (Check, ListCheck): an outline that shows on any screen, blue
+// with a white tick when ticked, and the focus ring around it.
+component TickSquare inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <bool> focused;
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    border-width: root.checked ? 0px : 2px;
+    border-color: Theme.border-strong;
+    background: root.checked ? (root.enabled ? Theme.accent : Theme.border-strong) : Theme.surface;
+    animate background { duration: Theme.t-fast; }
+    if root.checked: Icon { source: Icons.check; colorize: Theme.on-accent; width: 14px; height: 14px; x: 3px; y: 3px; }
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 6px;
+        border-width: root.focused ? 2px : 0px;
+        border-color: Theme.focus;
+    }
+}
+
+// A tick box, drawn by the app (not the stock one) so that Enter's move passes over it (the
+// user's dad, 2026-12-10: Enter goes to the next box to type in): a click or Space ticks
+// it, Tab reaches it, and Enter on it goes on to the next box.
 export component Check inherits HorizontalLayout {
     in property <string> text;
     in property <bool> enabled: true;
     in-out property <bool> checked;
     callback toggled(bool);
     min-height: Theme.control;
+    // As tall as a box, never stretched by a taller neighbour (as the stock tick box).
+    max-height: Theme.control;
+    vertical-stretch: 0;
     alignment: start;
-    cb := CheckBox {
-        text: root.text;
-        enabled: root.enabled;
-        checked <=> root.checked;
-        toggled => { root.toggled(self.checked); }
+    function flip() {
+        if (root.enabled) {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+    Rectangle {
+        accessible-role: checkbox;
+        accessible-label: root.text;
+        accessible-checkable: true;
+        accessible-checked: root.checked;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { root.flip(); }
+        // The focus scope first and the touch area over it (CheckChip).
+        fs := FocusScope {
+            enabled: root.enabled;
+            focus-on-tab-navigation: !Nav.entering;
+            key-pressed(e) => {
+                if (e.text == " ") {
+                    root.flip();
+                    return accept;
+                }
+                if (e.text == Key.Return && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta) {
+                    Nav.next();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                fs.focus();
+                root.flip();
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            VerticalLayout {
+                alignment: center;
+                TickSquare { checked: root.checked; enabled: root.enabled; focused: fs.has-focus; }
+            }
+            if root.text != "": Text {
+                text: root.text;
+                vertical-alignment: center;
+                font-size: Theme.fs-body;
+                color: root.enabled ? Theme.text-primary : Theme.text-muted;
+            }
+        }
     }
 }
 
@@ -1220,7 +1403,9 @@ export component CheckChip inherits Rectangle {
     forward-focus: fs;
     // The focus scope first and the touch area over it: the other way round, a click only
     // focused the button and never ticked it (the shop, 2026-12-03: Walk-in customer).
+    // A button: Enter's move (Nav.next) passes over it.
     fs := FocusScope {
+        focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == " " || e.text == Key.Return) {
                 root.flip();
@@ -1267,14 +1452,51 @@ export component ListCheck inherits HorizontalLayout {
     callback toggled(bool);
     min-height: Theme.control;
     alignment: start;
-    cb := CheckBox {
-        text: "";
-        enabled: root.enabled;
-        checked: root.checked;
-        accessible-label: root.a11y-label;
-        toggled => { root.toggled(self.checked); }
+    function flip() {
+        if (root.enabled) {
+            root.toggled(!root.checked);
+        }
     }
-    changed checked => { cb.checked = root.checked; }
+    // As Check: Space or a click ticks it, Enter goes on to the next box.
+    Rectangle {
+        width: 26px;
+        accessible-role: checkbox;
+        accessible-label: root.a11y-label;
+        accessible-checkable: true;
+        accessible-checked: root.checked;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { root.flip(); }
+        fs := FocusScope {
+            enabled: root.enabled;
+            focus-on-tab-navigation: !Nav.entering;
+            key-pressed(e) => {
+                if (e.text == " ") {
+                    root.flip();
+                    return accept;
+                }
+                if (e.text == Key.Return && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta) {
+                    Nav.next();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                fs.focus();
+                root.flip();
+            }
+        }
+        TickSquare {
+            x: 3px;
+            y: (parent.height - self.height) / 2;
+            checked: root.checked;
+            enabled: root.enabled;
+            focused: fs.has-focus;
+        }
+    }
 }
 
 // Segmented choice for 2–5 short options (payment mode, reason…). Keyboard: arrows.
@@ -1292,6 +1514,8 @@ export component Segmented inherits Rectangle {
     in property <string> nav-next;
     in property <string> nav-up;
     in property <string> nav-down;
+    // Enter does nothing here: a choice that only changes what a window shows.
+    in property <bool> enter-stays: false;
     property <int> nav-tick: Nav.tick;
     changed nav-tick => {
         if (root.nav-name != "" && Nav.target == root.nav-name) {
@@ -1304,8 +1528,10 @@ export component Segmented inherits Rectangle {
     forward-focus: fs;
     fs := FocusScope {
         key-pressed(e) => {
-            if (e.text == Key.Return && root.nav-next != "") {
-                Nav.go(root.nav-next);
+            if (e.text == Key.Return) {
+                if (root.nav-next != "" || !root.enter-stays) {
+                    Nav.move-on(root.nav-next);
+                }
                 return accept;
             }
             if (e.text == Key.UpArrow && root.nav-up != "") {
@@ -1574,6 +1800,7 @@ export component KpiBand inherits Rectangle {
                     accessible-action-default => { root.act(i); }
                     forward-focus: link-focus;
                     link-focus := FocusScope {
+                        focus-on-tab-navigation: !Nav.entering;
                         key-pressed(e) => {
                             if (e.text == Key.Return || e.text == " ") {
                                 root.act(i);
@@ -1662,6 +1889,8 @@ export component RowButton inherits Rectangle {
     background: touch.has-hover ? Theme.surface-hover : transparent;
     animate background { duration: Theme.t-fast; }
     fs := FocusScope {
+        // A row is passed over by Enter's move (Nav.next).
+        focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
                 root.clicked();
@@ -1694,6 +1923,8 @@ export component NavItem inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     forward-focus: fs;
     fs := FocusScope {
+        // Passed over by Enter's move (Nav.next).
+        focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
                 root.clicked();
@@ -1775,6 +2006,8 @@ export component Dialog inherits Rectangle {
     accessible-label: root.title;
     TouchArea { }  // swallow clicks behind
     FocusScope {
+        // Only holds Esc for what is inside: Enter's move (Nav.next) passes over it.
+        focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Escape) {
                 root.close();
@@ -1869,6 +2102,7 @@ export component PinPad inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: root.title;
     fs := FocusScope {
+        focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text >= "0" && e.text <= "9" && e.text.character-count == 1) {
                 if (root.pin.character-count < root.max-length) { root.pin += e.text; }

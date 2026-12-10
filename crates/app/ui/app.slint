@@ -220,6 +220,8 @@ export component AppWindow inherits Window {
 
     // Global shortcuts (shown on the controls they trigger).
     shortcuts := FocusScope {
+        // Only holds the shortcuts: Enter's move (Nav.next) passes over it.
+        focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (App.page == "loading" || App.page == "onboarding" || App.page == "signin") {
                 return reject;
@@ -281,6 +283,8 @@ export component AppWindow inherits Window {
         // so typed digits never land in the page behind the dialog.
         if App.pin-reason-label != "": Field {
             label: App.pin-reason-label;
+            // Enter goes to the PIN itself (accepted).
+            enter-stays: true;
             text <=> App.pin-reason;
             error: App.pin-reason-error;
             init => { self.focus-input(); }
@@ -323,7 +327,7 @@ export component AppWindow inherits Window {
         }
         if App.cp-mode == 0: Field { label: "Your PIN now"; input-type: InputType.password; text <=> App.cp-current; init => { self.focus-input(); } }
         Field { label: App.cp-mode == 2 ? "Their first PIN" : "New PIN"; input-type: InputType.password; text <=> App.cp-new; }
-        if App.cp-mode != 2: Field { label: "The new PIN again"; input-type: InputType.password; text <=> App.cp-again; accepted => { App.cp-save(); } }
+        if App.cp-mode != 2: Field { label: "The new PIN again"; input-type: InputType.password; text <=> App.cp-again; enter-stays: true; accepted => { App.cp-save(); } }
         if App.cp-error != "": Banner { kind: "danger"; text: App.cp-error; }
         HorizontalLayout {
             spacing: Theme.s2;

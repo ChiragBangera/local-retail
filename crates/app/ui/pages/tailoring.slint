@@ -270,7 +270,7 @@ export component TailoringPage inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
             if Tailor.view == 3: VerticalLayout { alignment: center; Button { text: "Tailoring business…"; clicked => { Tailor.open-business(); } } }
             if Tailor.view == 3: VerticalLayout { alignment: center; Button { text: "Save the book for the CA"; has-icon: true; icon: Icons.file; clicked => { Tailor.save-book(); } } }
-            if Tailor.view <= 1: Field { placeholder: Tailor.view == 1 ? "Search name, mobile or bill number" : "Search name, mobile or order number"; text <=> Tailor.search; width: 320px; edited => { Tailor.filter-changed(); } }
+            if Tailor.view <= 1: Field { placeholder: Tailor.view == 1 ? "Search name, mobile or bill number" : "Search name, mobile or order number"; text <=> Tailor.search; proper: false; enter-stays: true; width: 320px; edited => { Tailor.filter-changed(); } }
         }
         if Tailor.view == 0: HorizontalLayout {
             Segmented {

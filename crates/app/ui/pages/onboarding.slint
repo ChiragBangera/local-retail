@@ -78,7 +78,6 @@ export component OnboardingPage inherits Rectangle {
                                 placeholder: "For example, Lakshmi Silks and Readymades";
                                 text <=> Onboard.shop-name;
                                 init => { self.focus-input(); }
-                                accepted => { Onboard.next(); }
                             }
                             Field {
                                 label: "Registered business name (if different)";
@@ -102,6 +101,8 @@ export component OnboardingPage inherits Rectangle {
                                 options: Onboard.states;
                                 current-index <=> Onboard.state-index;
                                 help: "Customers from this state pay CGST + SGST. Customers from other states pay IGST.";
+                                // Each step starts with the keyboard in its first box.
+                                init => { self.focus-input(); }
                             }
                             Check { text: "This shop is registered under GST"; checked <=> Onboard.gst-registered; }
                             if Onboard.gst-registered: Field {
@@ -133,9 +134,9 @@ export component OnboardingPage inherits Rectangle {
                             spacing: Theme.s4;
                             Text { text: "Owner PIN"; font-size: Theme.fs-section; font-weight: 600; color: Theme.text-primary; }
                             Muted { text: "The PIN opens the app and approves important actions, such as selling without stock or paying vendors. Choose 4 to 8 digits that only the owner knows."; }
-                            Field { label: "Owner's name"; placeholder: "For example, Ramesh"; text <=> Onboard.owner-name; }
+                            Field { label: "Owner's name"; placeholder: "For example, Ramesh"; text <=> Onboard.owner-name; init => { self.focus-input(); } }
                             Field { label: "PIN"; input-type: InputType.password; text <=> Onboard.pin; }
-                            Field { label: "Type the PIN again"; input-type: InputType.password; text <=> Onboard.pin2; accepted => { Onboard.next(); } }
+                            Field { label: "Type the PIN again"; input-type: InputType.password; text <=> Onboard.pin2; enter-stays: true; accepted => { Onboard.next(); } }
                         }
 
                         if Onboard.step == 3: VerticalLayout {
@@ -147,7 +148,9 @@ export component OnboardingPage inherits Rectangle {
                                 Field {
                                     label: "Backup folder";
                                     text <=> Onboard.backup-dir;
+                                    proper: false;
                                     horizontal-stretch: 1;
+                                    init => { self.focus-input(); }
                                     help: "A copy is made now, and again every evening when the app is open. For extra safety, choose a pen drive or another disk later.";
                                 }
                                 VerticalLayout {
