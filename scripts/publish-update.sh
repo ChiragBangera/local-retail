@@ -77,12 +77,18 @@ cp "$WIN" "$OUT/local-retail-$VERSION-windows-x86_64-setup.exe"
 [ -n "$DMG" ] && cp "$DMG" "$OUT/local-retail-$VERSION-macos-aarch64.dmg"
 [ -n "$DEB" ] && cp "$DEB" "$OUT/local-retail-$VERSION-linux-x86_64.deb"
 
-read -rsp "Password for the update key: " CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD
+# The password needs a real terminal. Without one, or with a wrong password (the signer's
+# message went to /dev/null), the script used to stop without a word (2026-12-11).
+[ -t 0 ] || die "This needs a terminal to type the update key's password in. Run it in the Terminal panel (type it there), not from Claude's ! box. Nothing was published."
+read -rsp "Password for the update key: " CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD || die $'\nNo password was read. Nothing was published.'
 echo
 export CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD
 for f in "$OUT"/*-setup.exe "$OUT"/*.app.tar.gz "$OUT"/*.AppImage; do
   [ -e "$f" ] || continue
-  cargo packager signer sign -k "$KEY" "$f" >/dev/null
+  # The signer says what went wrong (such as a wrong password) on its standard output,
+  # which is otherwise only the signature: show it when signing fails.
+  signed="$(cargo packager signer sign -k "$KEY" "$f" 2>&1)" \
+    || die "Could not sign $(basename "$f"): $(printf '%s' "$signed" | grep -i 'error' | head -3). Nothing was published; run it again."
 done
 unset CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD
 
