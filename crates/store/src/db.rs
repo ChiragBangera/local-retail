@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use crate::StoreResult;
 
 /// Numbered migrations. Never edit a shipped migration; add a new one.
-const MIGRATIONS: &[(&str, &str)] = &[("001_foundation", MIGRATION_001), ("002_returns", MIGRATION_002), ("003_purchase_returns", MIGRATION_003), ("004_opening_balances", MIGRATION_004), ("005_bill_cancel", MIGRATION_005), ("006_stock_adjustments", MIGRATION_006), ("007_day_closings", MIGRATION_007), ("008_detail_lists", MIGRATION_008), ("009_bank_accounts_upi", MIGRATION_009), ("010_customers_reminders", MIGRATION_010), ("011_accountant_role", MIGRATION_011), ("012_discount_budgets", MIGRATION_012), ("013_stock_counts", MIGRATION_013), ("014_opening_balances", MIGRATION_014), ("015_second_backup", MIGRATION_015), ("016_held_items", MIGRATION_016), ("017_vendor_claims", MIGRATION_017), ("018_claims_and_no_bill", MIGRATION_018), ("019_category_budgets", MIGRATION_019), ("020_outcome_records", MIGRATION_020), ("021_scheduled_sales", MIGRATION_021), ("022_tags_to_print", MIGRATION_022), ("023_old_records", MIGRATION_023), ("024_credit_limits", MIGRATION_024), ("025_clearance_sales", MIGRATION_025), ("026_vendor_bill_files", MIGRATION_026), ("027_products_from_lists", MIGRATION_027), ("028_vendor_bill_prices", MIGRATION_028), ("029_vendor_bill_tags", MIGRATION_029), ("030_expense_receipts", MIGRATION_030), ("031_price_lists", MIGRATION_031), ("032_multi_buy", MIGRATION_032), ("033_buy_get_free", MIGRATION_033), ("034_spend_threshold", MIGRATION_034), ("035_sale_reviews", MIGRATION_035), ("036_combos", MIGRATION_036), ("037_models_by_brand", MIGRATION_037), ("038_items_not_categories", MIGRATION_038), ("039_sets_and_pairs", MIGRATION_039), ("040_vendor_funded_sales", MIGRATION_040), ("041_markdown_steps", MIGRATION_041), ("042_templates_festivals_budgets", MIGRATION_042), ("043_people_and_pins", MIGRATION_043), ("044_held_by_person", MIGRATION_044), ("045_allowances", MIGRATION_045), ("046_lines_removed", MIGRATION_046), ("047_drawer_counts", MIGRATION_047), ("048_vendor_terms", MIGRATION_048), ("049_owners", MIGRATION_049), ("050_items_decide", MIGRATION_050), ("051_capital_sizes", MIGRATION_051), ("052_piece_barcodes", MIGRATION_052), ("053_people_removed", MIGRATION_053), ("054_gst_scheme", MIGRATION_054), ("055_composition_tax", MIGRATION_055), ("056_tailoring_apart", MIGRATION_056), ("057_tailoring_cash_short", MIGRATION_057), ("058_name_casing", MIGRATION_058), ("059_tailoring_pieces", MIGRATION_059), ("060_credits_and_edits", MIGRATION_060), ("061_lookup_indexes", MIGRATION_061), ("062_dues_index", MIGRATION_062), ("063_capital_details", MIGRATION_063), ("064_tag_choice", MIGRATION_064), ("065_bill_discount", MIGRATION_065), ("066_older_prices", MIGRATION_066), ("067_price_since", MIGRATION_067)];
+const MIGRATIONS: &[(&str, &str)] = &[("001_foundation", MIGRATION_001), ("002_returns", MIGRATION_002), ("003_purchase_returns", MIGRATION_003), ("004_opening_balances", MIGRATION_004), ("005_bill_cancel", MIGRATION_005), ("006_stock_adjustments", MIGRATION_006), ("007_day_closings", MIGRATION_007), ("008_detail_lists", MIGRATION_008), ("009_bank_accounts_upi", MIGRATION_009), ("010_customers_reminders", MIGRATION_010), ("011_accountant_role", MIGRATION_011), ("012_discount_budgets", MIGRATION_012), ("013_stock_counts", MIGRATION_013), ("014_opening_balances", MIGRATION_014), ("015_second_backup", MIGRATION_015), ("016_held_items", MIGRATION_016), ("017_vendor_claims", MIGRATION_017), ("018_claims_and_no_bill", MIGRATION_018), ("019_category_budgets", MIGRATION_019), ("020_outcome_records", MIGRATION_020), ("021_scheduled_sales", MIGRATION_021), ("022_tags_to_print", MIGRATION_022), ("023_old_records", MIGRATION_023), ("024_credit_limits", MIGRATION_024), ("025_clearance_sales", MIGRATION_025), ("026_vendor_bill_files", MIGRATION_026), ("027_products_from_lists", MIGRATION_027), ("028_vendor_bill_prices", MIGRATION_028), ("029_vendor_bill_tags", MIGRATION_029), ("030_expense_receipts", MIGRATION_030), ("031_price_lists", MIGRATION_031), ("032_multi_buy", MIGRATION_032), ("033_buy_get_free", MIGRATION_033), ("034_spend_threshold", MIGRATION_034), ("035_sale_reviews", MIGRATION_035), ("036_combos", MIGRATION_036), ("037_models_by_brand", MIGRATION_037), ("038_items_not_categories", MIGRATION_038), ("039_sets_and_pairs", MIGRATION_039), ("040_vendor_funded_sales", MIGRATION_040), ("041_markdown_steps", MIGRATION_041), ("042_templates_festivals_budgets", MIGRATION_042), ("043_people_and_pins", MIGRATION_043), ("044_held_by_person", MIGRATION_044), ("045_allowances", MIGRATION_045), ("046_lines_removed", MIGRATION_046), ("047_drawer_counts", MIGRATION_047), ("048_vendor_terms", MIGRATION_048), ("049_owners", MIGRATION_049), ("050_items_decide", MIGRATION_050), ("051_capital_sizes", MIGRATION_051), ("052_piece_barcodes", MIGRATION_052), ("053_people_removed", MIGRATION_053), ("054_gst_scheme", MIGRATION_054), ("055_composition_tax", MIGRATION_055), ("056_tailoring_apart", MIGRATION_056), ("057_tailoring_cash_short", MIGRATION_057), ("058_name_casing", MIGRATION_058), ("059_tailoring_pieces", MIGRATION_059), ("060_credits_and_edits", MIGRATION_060), ("061_lookup_indexes", MIGRATION_061), ("062_dues_index", MIGRATION_062), ("063_capital_details", MIGRATION_063), ("064_tag_choice", MIGRATION_064), ("065_bill_discount", MIGRATION_065), ("066_older_prices", MIGRATION_066), ("067_price_since", MIGRATION_067), ("068_custom_labels", MIGRATION_068)];
 
 /// The names of every migration this version of the app knows, oldest first.
 pub(crate) fn migration_names() -> impl Iterator<Item = &'static str> {
@@ -1833,6 +1833,32 @@ ALTER TABLE purchase_bills ADD COLUMN bill_discount INTEGER NOT NULL DEFAULT 0;
 /// When each size's selling price began, so Edit product can say "Price now, since 6 Dec" and
 /// "Older price, since 12 Jun" (the user, 2026-12-06). Empty means since the size was made.
 /// Sizes whose price was changed before take the time of their last price change.
+/// Barcode generator (PRD §7.3b): the labels printed there, to print again. Not items: no
+/// stock, bill, or book points at them.
+const MIGRATION_068: &str = r#"
+CREATE TABLE custom_labels (
+    id INTEGER PRIMARY KEY,
+    barcode INTEGER NOT NULL DEFAULT 0,
+    code TEXT NOT NULL,
+    show_code INTEGER NOT NULL DEFAULT 1,
+    top_line TEXT NOT NULL DEFAULT '',
+    brand TEXT NOT NULL DEFAULT '',
+    item TEXT NOT NULL DEFAULT '',
+    sub_item TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    size TEXT NOT NULL DEFAULT '',
+    colour TEXT NOT NULL DEFAULT '',
+    other TEXT NOT NULL DEFAULT '',
+    price TEXT NOT NULL DEFAULT '',
+    mrp TEXT NOT NULL DEFAULT '',
+    copies INTEGER NOT NULL DEFAULT 0,
+    printed_at TEXT NOT NULL,
+    -- Rises with every print, so the list is newest first within the same second too.
+    turn INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX custom_labels_code ON custom_labels(code);
+"#;
+
 const MIGRATION_067: &str = r#"
 ALTER TABLE variants ADD COLUMN price_since TEXT;
 UPDATE variants SET price_since = x.at

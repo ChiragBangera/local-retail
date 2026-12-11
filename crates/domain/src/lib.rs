@@ -7,6 +7,7 @@ pub mod accounting;
 pub mod casing;
 pub mod costing;
 pub mod gst;
+pub mod labels;
 pub mod money;
 pub mod numbering;
 pub mod pricing;

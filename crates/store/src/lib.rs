@@ -32,6 +32,7 @@ pub mod held;
 pub mod import;
 pub mod import_parties;
 pub mod items;
+pub mod labels;
 /// "a brand", "an item": the word with its article.
 pub(crate) fn lists_a(word: &str) -> String {
     let an = word.trim().chars().next().is_some_and(|c| "aeiouAEIOU".contains(c));

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.11 |
+| Version | 0.12 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -216,6 +216,7 @@ Initial owner navigation groups:
 | Relationships | Customers, Vendors |
 | Money | Money received, Money to pay, Expenses |
 | Understand | Reports, Accounting, GST |
+| Tools | Barcode generator (labels for anything outside the stock; owner and staff allowed to print tags) |
 | System | Backup, Users, Settings |
 
 Rules:
@@ -1003,6 +1004,7 @@ before the affected component or pilot is finalized.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-12 | 0.12 | Application shell (§4.1): a Tools group with the Barcode generator, a page of its own for printing QR code and barcode labels with any words, apart from the shop's stock |
 | 2026-12-10 | 0.11 | Keyboard and scanner (§8.6), from the user's father (Enter did not move on outside three screens; capitals only on product names): Enter moves on from every box on every screen and window, with stops at the main button and a box's own action; every box writes a capital at the start of each word, with its exceptions; tick boxes drawn by the app so Enter passes over them |
 | 2026-12-06 | 0.10 | Screen size (§10.3), from the user (every screen felt too big, with too much scrolling): one setting for the whole shop, 80% to 125% of the computer's own display scale, applied to the whole window at once |
 | 2026-12-04 | 0.9 | Colour (§7.5) as one OKLCH family with its generator and checks (`scripts/palette.py`), accent `#385CC1`; a dark navigation rail with a light work area (§4.1); motion tokens, Less movement, and the computer's reduce-motion setting (§7.8). From the user: the look, colour, and feel of SolidCraft |

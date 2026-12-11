@@ -527,6 +527,31 @@ impl Tag {
 /// own clear edge adds more; four (the full standard) would make the code a fifth bigger.
 pub const TAG_QR_QUIET: usize = 2;
 
+/// The width of the code's thinnest bar or smallest square on the label, in millimetres, as
+/// the tag template draws it: a barcode across the label's width, a QR code at its size (less
+/// the line of text above it). A label printer prints 8 dots a millimetre: a bar needs two
+/// whole dots (0.25 mm) to keep its width on paper, and a QR square a little more, or shop
+/// scanners start to misread.
+pub fn code_module_mm(tag: &Tag, layout: &TagLayout) -> f64 {
+    let mm = |tenths: u32| tenths as f64 / 10.0;
+    match layout.code {
+        TagCode::Barcode => {
+            let m = tag.bars.len().max(1) as f64;
+            (mm(layout.width) - 3.0) / m
+        }
+        TagCode::Qr => {
+            let Ok(q) = qr::QrMatrix::encode(&tag.code) else { return 0.0 };
+            let k = (mm(layout.height) / 25.0).clamp(0.8, 1.5);
+            let side = if layout.lines.code { mm(layout.qr).min(mm(layout.height) - 3.0 - 2.8 * k) } else { mm(layout.qr) };
+            side / (q.size + 2 * TAG_QR_QUIET) as f64
+        }
+    }
+}
+
+/// The smallest bar and square [`code_module_mm`] allows.
+pub const MIN_BAR_MM: f64 = 0.25;
+pub const MIN_QR_MODULE_MM: f64 = 0.3;
+
 /// Which lines print, as the template reads them.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TagShow {

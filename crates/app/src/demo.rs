@@ -581,6 +581,33 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
         let _ = ctx.store.borrow_mut().set_refund_returns(&owner, true);
     }
     match (page, extra) {
+        // Barcode generator (PRD §7.3b): two labels printed before, and one being typed.
+        // The same, with a shop item's code typed in: the warning, and the panel scrolling.
+        ("barcodes", "printed") | ("barcodes", "shopcode") => {
+            use retail_domain::labels::Label;
+            let owner = ctx.actor();
+            let code = |n| retail_domain::labels::made_code(n);
+            let gift = Label { code: code(1), show_code: true, item: "Gift Box".into(), size: "Large".into(), price: "120".into(), ..Default::default() };
+            let blouse = Label { code: code(2), show_code: true, brand: "Meera Tailors".into(), item: "Blouse".into(), sub_item: "Princess Cut".into(), size: "38".into(), colour: "MAROON".into(), price: "450".into(), ..Default::default() };
+            let _ = ctx.store.borrow_mut().label_printed(&owner, &gift, 10);
+            let _ = ctx.store.borrow_mut().label_printed(&owner, &blouse, 4);
+            let l = ui.global::<crate::Labels>();
+            l.set_brand("Lakshmi Handlooms".into());
+            l.set_item("Saree".into());
+            l.set_sub_item("Kanjivaram".into());
+            l.set_colour("GOLD".into());
+            l.set_price("8500".into());
+            l.set_mrp("9900".into());
+            l.set_other("Pure Silk".into());
+            l.set_code("".into());
+            crate::labels::refresh_now(ctx);
+            l.set_code(ctx.store.borrow().next_label_code("").unwrap_or_default().into());
+            if extra == "shopcode" {
+                let sku = ctx.store.borrow().search_variants("kurti", 1).ok().and_then(|v| v.into_iter().next()).map(|v| v.sku).unwrap_or_default();
+                l.set_code(sku.into());
+            }
+            crate::labels::refresh_now(ctx);
+        }
         ("reports", "gstfiles") => {
             // A bill to a boutique with a GSTIN, so the B2B section has something to show.
             let owner = ctx.actor();

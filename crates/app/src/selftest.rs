@@ -2442,6 +2442,7 @@ fn run(c: &Shared) -> Vec<String> {
     printers_kept(c, &mut f);
     keyboard_moves(c, &m, &mut f);
     typed_discounts(c, &mut f);
+    barcode_generator(c, &m, &mut f);
 
     eprintln!("selftest: books");
     let store = c.store.borrow();
@@ -2562,6 +2563,138 @@ fn starting_rate(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec
 /// Enter and the arrow keys move between boxes, and names take their capitals as they are
 /// typed (the user's dad, 2026-11-29: "type, mouse, type, mouse"): real key presses on the
 /// vendor bill, the counter bill, and Add product.
+/// Barcode generator (PRD §7.3b): a label typed with Enter alone, printed, and kept to print
+/// again; a code made never the shop's; a shop item's code warned about; a code too long to
+/// scan refused; and nothing in stock or the books changed.
+fn barcode_generator(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String>) {
+    use slint::platform::{Key, WindowEvent};
+    eprintln!("selftest: barcode generator");
+    let ui = c.ui();
+    let nav = ui.global::<crate::Nav>();
+    let l = ui.global::<crate::Labels>();
+    let settle = || {
+        for _ in 0..2 {
+            slint::platform::update_timers_and_animations();
+            let _ = ui.window().take_snapshot();
+        }
+        slint::platform::update_timers_and_animations();
+    };
+    let press = |text: slint::SharedString| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    let moves = std::rc::Rc::new(std::cell::Cell::new(0));
+    {
+        let moves = moves.clone();
+        nav.on_next(move || moves.set(moves.get() + 1));
+    }
+    let key = |k: Key| {
+        press(k.into());
+        let moved = moves.get() > 0;
+        while moves.get() > 0 {
+            moves.set(moves.get() - 1);
+            crate::ctx::enter_move(&ui);
+        }
+        settle();
+        if moved {
+            nav.set_entering(false);
+            settle();
+        }
+    };
+    let typ = |t: &str| {
+        for ch in t.chars() {
+            press(ch.to_string().into());
+        }
+        settle();
+    };
+    let counts = || {
+        let s = c.store.borrow();
+        let n = |t: &str| s.conn().query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap_or(-1);
+        (n("journal_lines"), n("stock_movements"), n("barcodes"), n("variants"))
+    };
+    let before = counts();
+    let printed_before = c.store.borrow().printed_labels().map(|v| v.len()).unwrap_or(0);
+
+    go(c, "barcodes");
+    settle();
+    let made = l.get_code().to_string();
+    check(retail_domain::labels::made_number(&made).is_some() && c.store.borrow().find_by_code(&made).ok().flatten().is_none(), &format!("the page starts with a code of its own ({made})"), f);
+
+    // Every box by Enter alone, in the app's casing, and Enter on How many prints.
+    nav.invoke_go("lb-brand".into());
+    settle();
+    typ("meera tailors");
+    key(Key::Return);
+    typ("blouse");
+    key(Key::Return);
+    typ("princess cut");
+    key(Key::Return);
+    typ("pc 7");
+    key(Key::Return);
+    typ("38");
+    key(Key::Return);
+    typ("maroon");
+    key(Key::Return);
+    typ("450");
+    key(Key::Return);
+    key(Key::Return);
+    typ("silk lining");
+    key(Key::Return);
+    typ("made to order");
+    key(Key::Return);
+    // QR code or Barcode, then the code, then How many.
+    key(Key::Return);
+    key(Key::Return);
+    typ("2");
+    check(l.get_copies() == "2", &format!("Enter goes from the last word through the code to How many, its number selected ({})", l.get_copies()), f);
+    key(Key::Return);
+    key(Key::Return);
+    let got = crate::labels::read(&l);
+    check(
+        got.brand == "Meera Tailors" && got.item == "Blouse" && got.sub_item == "Princess Cut" && got.model == "PC 7" && got.size == "38" && got.colour == "MAROON" && got.price == "450" && got.mrp.is_empty() && got.other == "Silk Lining" && got.top == "Made to Order",
+        &format!("each box is written as typed by Enter alone, in the app's casing ({got:?})"),
+        f,
+    );
+    let list = c.store.borrow().printed_labels().unwrap_or_default();
+    check(
+        list.len() == printed_before + 1 && list.first().is_some_and(|p| p.label.code == made && p.copies == 2 && p.label.brand == "Meera Tailors"),
+        "Enter on Print prints the label and keeps it to print again",
+        f,
+    );
+    check(l.get_printed().row_count() == list.len() && l.get_printed().row_data(0).is_some_and(|r| r.title.starts_with("Meera Tailors Blouse Princess Cut PC 7 · 38 · MAROON")), "the label is first under Printed before", f);
+    check(l.get_error().is_empty() && l.get_picture_width() > 10.0, "the preview shows the label", f);
+
+    // New label: a fresh code, never the one printed.
+    l.invoke_clear();
+    settle();
+    let next = l.get_code().to_string();
+    check(next != made && retail_domain::labels::made_number(&next).is_some() && l.get_brand().is_empty(), &format!("New label empties the boxes with a new code ({next})"), f);
+    l.invoke_new_code();
+    check(l.get_code() != next.as_str(), "New code changes the code", f);
+
+    // A shop item's code is warned about, not linked.
+    l.set_item("Gift box".into());
+    l.set_code(m.sku.clone().into());
+    crate::labels::refresh_now(c);
+    check(l.get_warning().contains("would sell that item"), &format!("a shop item's code is warned about ({})", l.get_warning()), f);
+    // A code too long for a barcode's bars to scan is refused with what to do.
+    l.set_kind(1);
+    l.set_code("ABCDEFGHIJKLMNOPQRSTUVWXYZABCD".into());
+    crate::labels::refresh_now(c);
+    check(l.get_error().contains("too long for a barcode"), &format!("a barcode too long to scan is refused ({})", l.get_error()), f);
+    l.invoke_print();
+    check(c.store.borrow().printed_labels().map(|v| v.len()).unwrap_or(0) == list.len(), "a label that would not scan is not printed", f);
+
+    // The label printed comes back to print again, and comes off the list.
+    l.invoke_use_printed(0);
+    check(crate::labels::read(&l) == list[0].label && l.get_copies() == "1", "a label printed before fills the boxes again", f);
+    l.invoke_forget(0);
+    check(c.store.borrow().printed_labels().map(|v| v.len()).unwrap_or(0) == list.len() - 1, "x takes a label off the list", f);
+
+    check(counts() == before, "the barcode generator changes no stock, item, code, or book", f);
+    l.invoke_clear();
+}
+
 fn keyboard_moves(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String>) {
     use slint::platform::{Key, WindowEvent};
     eprintln!("selftest: Enter and the arrow keys");

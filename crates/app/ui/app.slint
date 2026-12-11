@@ -22,6 +22,7 @@ import { Opening, OpeningRow } from "pages/opening.slint";
 import { Tags, TagPrint, TagLine, TagChoice, TagPrintDialog } from "pages/tags.slint";
 import { Promo, SaleRow, ClearRow, ComboPartRow, CalMonth, CalRow } from "pages/campaigns.slint";
 import { OldRecordsUi } from "pages/old.slint";
+import { BarcodesPage, Labels, PrintedLabelRow } from "pages/labels.slint";
 
 export { App, Onboard, SignIn, Home, Choice, WorkItem, Theme, Dates, Ymd, Nav, Casing, Pick, TagPrint, TagLine, TagChoice }
 export { ProblemWindow } from "pages/problem.slint";
@@ -39,6 +40,7 @@ export { Opening, OpeningRow }
 export { Tags }
 export { Promo, SaleRow, ClearRow, ComboPartRow, CalMonth, CalRow }
 export { OldRecordsUi }
+export { Labels, PrintedLabelRow }
 // @exports
 
 component NavGroup inherits Text {
@@ -110,6 +112,9 @@ component Shell inherits Rectangle {
         if !App.is-employee: NavItem { on-dark: true; icon: Icons.bag; text: "Vendors"; active: App.page == "vendors"; clicked => { App.navigate("vendors"); } }
         if App.is-owner: NavItem { on-dark: true; icon: Icons.wallet; text: "Money"; active: App.page == "money"; clicked => { App.navigate("money"); } }
         if !App.is-employee: NavItem { on-dark: true; icon: Icons.chart; text: "Reports"; active: App.page == "reports"; clicked => { App.navigate("reports"); } }
+        // Labels for anything outside the shop's stock (PRD §7.3b), for whoever may print tags.
+        if !App.is-accountant && App.can-print-tags: NavGroup { text: "TOOLS"; }
+        if !App.is-accountant && App.can-print-tags: NavItem { on-dark: true; icon: Icons.qr; text: "Barcode generator"; active: App.page == "barcodes"; clicked => { App.navigate("barcodes"); } }
             }
         }
         if App.is-owner: NavItem { on-dark: true;
@@ -267,6 +272,7 @@ export component AppWindow inherits Window {
                 if App.page == "reorder": PageIn { ReorderPage { } }
                 if App.page == "product-new": PageIn { ProductNewPage { } }
                 if App.page == "product-detail": PageIn { ProductDetailPage { } }
+                if App.page == "barcodes": PageIn { BarcodesPage { } }
                 if App.page == "loading": Text { text: "Opening…"; color: Theme.text-secondary; }
             }
         }

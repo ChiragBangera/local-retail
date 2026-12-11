@@ -292,7 +292,9 @@ pub fn wire(ctx: &Shared) {
         }
         // An employee opens counter work only (Users and Access PRD §5).
         let employee = c.user().is_some_and(|u| !u.is_owner() && !u.is_accountant());
-        if employee && !matches!(page.as_str(), "home" | "bill" | "bills" | "returns" | "tailoring" | "tailoring-new" | "tailoring-detail" | "signin") {
+        // The barcode generator is theirs too when they may print tags (PRD §7.3b).
+        let labels = page == "barcodes" && crate::access::may(&c, retail_store::people::Allow::PrintTags);
+        if employee && !labels && !matches!(page.as_str(), "home" | "bill" | "bills" | "returns" | "tailoring" | "tailoring-new" | "tailoring-detail" | "signin") {
             c.toast("This is for the owner. Ask them to open it", "danger");
             return;
         }

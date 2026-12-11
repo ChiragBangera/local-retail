@@ -23,6 +23,7 @@ mod full_count;
 mod composition;
 mod gst_files;
 mod home;
+mod labels;
 mod lists;
 mod lock;
 mod old_records;
@@ -225,6 +226,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     owners::wire(&ctx);
     test_bill::wire(&ctx);
     tags::wire(&ctx);
+    labels::wire(&ctx);
     old_records::wire(&ctx);
     update::wire(&ctx);
     timing::mark("screens wired");

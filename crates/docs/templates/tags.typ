@@ -56,16 +56,32 @@
   )
 }
 
-// Text above a barcode, the code under it.
-#let bar-label(t) = {
-  let name = if s.brand and t.brand != "" { t.brand + " " + t.name } else { t.name }
-  if s.shop and t.shop_name != "" [#text(size: 5pt * k)[#t.shop_name] \ ]
-  if s.name [#text(weight: "bold")[#name]]
-  if s.price [#h(1fr) #text(size: 9pt * k, weight: "bold")[#t.price]]
-  if s.name or s.price [ \ ]
-  if s.detail and t.detail != "" [#t.detail]
-  if s.mrp and t.mrp != "" [#h(1fr) #text(size: 5.5pt * k)[#t.mrp]]
-  if t.at("extra", default: "") != "" [ \ #text(size: 6pt * k)[#t.extra]]
+// Text above a barcode at `f` times the base sizes.
+#let bar-words(t, f) = {
+  // The brand prints even when the name does not (a label from the barcode generator may
+  // have only a brand).
+  let parts = ()
+  if s.brand and t.brand != "" { parts.push(t.brand) }
+  if s.name and t.name != "" { parts.push(t.name) }
+  let name = parts.join(" ")
+  let detail = s.detail and t.detail != ""
+  let mrp = s.mrp and t.mrp != ""
+  set text(size: 6.5pt * k * f)
+  if s.shop and t.shop_name != "" [#text(size: 5pt * k * f)[#t.shop_name] \ ]
+  if name != "" [#text(weight: "bold")[#name]]
+  if s.price [#h(1fr) #text(size: 9pt * k * f, weight: "bold")[#t.price]]
+  if (name != "" or s.price) and (detail or mrp) [ \ ]
+  if detail [#t.detail]
+  if mrp [#h(1fr) #text(size: 5.5pt * k * f)[#t.mrp]]
+  if t.at("extra", default: "") != "" {
+    if name != "" or s.price or detail or mrp [ \ ]
+    text(size: 6pt * k * f, t.extra)
+  }
+}
+
+// Text above a barcode, the code under it, with the text at `f` times the base sizes.
+#let bar-body(t, f) = {
+  bar-words(t, f)
   v(0.6mm)
   let m = t.bars.len()
   let mw = (lw - 3mm) / m
@@ -75,6 +91,20 @@
     }
   ]
   if s.code { align(center, mono(t.code)) }
+}
+
+// The text is as big as before when the label has room; with more lines than fit (the
+// barcode generator's labels can have many), it gets smaller until the whole label fits
+// instead of running off its top and bottom. The bars never shrink.
+#let bar-label(t) = context {
+  let f = 0.6
+  for c in (1.0, 0.9, 0.8, 0.7) {
+    if measure(block(width: lw - 3mm, bar-body(t, c))).height <= lh - 3mm {
+      f = c
+      break
+    }
+  }
+  bar-body(t, f)
 }
 
 #let label(t) = box(width: lw, height: lh, inset: 1.5mm, clip: true, align(horizon,

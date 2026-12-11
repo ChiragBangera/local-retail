@@ -1,0 +1,228 @@
+// Barcode generator (PRD §7.3b; the owner's father, 2026-12-12: "just a barcode generator …
+// not really in line with the stock"): a QR code or barcode label for anything, with any words
+// on it, printed on the label roll set in Tag design. Nothing here is an item, so stock, bills,
+// and the books never change. Labels printed are kept on the right, to print again.
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Field, Button, IconButton, Segmented, Check, Banner, Muted, Icons, Panel, PageTitle, SectionTitle, FieldLabel, EmptyState, RowButton, Divider } from "../components.slint";
+
+// A label printed before, on the list to print again.
+export struct PrintedLabelRow {
+    title: string,
+    sub: string,
+}
+
+export global Labels {
+    in-out property <string> brand;
+    in-out property <string> item;
+    in-out property <string> sub-item;
+    in-out property <string> model;
+    in-out property <string> size;
+    in-out property <string> colour;
+    in-out property <string> price;
+    in-out property <string> mrp;
+    in-out property <string> other;
+    in-out property <string> top;
+    // 0 QR code, 1 barcode.
+    in-out property <int> kind;
+    in-out property <string> code;
+    in-out property <bool> show-code: true;
+    in-out property <string> copies: "1";
+
+    in property <image> picture;
+    in property <length> picture-width: 1px;
+    in property <length> picture-height: 1px;
+    // The label roll it prints on, from Tag design.
+    in property <string> roll;
+    in property <string> error;
+    // The code is an item's in the shop, or on another label printed before.
+    in property <string> warning;
+    in property <[PrintedLabelRow]> printed;
+
+    callback changed();
+    callback new-code();
+    callback print();
+    callback clear();
+    callback use-printed(int);
+    callback forget(int);
+}
+
+component Box inherits Field {
+    horizontal-stretch: 1;
+    edited => { Labels.changed(); }
+}
+
+export component BarcodesPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        VerticalLayout {
+            spacing: Theme.s1;
+            PageTitle { text: "Barcode generator"; }
+            Muted {
+                text: "A QR code or barcode label for anything, with your own words on it. It is not an item in the shop: stock, bills, and the books do not change.";
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.s5;
+            vertical-stretch: 1;
+
+            // What the label says, and its code.
+            // Scrolls when bigger text or a warning makes it taller than the window.
+            Panel {
+                horizontal-stretch: 1;
+                ScrollView {
+                VerticalLayout {
+                    padding: Theme.s5;
+                    spacing: Theme.s3;
+                    alignment: start;
+                    HorizontalLayout {
+                        SectionTitle { text: "Words on the label"; horizontal-stretch: 1; vertical-alignment: center; }
+                        Button { text: "New label"; kind: "subtle"; has-icon: true; icon: Icons.plus; clicked => { Labels.clear(); } }
+                    }
+                    Muted { text: "Fill in only what you want printed. Empty boxes are left off."; }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Box { label: "Brand"; text <=> Labels.brand; nav-name: "lb-brand"; }
+                        Box { label: "Item"; text <=> Labels.item; }
+                        Box { label: "Sub item"; text <=> Labels.sub-item; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Box { label: "Model or design"; caps: true; text <=> Labels.model; }
+                        Box { label: "Size"; caps: true; text <=> Labels.size; }
+                        Box { label: "Colour"; caps: true; text <=> Labels.colour; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Box { label: "Price (₹)"; proper: false; text <=> Labels.price; }
+                        Box { label: "MRP (₹)"; proper: false; text <=> Labels.mrp; }
+                        Box { label: "Other details"; text <=> Labels.other; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Box { label: "Small line at the top"; help: "A name, if you want one"; text <=> Labels.top; }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Divider { }
+                    SectionTitle { text: "The code"; }
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        Segmented { label: "Print as"; options: ["QR code", "Barcode"]; current <=> Labels.kind; changed => { Labels.changed(); } }
+                        Box { label: "What the scanner reads"; proper: false; text <=> Labels.code; nav-name: "lb-code"; }
+                        VerticalLayout {
+                            alignment: end;
+                            Button { text: "New code"; clicked => { Labels.new-code(); } }
+                        }
+                    }
+                    Check { text: "Print the code as text too"; checked <=> Labels.show-code; toggled => { Labels.changed(); } }
+                    if Labels.warning != "": Banner { kind: "warning"; text: Labels.warning; }
+                }
+                }
+            }
+
+            // The label as it prints, and the labels printed before.
+            VerticalLayout {
+                width: 400px * Theme.scale;
+                spacing: Theme.s4;
+                Panel {
+                    VerticalLayout {
+                        padding: Theme.s5;
+                        spacing: Theme.s3;
+                        FieldLabel { text: "Preview"; }
+                        Rectangle {
+                            height: 150px * Theme.scale;
+                            background: Theme.surface-sunken;
+                            border-radius: Theme.radius;
+                            Rectangle {
+                                // The picture at its proportions, as big as fits, on a white label.
+                                property <float> fit: min((parent.width - 24px) / Labels.picture-width, (parent.height - 24px) / Labels.picture-height);
+                                width: Labels.picture-width * self.fit;
+                                height: Labels.picture-height * self.fit;
+                                background: white;
+                                border-width: 1px;
+                                border-color: Theme.border-strong;
+                                Image {
+                                    source: Labels.picture;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    image-fit: fill;
+                                    accessible-role: image;
+                                    accessible-label: "Preview of the label";
+                                }
+                            }
+                        }
+                        Muted { text: Labels.roll; wrap: word-wrap; }
+                        if Labels.error != "": Banner { kind: "danger"; text: Labels.error; }
+                        HorizontalLayout {
+                            spacing: Theme.s3;
+                            Field {
+                                label: "How many labels";
+                                input-type: InputType.number;
+                                align: right;
+                                width: 150px * Theme.scale;
+                                text <=> Labels.copies;
+                                nav-name: "lb-copies";
+                            }
+                            VerticalLayout {
+                                alignment: end;
+                                horizontal-stretch: 1;
+                                Button { text: "Print"; kind: "primary"; has-icon: true; icon: Icons.printer; clicked => { Labels.print(); } }
+                            }
+                        }
+                    }
+                }
+                Panel {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding-top: Theme.s4;
+                        padding-bottom: Theme.s2;
+                        spacing: Theme.s2;
+                        HorizontalLayout {
+                            padding-left: Theme.s5;
+                            padding-right: Theme.s5;
+                            FieldLabel { text: "Printed before"; }
+                        }
+                        if Labels.printed.length == 0: EmptyState {
+                            vertical-stretch: 1;
+                            icon: Icons.qr;
+                            title: "No labels printed here yet";
+                            text: "Each label you print is kept here, to print again.";
+                        }
+                        if Labels.printed.length > 0: ListView {
+                            vertical-stretch: 1;
+                            for r[i] in Labels.printed: Rectangle {
+                                height: 56px * Theme.scale;
+                                RowButton {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    label: "Use again: " + r.title + ". " + r.sub;
+                                    clicked => { Labels.use-printed(i); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: Theme.s5;
+                                    padding-right: Theme.s2;
+                                    spacing: Theme.s2;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Text { text: r.title; font-weight: 600; color: Theme.text-primary; overflow: elide; }
+                                        Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconButton { icon: Icons.x; label: "Take " + r.title + " off this list"; clicked => { Labels.forget(i); } }
+                                    }
+                                }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
