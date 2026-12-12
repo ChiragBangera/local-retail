@@ -137,7 +137,7 @@ pub fn wire(ctx: &Shared) {
                 ob.set_pin2("".into());
                 c.refresh_company();
                 crate::home::apply_user(&c);
-                go(&c, "home");
+                go(&c, crate::home::start_page(&c));
                 // The owner's recovery code, to keep at home (Users and Access PRD §15 Q7).
                 crate::owners::make_and_show(&c);
                 match backup {
@@ -171,7 +171,7 @@ pub fn wire(ctx: &Shared) {
                 si.set_pin("".into());
                 si.set_error("".into());
                 crate::home::apply_user(&c);
-                go(&c, "home");
+                go(&c, crate::home::start_page(&c));
                 crate::home::signed_in(&c, &pin);
                 // A first PIN is replaced before anything is given back.
                 if !ui.global::<crate::App>().get_cp_open() {

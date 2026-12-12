@@ -74,7 +74,7 @@ fn save_pin(ctx: &Shared) {
                 }
                 1 => {
                     ctx.toast("Your PIN is saved. Use it from now on.", "success");
-                    crate::ctx::go(ctx, "home");
+                    crate::ctx::go(ctx, start_page(ctx));
                     crate::owners::offer_if_missing(ctx);
                 }
                 _ => ctx.toast("Your PIN is changed. Use the new one from now on.", "success"),
@@ -102,10 +102,26 @@ pub fn signed_in(ctx: &Shared, pin: &str) {
         FIRST_PIN.with(|f| *f.borrow_mut() = pin.to_string());
         open_pin_change(ctx, 1, None);
     } else if u.is_owner() {
-        // Home again, now with the wrong PINs since the owner last looked.
-        crate::ctx::go(ctx, "home");
+        // Wrong PINs since the owner last signed in: Home lists them, but the app opens on
+        // New bill, so they are said at once too.
+        let wrong = before_wrong_pins(ctx);
+        if wrong > 0 {
+            ctx.toast(format!("{} typed at the sign-in screen since you last signed in. Home has the details.", fmt::plural(wrong, "wrong PIN was", "wrong PINs were")), "warning");
+        }
         crate::owners::offer_if_missing(ctx);
     }
+}
+
+/// The page the app opens on after signing in: New bill, always (the user, 2026-12-12: "Do
+/// not open it on Home"). The accountant makes no bills and opens on Home.
+pub fn start_page(ctx: &Shared) -> &'static str {
+    if ctx.user().is_some_and(|u| u.is_accountant()) { "home" } else { "bill" }
+}
+
+/// Wrong PINs typed at the sign-in screen since the owner's sign-in before this one.
+fn before_wrong_pins(ctx: &Shared) -> i64 {
+    let since = OWNER_SEEN.with(|o| o.borrow().clone());
+    since.as_deref().and_then(|t| ctx.store.borrow().wrong_pins_since(t).ok()).unwrap_or(0)
 }
 
 pub fn wire_pins(ctx: &Shared) {
@@ -393,8 +409,7 @@ fn refresh(ctx: &Shared) {
             }
         }
         // Wrong PINs typed at the sign-in screen since the owner last signed in (§8).
-        let since = OWNER_SEEN.with(|o| o.borrow().clone());
-        let wrong = since.as_deref().and_then(|t| ctx.store.borrow().wrong_pins_since(t).ok()).unwrap_or(0);
+        let wrong = before_wrong_pins(ctx);
         if wrong > 0 {
             work.push(WorkItem {
                 kind: "warning".into(),

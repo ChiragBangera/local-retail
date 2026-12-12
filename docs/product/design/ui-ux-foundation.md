@@ -254,6 +254,9 @@ stay quiet.
 ### 4.3 Home
 
 Home is an operational launch and attention surface, not a card gallery.
+The app opens on New bill after signing in, not on Home, so the counter can scan
+at once; a role that makes no bills opens on Home. A warning that stops billing
+(a wrong computer date) is shown on New bill itself.
 
 - Primary actions appear as a compact command area.
 - No takings, dues, or other money totals: the screen faces the counter, where
@@ -1007,7 +1010,7 @@ before the affected component or pilot is finalized.
 
 | Date | Version | Change |
 | --- | --- | --- |
-| 2026-12-12 | 0.13 | Home (§4.3), from the user (customers at the counter could read the shop's figures): no takings, dues, or money totals on Home; each figure on its own page |
+| 2026-12-12 | 0.13 | Home (§4.3), from the user (customers at the counter could read the shop's figures): no takings, dues, or money totals on Home; each figure on its own page. The app opens on New bill after signing in, not on Home |
 | 2026-12-12 | 0.12 | Application shell (§4.1): a Tools group with the Barcode generator, a page of its own for printing QR code and barcode labels with any words, apart from the shop's stock |
 | 2026-12-10 | 0.11 | Keyboard and scanner (§8.6), from the user's father (Enter did not move on outside three screens; capitals only on product names): Enter moves on from every box on every screen and window, with stops at the main button and a box's own action; every box writes a capital at the start of each word, with its exceptions; tick boxes drawn by the app so Enter passes over them |
 | 2026-12-06 | 0.10 | Screen size (§10.3), from the user (every screen felt too big, with too much scrolling): one setting for the whole shop, 80% to 125% of the computer's own display scale, applied to the whole window at once |

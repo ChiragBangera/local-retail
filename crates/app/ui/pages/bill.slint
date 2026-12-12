@@ -68,6 +68,9 @@ export global Bill {
     in property <string> new-items-total;
     // The owner editing a bill: its number and what was paid on it already.
     in property <string> editing;
+    // The computer's date is before the last bill's (PRD §24 R4): said here as well as on
+    // Home, since the app opens on New bill (the user, 2026-12-12).
+    in property <string> clock-note;
     in property <string> paid-before;
     in property <bool> can-finish;
     in property <string> customer-label: "Walk-in customer";
@@ -560,6 +563,11 @@ export component BillPage inherits Rectangle {
                     }
                 }
 
+                if Bill.clock-note != "": Banner {
+                    kind: "danger";
+                    title: "The computer's date is wrong";
+                    text: Bill.clock-note;
+                }
                 if Bill.editing != "": Banner {
                     kind: "warning";
                     title: Bill.editing;

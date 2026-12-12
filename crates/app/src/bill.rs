@@ -252,6 +252,16 @@ fn take_bill_discount(ctx: &Shared, st: &State) -> Result<(), String> {
     Ok(())
 }
 
+/// A computer date before the last bill's stops every bill (PRD §24 R4). The app opens on
+/// New bill, so it is said here before items are scanned, not only when finishing.
+fn show_clock(ctx: &Shared) {
+    let note = match ctx.store.borrow().clock_behind().ok().flatten() {
+        Some((now, last)) => format!("It says {}, but the last bill was made on {}. Bills cannot be made until the date and time are corrected in the computer's settings.", fmt::date_text(&now), fmt::date_text(&last)),
+        None => String::new(),
+    };
+    ctx.ui().global::<Bill>().set_clock_note(note.into());
+}
+
 pub fn refresh(ctx: &Shared, st: &State) {
     // A percentage off the whole bill follows the items as they change.
     {
@@ -760,6 +770,7 @@ pub fn wire(ctx: &Shared) -> State {
     let s2 = st.clone();
     ctx.on_page("bill", move |c| {
         bump_focus(&s2);
+        show_clock(c);
         refresh(c, &s2);
     });
 

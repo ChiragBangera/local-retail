@@ -1168,6 +1168,8 @@ fn run(c: &Shared) -> Vec<String> {
     check(c.user().is_none(), "wrong PIN refused", &mut f);
     ui.global::<SignIn>().invoke_submit("4826".into());
     check(c.is_owner(), "owner signed in", &mut f);
+    // The app opens on New bill, never Home (the user, 2026-12-12).
+    check(ui.global::<crate::App>().get_page() == "bill", "signing in opens New bill", &mut f);
 
     // A new shop takes no returns for a refund, only exchanges (Returns PRD §2). The rest of
     // the self-test sells with refunds within 7 days, chosen in Settings.
@@ -2378,6 +2380,7 @@ fn run(c: &Shared) -> Vec<String> {
         ui.global::<SignIn>().invoke_submit("2468".into());
         let app = ui.global::<crate::App>();
         check(app.get_is_accountant() && !app.get_is_owner() && c.store.borrow().is_read_only(), "the accountant signs in to a session that changes nothing", &mut f);
+        check(app.get_page() == "home", "the accountant, who makes no bills, opens on Home", &mut f);
         app.invoke_navigate("bill".into());
         check(app.get_page() != "bill", "the accountant cannot open New bill", &mut f);
         app.invoke_navigate("reports".into());
@@ -5737,7 +5740,7 @@ fn auto_lock(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
 
     // The owner signing in does not get Kiran's bill.
     si.invoke_submit("4826".into());
-    check(c.is_owner() && lines(c) == 0 && app.get_page() == "home" && si.get_note().is_empty(), "the owner signs in to Home; Kiran's bill stays held", f);
+    check(c.is_owner() && lines(c) == 0 && app.get_page() == "bill" && si.get_note().is_empty(), "the owner signs in to New bill, empty; Kiran's bill stays held", f);
     b.invoke_open_held();
     let rows = b.get_held();
     check((0..rows.row_count()).filter_map(|i| rows.row_data(i)).any(|r| r.label.contains("held by Kiran at ") && r.label.contains("when the app locked")), "Held bills says whose it is and that the app held it", f);
@@ -6185,8 +6188,14 @@ fn wrong_date(c: &Shared, f: &mut Vec<String>) {
     let h = ui.global::<crate::Home>();
     let warned = (0..h.get_work().row_count()).filter_map(|i| h.get_work().row_data(i)).any(|w| w.target == "clock");
     let refused = c.store.borrow().clock_behind().ok().flatten().is_some();
+    // The app opens on New bill, so it says so there too, before anything is scanned.
+    go(c, "bill");
+    let on_bill = !ui.global::<crate::Bill>().get_clock_note().is_empty();
     let _ = c.store.borrow().conn().execute(&format!("UPDATE sales_invoices SET date = ?1 WHERE id = {id}"), [&was]);
     go(c, "home");
     let cleared = !(0..h.get_work().row_count()).filter_map(|i| h.get_work().row_data(i)).any(|w| w.target == "clock");
+    go(c, "bill");
+    let bill_cleared = ui.global::<crate::Bill>().get_clock_note().is_empty();
     check(warned && refused && cleared, "Home says the computer's date is wrong while it is before the last bill", f);
+    check(on_bill && bill_cleared, "New bill says it too, and stops saying it once the date is right", f);
 }

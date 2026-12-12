@@ -133,7 +133,7 @@ fn recover(ctx: &Shared) {
             si.set_fg_pin2("".into());
             *ctx.user.borrow_mut() = Some(user);
             crate::home::apply_user(ctx);
-            go(ctx, "home");
+            go(ctx, crate::home::start_page(ctx));
             crate::home::signed_in(ctx, &pin);
             crate::lock::give_back(ctx);
             ctx.toast("Your new PIN is saved. Keep the new recovery code at home", "success");
