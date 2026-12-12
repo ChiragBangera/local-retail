@@ -39,6 +39,19 @@ fn row(id: i64, title: impl Into<String>, sub: impl Into<String>, a: impl Into<S
 
 // ---------- Money ----------
 
+/// Today's bills under the Sales figure. A bill whose items all came back today is not
+/// counted (the user, 2026-11-27); what came back is said beside it.
+fn bills_note(s: &retail_store::reports::DaySummary) -> String {
+    let mut bills = fmt::plural(s.bills_kept(), "bill", "bills");
+    if s.bills_returned_in_full > 0 {
+        bills.push_str(&format!(" ({} returned in full)", s.bills_returned_in_full));
+    }
+    if !s.returns_total.is_zero() {
+        bills.push_str(&format!(" · {} came back", fmt::money_short(s.returns_total)));
+    }
+    bills
+}
+
 fn refresh_money(ctx: &Shared) {
     let ui = ctx.ui();
     let a = ui.global::<Admin>();
@@ -48,8 +61,10 @@ fn refresh_money(ctx: &Shared) {
     let pays = store.payments_between(&d, &d).unwrap_or_default();
     let name_banks = store.bank_accounts().map(|b| b.len() > 1 || b.iter().any(|x| !x.upi_ids.is_empty())).unwrap_or(false);
     let out: Paise = pays.iter().filter(|p| p.direction == "out").map(|p| p.amount).sum();
-    // Less what came back today, as on Home: an exchange's item is not sold twice.
+    // Sales less what came back today on credit notes (returns and exchanges): a returned
+    // bill is not a sale (the owner, 2026-11-26), and an exchange's item is not sold twice.
     a.set_m_sales(fmt::money_short(s.net_sales()));
+    a.set_m_bills(bills_note(&s).into());
     a.set_m_cash(fmt::money_short(s.cash));
     a.set_m_upi(fmt::money_short(s.upi));
     a.set_m_card(fmt::money_short(s.card));

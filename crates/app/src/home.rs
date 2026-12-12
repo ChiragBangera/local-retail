@@ -166,22 +166,8 @@ fn refresh(ctx: &Shared) {
             return;
         }
     };
-    // Sales less what came back today on credit notes (returns and exchanges): a returned
-    // bill is not a sale (the owner, 2026-11-26).
-    home.set_sales_today(fmt::money_short(s.net_sales()));
-    // A bill whose items all came back today is not counted (the user, 2026-11-27).
-    let mut bills = fmt::plural(s.bills_kept(), "bill", "bills");
-    if s.bills_returned_in_full > 0 {
-        bills.push_str(&format!(" ({} returned in full)", s.bills_returned_in_full));
-    }
-    if !s.returns_total.is_zero() {
-        bills.push_str(&format!(" · {} came back", fmt::money_short(s.returns_total)));
-    }
-    home.set_bills_today(bills.into());
-    home.set_cash_today(fmt::money_short(s.cash));
-    home.set_upi_today(fmt::money_short(s.upi));
-    home.set_dues_total(fmt::money_short(s.customer_dues));
-    home.set_payables_total(fmt::money_short(s.vendor_dues));
+    // No takings or dues here: the screen faces the counter (the user, 2026-12-12). Today's
+    // sales, cash, and UPI are on Money; what customers and vendors owe on their own pages.
 
     let mut work = Vec::new();
     if ctx.user().is_some_and(|u| u.is_accountant()) {
@@ -237,10 +223,12 @@ fn refresh(ctx: &Shared) {
         let today = retail_store::clock::today();
         if let Ok(Some(q)) = ctx.store.borrow().composition_due(today) {
             let late = today > q.due;
+            // The amount and the quarter's sales are behind Open, not on Home (customers can
+            // read the screen).
             work.push(WorkItem {
                 kind: if late { "danger" } else { "warning" }.into(),
-                title: format!("CMP-08 for {}: {} {}", q.label(), q.tax().format_inr(), if late { "was due" } else { "due" }).into(),
-                detail: format!("1% of the quarter's sales of {}, due by {}. File it on the GST portal, pay it, then record it here.", q.turnover.format_inr(), retail_store::clock::display_date(q.due)).into(),
+                title: format!("CMP-08 for {} {}", q.label(), if late { "was due" } else { "is due" }).into(),
+                detail: format!("Due by {}. Open it for the amount, file it on the GST portal, pay it, then record it here.", retail_store::clock::display_date(q.due)).into(),
                 action: "Open".into(),
                 target: "cmp08".into(),
             });
@@ -251,8 +239,8 @@ fn refresh(ctx: &Shared) {
             if year >= retail_domain::Paise::from_rupees(1_20_00_000) {
                 work.push(WorkItem {
                     kind: "warning".into(),
-                    title: format!("This year's sales are {}", year.format_inr()).into(),
-                    detail: "The Composition Scheme is for shops selling up to ₹1.5 crore a year. Talk to your CA before the year's sales cross it.".into(),
+                    title: "This year's sales are near the Composition limit".into(),
+                    detail: "The scheme is for shops selling up to ₹1.5 crore a year; Reports shows the year's sales. Talk to your CA before they cross it.".into(),
                     action: "".into(),
                     target: "".into(),
                 });

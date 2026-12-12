@@ -2443,6 +2443,7 @@ fn run(c: &Shared) -> Vec<String> {
     keyboard_moves(c, &m, &mut f);
     typed_discounts(c, &mut f);
     barcode_generator(c, &m, &mut f);
+    no_takings_on_home(c, &mut f);
 
     eprintln!("selftest: books");
     let store = c.store.borrow();
@@ -2566,6 +2567,25 @@ fn starting_rate(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec
 /// Barcode generator (PRD §7.3b): a label typed with Enter alone, printed, and kept to print
 /// again; a code made never the shop's; a shop item's code warned about; a code too long to
 /// scan refused; and nothing in stock or the books changed.
+/// Home faces the counter, so it shows no takings or dues (the user, 2026-12-12): today's
+/// sales and bills are on Money, dues on Customers and Vendors.
+fn no_takings_on_home(c: &Shared, f: &mut Vec<String>) {
+    eprintln!("selftest: no takings on Home");
+    let ui = c.ui();
+    go(c, "home");
+    let work = ui.global::<crate::Home>().get_work();
+    let money: Vec<String> = work.iter().filter(|w| w.target != "upi-waiting" && (w.title.contains('₹') || w.detail.replace("₹1.5 crore", "").contains('₹'))).map(|w| w.title.to_string()).collect();
+    check(money.is_empty(), &format!("Home's attention list names no shop totals ({money:?})"), f);
+    go(c, "money");
+    let a = ui.global::<crate::Admin>();
+    let bills = a.get_m_bills().to_string();
+    check(bills.contains("bill") && !a.get_m_sales().is_empty(), &format!("Money shows today's sales with the bills under them ({bills})"), f);
+    go(c, "customers");
+    check(ui.global::<crate::People>().get_dues_total().starts_with("Customers owe you ₹"), "Customers shows what customers owe", f);
+    go(c, "vendors");
+    check(ui.global::<crate::People>().get_vendor_total().starts_with("You owe vendors ₹"), "Vendors shows what the shop owes vendors", f);
+}
+
 fn barcode_generator(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String>) {
     use slint::platform::{Key, WindowEvent};
     eprintln!("selftest: barcode generator");

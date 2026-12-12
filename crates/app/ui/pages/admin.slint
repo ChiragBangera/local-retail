@@ -64,6 +64,8 @@ export global Admin {
     in-out property <length> offers-scroll;
     // Money
     in property <string> m-sales;
+    // Today's bills under Sales: "3 bills · ₹450 came back" (on Home until 2026-12-12).
+    in property <string> m-bills;
     in property <string> m-cash;
     in property <string> m-upi;
     in property <string> m-card;
@@ -449,7 +451,7 @@ export component MoneyPage inherits Rectangle {
                 HorizontalLayout {
                     padding: Theme.s5;
                     spacing: Theme.s8;
-                    Metric { label: "Sales"; value: Admin.m-sales; }
+                    Metric { label: "Sales"; value: Admin.m-sales; note: Admin.m-bills; }
                     Metric { label: "Cash in"; value: Admin.m-cash; }
                     Metric { label: "UPI in"; value: Admin.m-upi; }
                     Metric { label: "Card in"; value: Admin.m-card; }

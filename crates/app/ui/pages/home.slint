@@ -2,7 +2,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { Nav, Button, Metric, Panel, PageTitle, SectionTitle, Muted, Icons, Icon, Divider, EmptyState, Dialog, Field, Td, Select, Banner } from "../components.slint";
+import { Nav, Button, Panel, PageTitle, SectionTitle, Muted, Icons, Icon, Divider, EmptyState, Dialog, Field, Td, Select, Banner } from "../components.slint";
 import { App, Home, WorkItem, ListRow } from "../state.slint";
 
 component CommandTile inherits Rectangle {
@@ -97,20 +97,10 @@ export component HomePage inherits Rectangle {
             }
 
             // An employee sees counter work only: no takings, dues, or owner warnings
-            // (Users and Access PRD §7).
+            // (Users and Access PRD §7). Nobody's Home shows the shop's takings or dues: the
+            // screen faces the counter, where customers can read it (the user, 2026-12-12).
+            // Today's sales, cash, and UPI are on Money; dues on Customers and Vendors.
             if App.is-employee && Home.counter-note != "": Muted { text: Home.counter-note; }
-
-            if !App.is-employee: Panel {
-                HorizontalLayout {
-                    padding: Theme.s5;
-                    spacing: Theme.s8;
-                    Metric { label: "Sales today"; value: Home.sales-today; note: Home.bills-today; }
-                    Metric { label: "Cash received"; value: Home.cash-today; }
-                    Metric { label: "UPI received"; value: Home.upi-today; }
-                    Metric { label: "Customers owe you"; value: Home.dues-total; }
-                    Metric { label: "You owe vendors"; value: Home.payables-total; }
-                }
-            }
 
             if !App.is-accountant: VerticalLayout {
                 spacing: Theme.s3;

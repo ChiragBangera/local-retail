@@ -164,12 +164,6 @@ export struct ListRow {
 export global Home {
     // An employee's own bills today (Users and Access PRD §6.1 "their own sales total").
     in property <string> counter-note;
-    in property <string> sales-today;
-    in property <string> bills-today;
-    in property <string> cash-today;
-    in property <string> upi-today;
-    in property <string> dues-total;
-    in property <string> payables-total;
     in property <[WorkItem]> work;
     callback open(string);
     // Price tags printed by an employee with that allowance (Users and Access PRD §6.1):
