@@ -71,6 +71,38 @@ icons = [
 # Installs for the signed-in Windows user without asking for an administrator password.
 installer-mode = "currentUser"
 installer-icon = "../../packaging/icons/icon.ico"
+# An update's setup runs while the old version is still closing (update.rs exits as it starts
+# the setup). The packager's setup then allows half a second before it replaces the program,
+# which was too short on the shop PC: "Error opening file for writing … local-retail.exe",
+# with Abort, Retry, Ignore (1.0.22, 2026-12-12). So an update (passive or silent setup)
+# first waits, up to a minute, until the program file can be written. Runs before the
+# packager's own Install section; a setup run by hand asks as it always did.
+preinstall-section = '''
+Section "-WaitForOldVersion"
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode == 1
+    ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+      StrCpy $R9 0
+      ${Do}
+        ClearErrors
+        FileOpen $R8 "$INSTDIR\${MAINBINARYNAME}.exe" a
+        ${IfNot} ${Errors}
+          FileClose $R8
+          ${Break}
+        ${EndIf}
+        ${If} $R9 = 0
+          DetailPrint "Waiting for ${PRODUCTNAME} to close"
+        ${EndIf}
+        IntOp $R9 $R9 + 1
+        ${If} $R9 >= 120
+          ${Break}
+        ${EndIf}
+        Sleep 500
+      ${Loop}
+    ${EndIf}
+  ${EndIf}
+SectionEnd
+'''
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"

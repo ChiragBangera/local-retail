@@ -467,7 +467,9 @@ fn downloaded(c: &Shared, update: Update, result: Result<Vec<u8>, String>) {
 }
 
 /// After the window has closed and the data is put away: installs the downloaded update and
-/// opens the new version. On Windows the installer closes this process itself. If the install
+/// opens the new version. On Windows the updater starts the setup and ends this process; the
+/// setup waits until the program file is free before replacing it (`preinstall-section` in
+/// this crate's Cargo.toml), since this process can take a while to close. If the install
 /// fails, the reason is left beside the shop's data (`data_dir`) for the next start to show,
 /// and this version opens again.
 pub fn install_if_ready(data_dir: Option<&std::path::Path>) {
