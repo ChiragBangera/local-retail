@@ -54,6 +54,10 @@ export struct StockLine {
     index: int,
     name: string,
     detail: string,
+    // The size ("M") and the rest of the detail ("MUSTARD · DEMO-MUS-M"), so the size stands
+    // out down a long bill of one item's sizes.
+    size: string,
+    more: string,
     qty: string,
     rate: string,
     discount: string,
@@ -67,8 +71,12 @@ export struct StockLine {
     code: string,
     margin: string,
     below: bool,
-    // What one piece costs the shop, when that is not the price on their bill: "Our cost ₹273".
+    // What one piece costs the shop, when that is not the price on their bill: "Our cost ₹273";
+    // and for the Our cost column, "₹273" (the price typed when it is the same).
     our-cost: string,
+    our-cost-short: string,
+    // The margin for the Margin column: "42%", or "Below safe ₹805".
+    margin-short: string,
     // How the pieces are tagged: -1 not chosen, 0 our tag, 1 their one code, 2 a code on
     // each (PRD §7.3a). Chosen on purpose, never by default.
     tag: int,
@@ -83,8 +91,10 @@ export struct StockLine {
     // at their price (PRD §9.3a, §28). Empty while none is typed.
     price-note: string,
     // Under an item's last size on the bill: all its sizes' pieces and money (the user,
-    // 2026-12-06).
+    // 2026-12-06), said whole, and its pieces and money apart, the money under Line total.
     item-total: string,
+    item-qty: string,
+    item-money: string,
 }
 
 export global Stock {
@@ -173,9 +183,13 @@ export global Stock {
     // Puts the ticked ones on the bill (the one ↑ ↓ are on when none is ticked), or every one
     // not on it yet.
     callback sz-add(bool);
-    // The line whose quantity takes the keyboard when it is drawn; -1 for none.
+    // The line whose quantity takes the keyboard when it is drawn; -1 for none. And the line to
+    // bring into view whole, with the rows under it, set a moment after it is drawn.
     in-out property <int> focus-qty: -1;
+    in-out property <int> show-line: -1;
     in property <[StockLine]> lines;
+    // Our cost has a column when it says something: under Composition, or with a discount.
+    in property <bool> our-cost-col;
     in property <string> taxable;
     in property <string> gst;
     in property <string> total;
@@ -527,8 +541,535 @@ export component StockListPage inherits Rectangle {
     }
 }
 
+// The vendor bill's lines as a table (the user, 2026-12-13: a long bill took too much height
+// for each line; "it should show everything and be compact enough vertically and
+// horizontally"). Each line is one row of 40 px with every box and figure in its own column,
+// as on the paper bill: on the counter's 1366 × 768 screen three times as many lines show as
+// when the tags had a row of their own. Where the screen is narrower (Bigger text, a larger
+// Screen size, Windows at 125%), the selling price and the tags go on a second row under the
+// item, and nothing is cut off. The boxes are 32 px: a deliberate exception to the 36 px of
+// compact controls (UI/UX foundation §7.3), for a table typed in with the keyboard.
+global VbCol {
+    out property <length> gap: Theme.s2;
+    out property <length> pad-left: Theme.s3;
+    out property <length> pad-right: Theme.s2;
+    out property <length> no: 24px * Theme.scale;
+    out property <length> qty: 56px * Theme.scale;
+    out property <length> rate: 76px * Theme.scale;
+    out property <length> disc: 56px * Theme.scale;
+    out property <length> gst: 48px * Theme.scale;
+    out property <length> cost: 68px * Theme.scale;
+    out property <length> sell: 72px * Theme.scale;
+    out property <length> margin: 68px * Theme.scale;
+    out property <length> tag: 152px * Theme.scale;
+    out property <length> total: 96px * Theme.scale;
+    out property <length> remove: 32px * Theme.scale;
+    out property <length> row: 40px * Theme.scale;
+    out property <length> box: 32px * Theme.scale;
+    // The item column is never narrower than this; below it the line takes two rows.
+    out property <length> item-min: 200px * Theme.scale;
+}
+
+// The line whose box has the keyboard: the whole line comes into view, with the row under it
+// (their code, a note), not only the box.
+global VbFocus {
+    in-out property <int> line: -1;
+    // The box (its Nav name) that has the keyboard, and whether one of the lines' boxes has it:
+    // the line is marked while one does. A box that loses it clears this only if it was the one
+    // named, so it does not matter whether the next box's gain is heard first.
+    in-out property <string> box;
+    in-out property <bool> inside;
+    public function moved(index: int, name: string, on: bool) {
+        if (on) {
+            self.line = index;
+            self.box = name;
+            self.inside = true;
+        } else if (self.box == name) {
+            self.inside = false;
+        }
+    }
+}
+
+// One box of a vendor bill line. Enter goes along the line, then to the next line (or back to
+// the search on the last); ↑ ↓ to the same box on the line above or below (Nav).
+component LineBox inherits TextBox {
+    in property <StockLine> line;
+    in property <int> count;
+    // Its part of the Nav names (qty, rate, disc, gst, sell), what Stock.edit-line calls it,
+    // and the box Enter goes to.
+    in property <string> field;
+    in property <string> edit-as;
+    in property <string> after;
+    height: VbCol.box;
+    font-size: Theme.fs-table;
+    input-type: InputType.decimal;
+    nav-name: "vb-" + root.field + "-" + root.line.index;
+    nav-next: root.after;
+    nav-up: root.line.index == 0 ? "vb-search" : "vb-" + root.field + "-" + (root.line.index - 1);
+    nav-down: root.line.index == root.count - 1 ? "" : "vb-" + root.field + "-" + (root.line.index + 1);
+    edited(t) => { Stock.edit-line(root.line.index, root.edit-as, t); }
+    changed has-focus => { VbFocus.moved(self.line.index, self.nav-name, self.has-focus); }
+}
+
+// How a line's pieces are tagged, chosen on purpose (the owner, 2026-11-29: never by
+// default, so no code is forgotten): Our tag, One code for all, or Code on each piece. One
+// box in the line's row says the choice in words, or "Choose tag" in amber while none is
+// chosen; ← → change it as on the three buttons it replaces, and a click opens the three.
+// A table of three-button rows was as tall again and as busy as the boxes (2026-12-13).
+component TagChoice inherits Rectangle {
+    in property <int> line-index;
+    in property <int> current: -1;
+    in property <string> item;
+    in property <string> nav-name;
+    in property <string> nav-next;
+    in property <string> nav-up;
+    in property <string> nav-down;
+    callback changed(int);
+    // A choice clicked in its list (not the arrows): their code then takes the keyboard.
+    callback clicked-option(int);
+    property <[string]> options: ["Our tag", "One code for all", "Code on each piece"];
+    property <int> nav-tick: Nav.tick;
+    changed nav-tick => {
+        if (root.nav-name != "" && Nav.target == root.nav-name) {
+            fs.focus();
+            root.ensure-visible(ScrollBehavior.instant);
+        }
+    }
+    out property <bool> has-focus: fs.has-focus;
+    changed has-focus => { VbFocus.moved(self.line-index, self.nav-name, self.has-focus); }
+    function step(by: int) {
+        if (root.current + by >= 0 && root.current + by < root.options.length) {
+            root.changed(root.current + by);
+        }
+    }
+    height: VbCol.box;
+    border-radius: Theme.radius;
+    border-width: fs.has-focus ? 2px : Theme.border-width;
+    border-color: fs.has-focus ? Theme.focus : root.current < 0 ? Theme.warning : Theme.border-strong;
+    background: root.current < 0 ? Theme.warning-soft : touch.has-hover ? Theme.surface-hover : Theme.surface;
+    animate background, border-color { duration: Theme.t-fast; easing: ease-out; }
+    accessible-role: combobox;
+    accessible-label: "How " + root.item + " is tagged";
+    accessible-value: root.current < 0 ? "Not chosen" : root.options[root.current];
+    accessible-description: "Left and right arrows choose";
+    accessible-action-default => { popup.show(); }
+    accessible-action-increment => { root.step(1); }
+    accessible-action-decrement => { root.step(-1); }
+    forward-focus: fs;
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.modifiers.shift || e.modifiers.control || e.modifiers.alt || e.modifiers.meta) {
+                return reject;
+            }
+            if (e.text == Key.Return) {
+                Nav.move-on(root.nav-next);
+                return accept;
+            }
+            if (e.text == Key.UpArrow && root.nav-up != "") {
+                Nav.go(root.nav-up);
+                return accept;
+            }
+            if (e.text == Key.DownArrow && root.nav-down != "") {
+                Nav.go(root.nav-down);
+                return accept;
+            }
+            if (e.text == Key.RightArrow) {
+                root.step(1);
+                return accept;
+            }
+            if (e.text == Key.LeftArrow) {
+                root.step(-1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            fs.focus();
+            popup.show();
+        }
+    }
+    HorizontalLayout {
+        padding-left: Theme.s2;
+        padding-right: Theme.s1;
+        spacing: Theme.s1;
+        if root.current < 0: VerticalLayout { alignment: center; Icon { source: Icons.alert; colorize: Theme.warning; width: 16px * Theme.scale; height: 16px * Theme.scale; } }
+        Text {
+            text: root.current < 0 ? (fs.has-focus ? "Choose: ← →" : "Choose tag") : root.options[root.current];
+            font-size: Theme.fs-table;
+            font-weight: root.current < 0 ? 600 : 400;
+            color: root.current < 0 ? Theme.warning : Theme.text-primary;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        VerticalLayout { alignment: center; Icon { source: Icons.chevron-down; colorize: Theme.text-secondary; width: 16px * Theme.scale; height: 16px * Theme.scale; } }
+    }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 2px;
+        width: max(root.width, 200px * Theme.scale);
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.surface;
+            border-radius: Theme.radius-lg;
+            border-width: Theme.border-width;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000026;
+            drop-shadow-offset-y: 2px;
+            VerticalLayout {
+                padding: Theme.s1;
+                for o[i] in root.options: Rectangle {
+                    height: 36px * Theme.scale;
+                    border-radius: Theme.radius;
+                    background: ot.has-hover ? Theme.surface-hover : i == root.current ? Theme.accent-soft : transparent;
+                    accessible-role: button;
+                    accessible-label: o;
+                    accessible-checked: i == root.current;
+                    accessible-action-default => {
+                        root.changed(i);
+                        root.clicked-option(i);
+                        popup.close();
+                    }
+                    ot := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.changed(i);
+                            root.clicked-option(i);
+                            popup.close();
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.s2;
+                        padding-right: Theme.s2;
+                        spacing: Theme.s2;
+                        VerticalLayout {
+                            alignment: center;
+                            width: 16px * Theme.scale;
+                            if i == root.current: Icon { source: Icons.check; colorize: Theme.accent; width: 16px * Theme.scale; height: 16px * Theme.scale; }
+                        }
+                        Text { text: o; font-size: Theme.fs-table; color: Theme.text-primary; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// What tells a line apart: the item, then its size in bold with its colour and code.
+component ItemCell inherits VerticalLayout {
+    in property <StockLine> line;
+    alignment: center;
+    Td { text: root.line.name; font-weight: 600; }
+    HorizontalLayout {
+        if root.line.size != "": Text { text: "Size " + root.line.size; font-size: Theme.fs-small; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
+        Text {
+            text: (root.line.size != "" && root.line.more != "" ? " · " : "") + root.line.more;
+            font-size: Theme.fs-small;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// The margin at the selling price, for the owner: "42%", or the safe price it is below in red
+// (words, never the colour alone).
+component MarginCell inherits Text {
+    in property <StockLine> line;
+    text: root.line.margin-short;
+    font-size: Theme.fs-small;
+    font-weight: root.line.below ? 600 : 400;
+    color: root.line.below ? Theme.danger : Theme.text-secondary;
+    vertical-alignment: center;
+    wrap: word-wrap;
+    accessible-role: text;
+    accessible-label: root.line.margin;
+}
+
+// A small name before a box, where the line takes two rows.
+component RowLabel inherits Text {
+    font-size: Theme.fs-small;
+    font-weight: 600;
+    color: Theme.text-secondary;
+    vertical-alignment: center;
+}
+
+// Their one barcode or QR code for all the line's pieces (One code for all), scanned in.
+component CodeBox inherits TextBox {
+    in property <StockLine> line;
+    in property <int> count;
+    in property <string> after;
+    in property <string> who;
+    width: 280px * Theme.scale;
+    height: VbCol.box;
+    font-size: Theme.fs-table;
+    text: root.line.one;
+    placeholder-text: "Scan their barcode or QR code";
+    a11y-label: "Their barcode or QR code on " + root.who;
+    nav-name: "vb-code-" + root.line.index;
+    nav-next: root.after;
+    proper: false;
+    nav-up: "vb-tag-" + root.line.index;
+    nav-down: root.line.index == root.count - 1 ? "" : "vb-tag-" + (root.line.index + 1);
+    edited(t) => { Stock.edit-line(root.line.index, "one", t); }
+    changed has-focus => { VbFocus.moved(self.line.index, self.nav-name, self.has-focus); }
+}
+
+// One line of the vendor bill: a row of 40 px, with a slim row under it only when the line
+// has more to ask or say (their code to scan, a new price's effect); and, under an item's last
+// size, all its sizes added up, the money under Line total.
+component VbLine inherits Rectangle {
+    in property <StockLine> line;
+    in property <int> count;
+    in property <bool> wide: true;
+    in property <bool> show-cost;
+    in property <bool> show-margin;
+    property <string> who: root.line.name + ", " + root.line.detail;
+    property <string> after-tag: root.line.tag > 0 ? "vb-code-" + root.line.index : root.line.index == root.count - 1 ? "vb-search" : "vb-qty-" + (root.line.index + 1);
+    property <string> after-code: root.line.index == root.count - 1 ? "vb-search" : "vb-qty-" + (root.line.index + 1);
+    // What the tags still need, said beside their code.
+    property <string> status: root.line.problem != "" ? root.line.problem : root.line.tag == 1 && root.line.wanted ? "Needed before it goes into stock" : "";
+    property <bool> more: root.line.tag > 0 || root.line.price-note != "" || root.status != "";
+    accessible-role: list-item;
+    accessible-label: "Line " + (root.line.index + 1) + ": " + root.who;
+    property <int> focused: VbFocus.line;
+    changed focused => {
+        if (self.focused == root.line.index) {
+            root.ensure-visible(ScrollBehavior.instant);
+        }
+    }
+    // A line just put on the bill takes the keyboard as it is drawn, before the rows under it
+    // have their height: Rust asks again once they are laid out (Stock.show-line).
+    property <int> wanted: Stock.show-line;
+    changed wanted => {
+        if (self.wanted == root.line.index) {
+            root.ensure-visible(ScrollBehavior.instant);
+        }
+    }
+    // The line being typed in is marked, to read across it and see where you are in the bill.
+    property <bool> active: VbFocus.inside && VbFocus.line == root.line.index;
+    background: root.active ? Theme.surface-hover : transparent;
+    Rectangle { x: 0; width: 3px; height: parent.height - Theme.border-width; background: root.active ? Theme.accent : transparent; }
+    VerticalLayout {
+        HorizontalLayout {
+            height: VbCol.row;
+            padding-left: VbCol.pad-left;
+            padding-right: VbCol.pad-right;
+            padding-top: (VbCol.row - VbCol.box) / 2;
+            padding-bottom: (VbCol.row - VbCol.box) / 2;
+            spacing: VbCol.gap;
+            // The line's number, as the vendor's bill numbers its lines.
+            Td { text: root.line.index + 1; width: VbCol.no; font-size: Theme.fs-small; color: Theme.text-muted; horizontal-alignment: right; }
+            ItemCell { line: root.line; horizontal-stretch: 1; min-width: 0; }
+            LineBox {
+                line: root.line; count: root.count; field: "qty"; edit-as: "qty"; after: "vb-rate-" + root.line.index;
+                text: root.line.qty;
+                width: VbCol.qty;
+                a11y-label: "Quantity of " + root.who;
+                // Sizes just put on from Which sizes: the first one's quantity takes the keyboard
+                // as it is drawn.
+                init => {
+                    if (Stock.focus-qty == root.line.index) {
+                        Stock.focus-qty = -1;
+                        self.focus();
+                        self.select-all();
+                        // Focus given as it is drawn is no change to watch: the line is told.
+                        VbFocus.moved(root.line.index, self.nav-name, true);
+                    }
+                }
+            }
+            LineBox {
+                line: root.line; count: root.count; field: "rate"; edit-as: "rate"; after: "vb-disc-" + root.line.index;
+                text: root.line.rate;
+                width: VbCol.rate;
+                a11y-label: "Cost price before GST of " + root.who + (root.line.our-cost == "" ? "" : ". " + root.line.our-cost);
+            }
+            LineBox {
+                line: root.line; count: root.count; field: "disc"; edit-as: "discount"; after: "vb-gst-" + root.line.index;
+                text: root.line.discount;
+                width: VbCol.disc;
+                a11y-label: "Discount percent on " + root.who;
+            }
+            LineBox {
+                line: root.line; count: root.count; field: "gst"; edit-as: "gst"; after: "vb-sell-" + root.line.index;
+                text: root.line.gst;
+                width: VbCol.gst;
+                a11y-label: "GST percent on " + root.who;
+                // The GST follows the cost price typed until it is typed over.
+                property <string> shown: root.line.gst;
+                changed shown => { self.text = self.shown; }
+            }
+            if root.wide && root.show-cost: Td {
+                text: root.line.our-cost-short;
+                width: VbCol.cost;
+                horizontal-alignment: right;
+                color: Theme.text-secondary;
+                accessible-label: root.line.our-cost;
+            }
+            if root.wide: LineBox {
+                line: root.line; count: root.count; field: "sell"; edit-as: "sell"; after: "vb-tag-" + root.line.index;
+                text: root.line.sell;
+                width: VbCol.sell;
+                placeholder-text: root.line.price-now;
+                a11y-label: "Selling price of " + root.who + ", now " + root.line.price-now;
+            }
+            if root.wide && root.show-margin: MarginCell { line: root.line; width: VbCol.margin; }
+            if root.wide: TagChoice {
+                width: VbCol.tag;
+                line-index: root.line.index;
+                current: root.line.tag;
+                item: root.who;
+                nav-name: "vb-tag-" + root.line.index;
+                nav-next: root.after-tag;
+                nav-up: root.line.index == 0 ? "vb-search" : "vb-tag-" + (root.line.index - 1);
+                nav-down: root.line.index == root.count - 1 ? "" : "vb-tag-" + (root.line.index + 1);
+                changed(i) => { Stock.edit-line(root.line.index, "tag", i); }
+                clicked-option(i) => { Stock.edit-line(root.line.index, "tag-click", i); }
+            }
+            Td { text: root.line.total; width: VbCol.total; horizontal-alignment: right; font-weight: 600; }
+            IconButton { icon: Icons.x; label: "Remove line " + (root.line.index + 1) + ", " + root.who; size: VbCol.box; clicked => { Stock.remove-line(root.line.index); } }
+        }
+
+        // Where the screen is narrow: our cost, the selling price and its margin, and the tags on a
+        // second row under the item.
+        if !root.wide: HorizontalLayout {
+            height: VbCol.box + Theme.s1;
+            padding-left: VbCol.pad-left + VbCol.no + VbCol.gap;
+            padding-right: VbCol.pad-right;
+            padding-bottom: Theme.s1;
+            spacing: VbCol.gap;
+            if root.show-cost: RowLabel { text: "Our cost " + root.line.our-cost-short; accessible-label: root.line.our-cost; }
+            RowLabel { text: "Selling price ₹"; }
+            LineBox {
+                line: root.line; count: root.count; field: "sell"; edit-as: "sell"; after: "vb-tag-" + root.line.index;
+                text: root.line.sell;
+                width: VbCol.sell;
+                placeholder-text: root.line.price-now;
+                a11y-label: "Selling price of " + root.who + ", now " + root.line.price-now;
+            }
+            if root.show-margin: MarginCell { line: root.line; width: VbCol.margin; }
+            RowLabel { text: "Tags"; }
+            TagChoice {
+                width: VbCol.tag;
+                line-index: root.line.index;
+                current: root.line.tag;
+                item: root.who;
+                nav-name: "vb-tag-" + root.line.index;
+                nav-next: root.after-tag;
+                nav-up: root.line.index == 0 ? "vb-search" : "vb-tag-" + (root.line.index - 1);
+                nav-down: root.line.index == root.count - 1 ? "" : "vb-tag-" + (root.line.index + 1);
+                changed(i) => { Stock.edit-line(root.line.index, "tag", i); }
+                clicked-option(i) => { Stock.edit-line(root.line.index, "tag-click", i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        // Their code, what the line still needs, and what its new price does. In a wide table their
+        // code stands under the tags; in a narrow one, first under the item.
+        if root.more: HorizontalLayout {
+            height: root.line.tag > 0 ? VbCol.box + Theme.s1 : 22px * Theme.scale;
+            padding-left: VbCol.pad-left + VbCol.no + VbCol.gap;
+            padding-right: VbCol.pad-right;
+            padding-bottom: Theme.s1;
+            spacing: Theme.s3;
+            if !root.wide && root.line.tag == 1: CodeBox { line: root.line; count: root.count; after: root.after-code; who: root.who; }
+            if !root.wide && root.line.tag == 2: Button { compact: true; text: "Scan each piece · " + root.line.slots; nav-name: "vb-code-" + root.line.index; clicked => { Stock.open-pieces(root.line.index); } }
+            Text {
+                text: root.line.price-note;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                overflow: elide;
+                font-size: Theme.fs-small;
+                font-weight: 600;
+                color: Theme.info;
+            }
+            if root.status != "": HorizontalLayout {
+                spacing: Theme.s1;
+                VerticalLayout { alignment: center; Icon { source: Icons.alert; colorize: root.line.problem != "" ? Theme.danger : Theme.warning; width: 16px * Theme.scale; height: 16px * Theme.scale; } }
+                Text {
+                    text: root.status;
+                    vertical-alignment: center;
+                    font-size: Theme.fs-small;
+                    font-weight: 600;
+                    color: root.line.problem != "" ? Theme.danger : Theme.warning;
+                }
+            }
+            if root.wide && root.line.tag == 1: CodeBox { line: root.line; count: root.count; after: root.after-code; who: root.who; }
+            if root.wide && root.line.tag == 2: Button { compact: true; text: "Scan each piece · " + root.line.slots; nav-name: "vb-code-" + root.line.index; clicked => { Stock.open-pieces(root.line.index); } }
+            // Their code stands under the tags column.
+            if root.wide && root.line.tag > 0: Rectangle { width: VbCol.total + VbCol.remove + VbCol.gap; }
+        }
+
+        // An item's sizes stay together; under the last, all of them, with the money under Line
+        // total.
+        if root.line.item-total != "": Rectangle {
+            height: 28px * Theme.scale;
+            background: Theme.accent-soft;
+            accessible-role: text;
+            accessible-label: root.line.item-total;
+            HorizontalLayout {
+                padding-left: VbCol.pad-left;
+                padding-right: VbCol.pad-right;
+                spacing: VbCol.gap;
+                Rectangle { width: VbCol.no; }
+                Text { text: "All sizes of " + root.line.name + ": " + root.line.item-qty; horizontal-stretch: 1; min-width: 0; vertical-alignment: center; overflow: elide; font-size: Theme.fs-table; font-weight: 700; color: Theme.text-primary; }
+                Text { text: root.line.item-money; width: VbCol.total; vertical-alignment: center; horizontal-alignment: right; font-size: Theme.fs-table; font-weight: 700; color: Theme.text-primary; }
+                Rectangle { width: VbCol.remove; }
+            }
+        }
+        Divider { }
+    }
+}
+
+// The headings over the lines, in the same columns.
+component VbHeading inherits HorizontalLayout {
+    in property <bool> wide: true;
+    in property <bool> show-cost;
+    in property <bool> show-margin;
+    padding-left: VbCol.pad-left;
+    padding-right: VbCol.pad-right;
+    // Tall enough for the two-line headings in any system font (the shop's Windows font showed
+    // only "Cost price ₹…", 2026-12-06).
+    min-height: 34px * Theme.scale;
+    padding-top: Theme.s1;
+    padding-bottom: Theme.s1;
+    spacing: VbCol.gap;
+    Th { text: "#"; width: VbCol.no; horizontal-alignment: right; }
+    Th { text: root.wide ? "Item" : "Item, then its selling price and tags"; horizontal-stretch: 1; min-width: 0; }
+    Th { text: "Quantity"; width: VbCol.qty; wrap: word-wrap; }
+    // The same three names everywhere (the owner, 2026-11-29): Selling price, MRP, and Cost
+    // price (here the vendor's rate before GST, as on their bill).
+    Th { text: "Cost price ₹ before GST"; width: VbCol.rate; wrap: word-wrap; }
+    Th { text: "Discount %"; width: VbCol.disc; wrap: word-wrap; }
+    Th { text: "GST %"; width: VbCol.gst; wrap: word-wrap; }
+    if root.wide && root.show-cost: Th { text: "Our cost ₹"; width: VbCol.cost; wrap: word-wrap; horizontal-alignment: right; }
+    if root.wide: Th { text: "Selling price ₹"; width: VbCol.sell; wrap: word-wrap; }
+    if root.wide && root.show-margin: Th { text: "Margin"; width: VbCol.margin; }
+    if root.wide: Th { text: "Tags"; width: VbCol.tag; }
+    Th { text: "Line total"; width: VbCol.total; horizontal-alignment: right; }
+    Rectangle { width: VbCol.remove; }
+}
+
 export component StockEditPage inherits Rectangle {
     background: Theme.canvas;
+    // The bill discount, the round off, the totals, and the two buttons on one row: with the
+    // boxes' names beside them where there is room, above them where there is less, and the
+    // buttons on a row of their own where even that is too wide (2026-12-13).
+    property <length> foot-room: root.width - 2 * Theme.s5;
+    property <bool> foot-inline: self.foot-room >= 1090px * Theme.scale;
+    property <bool> foot-one-row: self.foot-room >= 920px * Theme.scale;
+    function check() {
+        if (Stock.supplier-no == "") {
+            Stock.supplier-no-missing = true;
+            supno.focus-input();
+        }
+        Stock.review();
+    }
     VerticalLayout {
         padding: Theme.s5;
         spacing: Theme.s3;
@@ -561,8 +1102,10 @@ export component StockEditPage inherits Rectangle {
         }
         HorizontalLayout {
             spacing: Theme.s3;
+            // Its name beside it, not above, so the lines have the height (2026-12-13).
+            FieldLabel { text: "Scan or search items on this bill"; vertical-alignment: center; }
             Field {
-                label: "Scan or search items on this bill";
+                a11y-label: "Scan or search items on this bill";
                 placeholder: "Scan the tag, or type name, colour, size";
                 text <=> Stock.search;
                 horizontal-stretch: 1;
@@ -595,7 +1138,7 @@ export component StockEditPage inherits Rectangle {
                     Stock.result-index = -1;
                 }
             }
-            VerticalLayout { alignment: end; Button { text: "Add new item"; has-icon: true; icon: Icons.plus; clicked => { Stock.add-new-item(); } } }
+            Button { text: "Add new item"; has-icon: true; icon: Icons.plus; clicked => { Stock.add-new-item(); } }
         }
         if Stock.not-found != "" && Stock.results.length == 0: HorizontalLayout {
             spacing: Theme.s3;
@@ -658,200 +1201,31 @@ export component StockEditPage inherits Rectangle {
                 }
             }
         }
-        Panel {
+        lines-panel := Panel {
             vertical-stretch: 1;
+            property <bool> show-cost: Stock.our-cost-col;
+            property <bool> show-margin: App.is-owner;
+            // Every column but the item's, with the gaps between them: one row for each line
+            // when the item still has room beside them, two otherwise.
+            property <length> fixed: VbCol.pad-left + VbCol.pad-right + VbCol.no + VbCol.qty + VbCol.rate + VbCol.disc + VbCol.gst + VbCol.sell + VbCol.tag + VbCol.total + VbCol.remove + 9 * VbCol.gap
+                + (self.show-cost ? VbCol.cost + VbCol.gap : 0px) + (self.show-margin ? VbCol.margin + VbCol.gap : 0px);
+            property <bool> wide: self.width - self.fixed >= VbCol.item-min;
             if Stock.lines.length == 0: EmptyState {
                 icon: Icons.package;
                 title: "No items yet";
                 text: "Scan or search each item on the vendor's bill, with the quantity and the cost price before GST, as on their bill. An item the shop has never had: Add new item.";
             }
             if Stock.lines.length > 0: VerticalLayout {
-                HorizontalLayout {
-                    padding-left: Theme.s3;
-                    padding-right: Theme.s2;
-                    // Tall enough for the two-line Cost price heading in any system font
-                    // (the shop's Windows font showed only "Cost price ₹…", 2026-12-06).
-                    min-height: 34px * Theme.scale;
-                    padding-top: Theme.s1;
-                    padding-bottom: Theme.s1;
-                    spacing: Theme.s2;
-                    Th { text: "Item"; horizontal-stretch: 1; }
-                    Th { text: "Quantity"; width: 76px; }
-                    // The same three names everywhere (the owner, 2026-11-29): Selling price,
-                    // MRP, and Cost price (here the vendor's rate before GST, as on their bill).
-                    Th { text: "Cost price ₹\nbefore GST"; width: 120px; wrap: word-wrap; }
-                    Th { text: "Discount %"; width: 80px; }
-                    Th { text: "GST %"; width: 60px; }
-                    Th { text: "Selling price ₹"; width: 120px; }
-                    Th { text: "Line total"; width: 100px; horizontal-alignment: right; }
-                    Rectangle { width: 40px; }
-                }
+                VbHeading { wide: lines-panel.wide; show-cost: lines-panel.show-cost; show-margin: lines-panel.show-margin; }
                 Divider { }
                 ScrollView {
                     VerticalLayout {
-                        for l in Stock.lines: VerticalLayout {
-                          HorizontalLayout {
-                            padding-left: Theme.s3;
-                            padding-right: Theme.s2;
-                            spacing: Theme.s2;
-                            height: 60px;
-                            VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 1;
-                                Td { text: l.name; font-weight: 600; }
-                                Text { text: l.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
-                            }
-                            // Enter goes along the line, then to the next line (or back to the
-                            // search on the last); ↑ ↓ to the same box on the line above or below.
-                            TextBox {
-                                text: l.qty; width: 76px; height: 34px; y: 4px; input-type: InputType.decimal; a11y-label: "Quantity of " + l.name;
-                                nav-name: "vb-qty-" + l.index;
-                                nav-next: "vb-rate-" + l.index;
-                                nav-up: l.index == 0 ? "vb-search" : "vb-qty-" + (l.index - 1);
-                                nav-down: l.index == Stock.lines.length - 1 ? "" : "vb-qty-" + (l.index + 1);
-                                edited(t) => { Stock.edit-line(l.index, "qty", t); }
-                                // Sizes just put on from Which sizes: the first one's quantity
-                                // takes the keyboard as it is drawn.
-                                init => {
-                                    if (Stock.focus-qty == l.index) {
-                                        Stock.focus-qty = -1;
-                                        self.focus();
-                                        self.select-all();
-                                    }
-                                }
-                            }
-                            VerticalLayout {
-                                width: 120px;
-                                padding-top: 4px;
-                                spacing: 2px;
-                                TextBox {
-                                    text: l.rate; height: 34px; input-type: InputType.decimal; a11y-label: "Cost price before GST of " + l.name + (l.our-cost == "" ? "" : ". " + l.our-cost);
-                                    nav-name: "vb-rate-" + l.index;
-                                    nav-next: "vb-disc-" + l.index;
-                                    nav-up: l.index == 0 ? "vb-search" : "vb-rate-" + (l.index - 1);
-                                    nav-down: l.index == Stock.lines.length - 1 ? "" : "vb-rate-" + (l.index + 1);
-                                    edited(t) => { Stock.edit-line(l.index, "rate", t); }
-                                }
-                                Text { text: l.our-cost; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
-                            }
-                            TextBox {
-                                text: l.discount; width: 80px; height: 34px; y: 4px; input-type: InputType.decimal; a11y-label: "Discount percent on " + l.name;
-                                nav-name: "vb-disc-" + l.index;
-                                nav-next: "vb-gst-" + l.index;
-                                nav-up: l.index == 0 ? "vb-search" : "vb-disc-" + (l.index - 1);
-                                nav-down: l.index == Stock.lines.length - 1 ? "" : "vb-disc-" + (l.index + 1);
-                                edited(t) => { Stock.edit-line(l.index, "discount", t); }
-                            }
-                            TextBox {
-                                text: l.gst; width: 60px; height: 34px; y: 4px; input-type: InputType.decimal; a11y-label: "GST percent on " + l.name;
-                                // The GST follows the cost price typed until it is typed over.
-                                property <string> shown: l.gst;
-                                changed shown => { self.text = self.shown; }
-                                nav-name: "vb-gst-" + l.index;
-                                nav-next: "vb-sell-" + l.index;
-                                nav-up: l.index == 0 ? "vb-search" : "vb-gst-" + (l.index - 1);
-                                nav-down: l.index == Stock.lines.length - 1 ? "" : "vb-gst-" + (l.index + 1);
-                                edited(t) => { Stock.edit-line(l.index, "gst", t); }
-                            }
-                            VerticalLayout {
-                                width: 120px;
-                                padding-top: 4px;
-                                spacing: 2px;
-                                TextBox {
-                                    text: l.sell; height: 34px; placeholder-text: l.price-now; input-type: InputType.decimal; a11y-label: "Selling price of " + l.name + ", now " + l.price-now;
-                                    nav-name: "vb-sell-" + l.index;
-                                    nav-next: "vb-tag-" + l.index;
-                                    nav-up: l.index == 0 ? "vb-search" : "vb-sell-" + (l.index - 1);
-                                    nav-down: l.index == Stock.lines.length - 1 ? "" : "vb-sell-" + (l.index + 1);
-                                    edited(t) => { Stock.edit-line(l.index, "sell", t); }
-                                }
-                                if App.is-owner: Text { text: l.margin; font-size: Theme.fs-small; color: l.below ? Theme.danger : Theme.text-secondary; font-weight: l.below ? 600 : 400; overflow: elide; }
-                            }
-                            Td { text: l.total; width: 100px; horizontal-alignment: right; font-weight: 600; }
-                            IconButton { icon: Icons.x; label: "Remove " + l.name; y: 10px; clicked => { Stock.remove-line(l.index); } }
-                          }
-                          // How the pieces are tagged, chosen on purpose (the owner,
-                          // 2026-11-29: never by default, so no code is forgotten).
-                          HorizontalLayout {
-                            padding-left: Theme.s3;
-                            padding-right: Theme.s2;
-                            padding-bottom: Theme.s2;
-                            spacing: Theme.s3;
-                            height: Theme.control + Theme.s2;
-                            Text { text: "Tags"; width: 36px; font-size: Theme.fs-small; font-weight: 600; color: Theme.text-secondary; vertical-alignment: center; }
-                            Segmented {
-                                show-label: false;
-                                label: "How " + l.name + " is tagged";
-                                options: ["Our tag", "One code for all", "Code on each piece"];
-                                current: l.tag;
-                                property <int> shown: l.tag;
-                                changed shown => { self.current = self.shown; }
-                                nav-name: "vb-tag-" + l.index;
-                                nav-next: l.tag > 0 ? "vb-code-" + l.index : l.index == Stock.lines.length - 1 ? "vb-search" : "vb-qty-" + (l.index + 1);
-                                nav-up: "vb-sell-" + l.index;
-                                nav-down: l.index == Stock.lines.length - 1 ? "" : "vb-tag-" + (l.index + 1);
-                                changed(i) => { Stock.edit-line(l.index, "tag", i); }
-                                clicked-option(i) => { Stock.edit-line(l.index, "tag-click", i); }
-                            }
-                            if l.tag == 1: TextBox {
-                                width: 280px; height: 34px; y: 3px;
-                                text: l.one; placeholder-text: "Scan their barcode or QR code"; a11y-label: "Their barcode or QR code on " + l.name;
-                                nav-name: "vb-code-" + l.index;
-                                nav-next: l.index == Stock.lines.length - 1 ? "vb-search" : "vb-qty-" + (l.index + 1);
-                                proper: false;
-                                nav-up: "vb-tag-" + l.index;
-                                nav-down: l.index == Stock.lines.length - 1 ? "" : "vb-qty-" + (l.index + 1);
-                                edited(t) => { Stock.edit-line(l.index, "one", t); }
-                            }
-                            if l.tag == 2: VerticalLayout {
-                                alignment: center;
-                                Button { text: "Scan each piece · " + l.slots; nav-name: "vb-code-" + l.index; clicked => { Stock.open-pieces(l.index); } }
-                            }
-                            Text {
-                                text: l.problem != "" ? l.problem : l.tag < 0 ? "Choose one" : l.tag == 1 && l.wanted ? "Needed before it goes into stock" : "";
-                                horizontal-stretch: l.price-note == "" ? 1 : 0;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                font-size: Theme.fs-small;
-                                font-weight: 600;
-                                color: l.problem != "" ? Theme.danger : Theme.warning;
-                            }
-                            if l.price-note != "": Text {
-                                text: l.price-note;
-                                horizontal-stretch: 1;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                font-size: Theme.fs-small;
-                                font-weight: 600;
-                                color: Theme.info;
-                            }
-                          }
-                          // An item's sizes stay together; under the last, all of them.
-                          if l.item-total != "": HorizontalLayout {
-                            padding-left: Theme.s3;
-                            padding-right: Theme.s2;
-                            padding-bottom: Theme.s2;
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                height: 28px * Theme.scale;
-                                border-radius: Theme.radius;
-                                background: Theme.accent-soft;
-                                Text {
-                                    x: Theme.s3;
-                                    width: parent.width - 2 * Theme.s3;
-                                    text: l.item-total;
-                                    vertical-alignment: center;
-                                    horizontal-alignment: right;
-                                    overflow: elide;
-                                    font-size: Theme.fs-table;
-                                    font-weight: 700;
-                                    color: Theme.text-primary;
-                                }
-                            }
-                            Rectangle { width: 40px + Theme.s2; }
-                          }
-                          Divider { }
+                        for l in Stock.lines: VbLine {
+                            line: l;
+                            count: Stock.lines.length;
+                            wide: lines-panel.wide;
+                            show-cost: lines-panel.show-cost;
+                            show-margin: lines-panel.show-margin;
                         }
                     }
                 }
@@ -871,18 +1245,29 @@ export component StockEditPage inherits Rectangle {
         if Stock.file-error != "": Banner { kind: "danger"; text: Stock.file-error; }
         if Stock.error != "": Banner { kind: "danger"; text: Stock.error; }
         HorizontalLayout {
-            spacing: Theme.s4;
+            spacing: Theme.s3;
             // Their discount on the whole bill, in rupees or as a percentage, off the value
             // before GST (the user, 2026-12-06).
-            Field { label: "Bill discount"; placeholder: "500 or 2%"; text <=> Stock.bill-discount; width: 140px; edited => { Stock.edit-line(-1, "billdisc", self.text); } }
-            Field { label: "Round off ₹"; placeholder: "e.g. -0.40"; text <=> Stock.round-off; width: 140px; edited => { Stock.edit-line(-1, "round", self.text); } }
+            // Their names beside the boxes, so the row is no taller than its buttons.
+            HorizontalLayout {
+                spacing: Theme.s2;
+                horizontal-stretch: 0;
+                if root.foot-inline: FieldLabel { text: "Bill discount"; vertical-alignment: center; }
+                VerticalLayout { alignment: root.foot-inline ? LayoutAlignment.center : LayoutAlignment.end; Field { label: root.foot-inline ? "" : "Bill discount"; a11y-label: "Bill discount"; placeholder: "500 or 2%"; text <=> Stock.bill-discount; width: 104px * Theme.scale; edited => { Stock.edit-line(-1, "billdisc", self.text); } } }
+            }
+            HorizontalLayout {
+                spacing: Theme.s2;
+                horizontal-stretch: 0;
+                if root.foot-inline: FieldLabel { text: "Round off ₹"; vertical-alignment: center; }
+                VerticalLayout { alignment: root.foot-inline ? LayoutAlignment.center : LayoutAlignment.end; Field { label: root.foot-inline ? "" : "Round off ₹"; a11y-label: "Round off in rupees"; placeholder: "e.g. -0.40"; text <=> Stock.round-off; width: 104px * Theme.scale; edited => { Stock.edit-line(-1, "round", self.text); } } }
+            }
             Rectangle { horizontal-stretch: 1; }
             // The total quantity as big as the bill total, to check against their bill (the
             // user, 2026-12-06: it was missed in the small line). Nothing to add up before the
             // first item.
             if Stock.lines.length > 0: VerticalLayout {
                 alignment: end;
-                Text { text: (Stock.bill-off != "" ? "Discount on the bill " + Stock.bill-off + " · " : "") + "Before GST " + Stock.taxable + " · GST " + Stock.gst; font-size: Theme.fs-table; color: Theme.text-secondary; horizontal-alignment: right; wrap: word-wrap; }
+                Text { text: (Stock.lines.length == 1 ? "1 line · " : Stock.lines.length + " lines · ") + (Stock.bill-off != "" ? "Discount on the bill " + Stock.bill-off + " · " : "") + "Before GST " + Stock.taxable + " · GST " + Stock.gst; font-size: Theme.fs-table; color: Theme.text-secondary; horizontal-alignment: right; wrap: word-wrap; }
                 HorizontalLayout {
                     alignment: end;
                     spacing: Theme.s5;
@@ -890,14 +1275,16 @@ export component StockEditPage inherits Rectangle {
                     Text { text: "Bill total " + Stock.total; font-size: Theme.fs-section; font-weight: 700; color: Theme.text-primary; }
                 }
             }
-            VerticalLayout { alignment: end; Button { text: "Save draft"; has-icon: true; icon: Icons.save; clicked => { Stock.save-draft(); } } }
-            VerticalLayout { alignment: end; Button { text: "Check and add to stock"; kind: "primary"; large: true; has-icon: true; icon: Icons.check; enabled: Stock.lines.length > 0; clicked => {
-                if (Stock.supplier-no == "") {
-                    Stock.supplier-no-missing = true;
-                    supno.focus-input();
-                }
-                Stock.review();
-            } } }
+            if root.foot-one-row: VerticalLayout { alignment: end; Button { text: "Save draft"; has-icon: true; icon: Icons.save; clicked => { Stock.save-draft(); } } }
+            if root.foot-one-row: VerticalLayout { alignment: end; Button { text: "Check and add to stock"; kind: "primary"; large: true; has-icon: true; icon: Icons.check; enabled: Stock.lines.length > 0; clicked => { root.check(); } } }
+        }
+        // A narrower screen (Bigger text, a larger Screen size): the buttons on a row of their
+        // own, never cut off at the edge.
+        if !root.foot-one-row: HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s3;
+            Button { text: "Save draft"; has-icon: true; icon: Icons.save; clicked => { Stock.save-draft(); } }
+            Button { text: "Check and add to stock"; kind: "primary"; large: true; has-icon: true; icon: Icons.check; enabled: Stock.lines.length > 0; clicked => { root.check(); } }
         }
     }
 

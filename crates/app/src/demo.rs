@@ -3080,6 +3080,68 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 }
             }
         }
+        ("stock-new", "long") | ("stock-new", "longbig") | ("stock-new", "longend") => {
+            // A long vendor bill, as a paper one is typed in at the counter (the user,
+            // 2026-12-13: each line took too much height): fourteen sizes of three items, most
+            // with our tag, one with their one code, one with a code on each piece, two still
+            // to choose; a new selling price, a discount, and a cost above the safe price.
+            // "longbig": with Bigger text and buttons. "longend": the keyboard on the last line.
+            if extra == "longbig" {
+                ui.global::<crate::Theme>().set_scale(1.2);
+            }
+            let st = ui.global::<crate::Stock>();
+            st.invoke_new_bill();
+            st.set_vendor_index(0);
+            st.set_supplier_no("MAW-2612-114".into());
+            let rows: [(&str, &str, &str, &str, &str, &str, &str); 14] = [
+                ("kurti mustard", "M", "4", "520", "", "", "0"),
+                ("kurti mustard", "L", "6", "520", "", "", "0"),
+                ("kurti mustard", "XL", "2", "540", "", "", "0"),
+                ("kurti teal", "M", "4", "520", "", "1049", "0"),
+                ("kurti teal", "L", "6", "520", "", "", "0"),
+                ("kurti teal", "XL", "2", "540", "", "", "-"),
+                ("t-shirt black", "S", "3", "260", "", "", "0"),
+                ("t-shirt black", "M", "6", "260", "", "", "0"),
+                ("t-shirt black", "L", "6", "260", "5", "", "0"),
+                ("t-shirt black", "XL", "3", "280", "", "", "1"),
+                ("t-shirt navy", "M", "6", "260", "", "", "0"),
+                ("t-shirt navy", "L", "6", "690", "", "", "-"),
+                ("pant grey", "32", "4", "980", "", "", "0"),
+                ("pant grey", "34", "5", "980", "", "", "2"),
+            ];
+            for (n, (q, size, qty, rate, disc, sell, tag)) in rows.into_iter().enumerate() {
+                if let Some(v) = sized(ctx, q, size) {
+                    // "longend": the last line's quantity takes the keyboard as it is drawn, as
+                    // after Which sizes.
+                    if extra == "longend" && n == 13 {
+                        st.set_focus_qty(13);
+                    }
+                    st.invoke_add_item(v.variant_id as i32);
+                    let lines: Vec<crate::StockLine> = slint::Model::iter(&st.get_lines()).collect();
+                    let i = lines.iter().position(|l| l.detail.contains(&v.sku)).unwrap_or(0) as i32;
+                    st.invoke_edit_line(i, "qty".into(), qty.into());
+                    st.invoke_edit_line(i, "rate".into(), rate.into());
+                    if !disc.is_empty() {
+                        st.invoke_edit_line(i, "discount".into(), disc.into());
+                    }
+                    if !sell.is_empty() {
+                        st.invoke_edit_line(i, "sell".into(), sell.into());
+                    }
+                    if tag != "-" {
+                        st.invoke_edit_line(i, "tag".into(), tag.into());
+                    }
+                    if tag == "1" {
+                        st.invoke_edit_line(i, "one".into(), "8901000004417".into());
+                    }
+                }
+            }
+            if extra == "longend" {
+                // Drawn once, as a window on screen is at once, so the lines are there when it
+                // is brought into view (a picture draws nothing until it is taken).
+                let _ = ui.window().take_snapshot();
+                crate::stock::show_line(ctx, 13);
+            }
+        }
         ("stock-new", "newprice") | ("stock-new", "newpriceok") | ("products", "olderprice") | ("products", "editolder") | ("bill", "olderprice") | ("stock-new", "olderprice") | ("stock-new", "split") => {
             // A new selling price on the vendor bill (the user, 2026-12-06): the new pieces are
             // kept apart at it, with the MRP moved; the pieces in the shop stay at their price.

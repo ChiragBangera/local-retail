@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.13 |
+| Version | 0.14 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -490,9 +490,21 @@ possible.
 | Table row | 44 px | 36 px | Standard default for parents |
 | Navigation row | 40-44 px | Not applicable | Stable hit area |
 | Billing line | 48-56 px | 44 px | Accommodates variant and quantity |
+| Vendor bill line | Not applicable | 40 px row, 32 px boxes | A deliberate exception, below |
 
 WCAG's 24 x 24 px minimum target is a floor. Primary and repeated shop actions
 aim for 40-44 px while data tables may use compact rows with distinct targets.
+
+Vendor bill lines (2026-12-13, from the user: a long bill took too much height for
+each line, "it should show everything and be compact enough vertically and
+horizontally") are a table typed in from a paper bill, mostly with the keyboard: one
+40 px row a line, every box and figure in its own column, with 32 px boxes, below the
+compact 36 px on purpose. Text stays at the table sizes (14 px, notes 13 px), the boxes
+stay well above the 24 px floor, and Bigger text and Screen size scale the rows with
+everything else. Where the item column would be narrower than 200 px (Bigger text, a
+larger Screen size, Windows at 125% on a 1366 x 768 screen), the line takes a second
+row under the item instead of cutting anything off. Slint was not the limit: the old
+height was the screen's own layout (a 60 px row and a 48 px row of tag buttons).
 
 ### 7.4 Shape
 
@@ -605,7 +617,12 @@ Rules:
 - Buttons perform actions; links navigate.
 - Switches represent immediate binary settings.
 - Checkboxes select one or more independent choices.
-- Radio groups or segmented controls expose a small important option set.
+- Radio groups or segmented controls expose a small important option set. In a
+  line table where the same three-way choice repeats on every line, it is one box
+  that says the choice in words, changed with ← → as on the buttons and listed on a
+  click, with nothing chosen shown in amber with the warning icon (the vendor bill's
+  tags, 2026-12-13: three buttons on each line made it twice as tall and as busy as
+  the boxes).
 - Select menus handle larger option sets.
 - Numeric values use direct input; steppers support repeated small changes.
 - More/overflow contains low-frequency related commands, never the only path to
@@ -1010,6 +1027,7 @@ before the affected component or pilot is finalized.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-13 | 0.14 | Control dimensions (§7.3) and buttons (§8.1), from the user (a long vendor bill took too much height for each line): vendor bill lines are one 40 px row each with 32 px boxes, a deliberate exception, taking a second row only where the screen is too narrow; a three-way choice repeated on every line of a table is one box that says it in words, changed with ← → |
 | 2026-12-12 | 0.13 | Home (§4.3), from the user (customers at the counter could read the shop's figures): no takings, dues, or money totals on Home; each figure on its own page. The app opens on New bill after signing in, not on Home |
 | 2026-12-12 | 0.12 | Application shell (§4.1): a Tools group with the Barcode generator, a page of its own for printing QR code and barcode labels with any words, apart from the shop's stock |
 | 2026-12-10 | 0.11 | Keyboard and scanner (§8.6), from the user's father (Enter did not move on outside three screens; capitals only on product names): Enter moves on from every box on every screen and window, with stops at the main button and a box's own action; every box writes a capital at the start of each word, with its exceptions; tick boxes drawn by the app so Enter passes over them |

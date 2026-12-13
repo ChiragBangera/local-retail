@@ -65,6 +65,8 @@ export component Button inherits Rectangle {
     in property <string> kind: "secondary";
     in property <bool> enabled: true;
     in property <bool> large: false;
+    // As tall as a box in a table's line (32 px), for a button that belongs to one line.
+    in property <bool> compact: false;
     in property <string> shortcut;
     // Enter's move from the box before it stops here (Nav.next): the main button, or an
     // outlined one that is the box's own action (Save next to its box). Other outlined
@@ -85,7 +87,7 @@ export component Button inherits Rectangle {
         : (root.kind == "primary" || root.kind == "danger") ? Theme.on-accent
         : root.kind == "subtle" ? Theme.accent : Theme.text-primary;
 
-    min-height: root.large ? Theme.control-lg : Theme.control;
+    min-height: root.large ? Theme.control-lg : root.compact ? 32px * Theme.scale : Theme.control;
     min-width: max(root.min-height, layout.min-width);
     horizontal-stretch: 0;
     vertical-stretch: 0;
@@ -127,8 +129,8 @@ export component Button inherits Rectangle {
     }
 
     layout := HorizontalLayout {
-        padding-left: root.text == "" ? Theme.s2 : Theme.s4;
-        padding-right: root.text == "" ? Theme.s2 : Theme.s4;
+        padding-left: root.text == "" || root.compact ? Theme.s2 : Theme.s4;
+        padding-right: root.text == "" || root.compact ? Theme.s2 : Theme.s4;
         spacing: Theme.s2;
         alignment: center;
         if root.has-icon: Icon {
@@ -139,7 +141,7 @@ export component Button inherits Rectangle {
         if root.text != "": Text {
             text: root.text;
             color: root.fg;
-            font-size: Theme.fs-body;
+            font-size: root.compact ? Theme.fs-table : Theme.fs-body;
             font-weight: 600;
             vertical-alignment: center;
         }

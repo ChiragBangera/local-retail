@@ -394,6 +394,21 @@ fn add_sizes(c: &Shared, e: &Ed, all: bool) {
     let line = e.borrow().lines.iter().position(|l| l.variant_id == chosen[0]);
     s.set_focus_qty(line.map_or(-1, |i| i as i32));
     recompute(c, e, true);
+    if let Some(i) = line {
+        show_line(c, i);
+    }
+}
+
+/// Brings a line just drawn into view whole, with the rows under it, once they are laid out
+/// (its quantity took the keyboard as it was drawn).
+pub fn show_line(ctx: &Shared, i: usize) {
+    let c = ctx.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
+        let ui = c.ui();
+        let s = ui.global::<Stock>();
+        s.set_show_line(-1);
+        s.set_show_line(i as i32);
+    });
 }
 
 /// Opens Add product for an item not on the shop's products yet, from the vendor bill on
@@ -553,14 +568,16 @@ fn margin_text(ctx: &Shared, l: &Line, keep: Keep) -> (String, bool) {
 /// "Our cost ₹273" under the cost price: what one piece costs the shop, less their discount
 /// and with the GST it cannot claim back (the owner, 2026-11-29: 260 on the bill, 273 ours).
 /// Empty when it is the price typed, as for a shop that claims the GST and has no discount.
-/// The line's part of a discount on the whole bill is off it too.
-fn our_cost_text(ctx: &Shared, l: &Line, keep: Keep) -> String {
-    let Ok(rate) = Paise::parse(&l.rate) else { return String::new() };
+/// The line's part of a discount on the whole bill is off it too. With it, for the Our cost
+/// column (2026-12-13), "₹273": the price typed when it is the same, empty while none is typed.
+fn our_cost_texts(ctx: &Shared, l: &Line, keep: Keep) -> (String, String) {
+    let Ok(rate) = Paise::parse(&l.rate) else { return (String::new(), String::new()) };
     let discount = pct_to_bps(&l.discount).unwrap_or(0);
     let gst = pct_to_bps(&l.gst).unwrap_or(0);
     match ctx.store.borrow().bill_line_margin(l.variant_id, kept_rate(rate, keep), discount, gst, Paise::ZERO) {
-        Ok(m) if m.cost != rate => format!("Our cost {}", fmt::money_short(m.cost)),
-        _ => String::new(),
+        Ok(m) if m.cost != rate => (format!("Our cost {}", fmt::money_short(m.cost)), fmt::money_short(m.cost).to_string()),
+        Ok(_) => (String::new(), fmt::money_short(rate).to_string()),
+        Err(_) => (String::new(), String::new()),
     }
 }
 
@@ -635,8 +652,10 @@ fn price_sentence(ctx: &Shared, l: &Line) -> Option<String> {
 }
 
 /// "All sizes of Brief: 18 pieces · ₹12,340.00" under the last line of each item with two
-/// or more lines on the bill (the user, 2026-12-06), "" on the others.
-fn item_totals(lines: &[Line], totals: &[Option<Paise>]) -> Vec<String> {
+/// or more lines on the bill (the user, 2026-12-06), "" on the others; with its pieces ("18
+/// pieces") and money ("₹12,340.00") apart, the money to stand under the Line total column
+/// (2026-12-13).
+fn item_totals(lines: &[Line], totals: &[Option<Paise>]) -> Vec<ItemTotal> {
     lines
         .iter()
         .enumerate()
@@ -644,29 +663,53 @@ fn item_totals(lines: &[Line], totals: &[Option<Paise>]) -> Vec<String> {
             let last = lines.get(i + 1).is_none_or(|n| n.product_id != l.product_id);
             let of: Vec<usize> = (0..lines.len()).filter(|&j| lines[j].product_id == l.product_id).collect();
             if !last || of.len() < 2 {
-                return String::new();
+                return ItemTotal::default();
             }
             let pieces: Qty = of.iter().filter_map(|&j| Qty::parse(&lines[j].qty).ok()).sum();
             let money: Option<Paise> = of.iter().try_fold(Paise::ZERO, |a, &j| totals.get(j).copied().flatten().map(|t| a + t));
-            let pieces = match pieces.to_string() {
+            let qty = match pieces.to_string() {
                 n if n == "1" => "1 piece".to_string(),
                 n if n.contains('.') => format!("quantity {n}"),
                 n => format!("{n} pieces"),
             };
             match money {
-                Some(m) => format!("All sizes of {}: {pieces} · {}", l.name, fmt::money(m)),
-                None => format!("All sizes of {}: {pieces}", l.name),
+                Some(m) => ItemTotal { text: format!("All sizes of {}: {qty} · {}", l.name, fmt::money(m)), qty, money: fmt::money(m).to_string() },
+                None => ItemTotal { text: format!("All sizes of {}: {qty}", l.name), qty, money: "–".into() },
             }
         })
         .collect()
 }
 
+/// An item's sizes added up, under the last of them.
+#[derive(Default)]
+struct ItemTotal {
+    text: String,
+    qty: String,
+    money: String,
+}
+
+/// The line's size ("M") and the rest of what tells it apart ("MUSTARD · DEMO-MUS-M"), so the
+/// size can stand out on a long bill of one item's sizes (2026-12-13).
+fn size_and_more(detail: &str) -> (String, String) {
+    match detail.strip_prefix("Size ") {
+        Some(rest) => match rest.split_once(" · ") {
+            Some((size, more)) => (size.to_string(), more.to_string()),
+            None => (rest.to_string(), String::new()),
+        },
+        None => (String::new(), detail.to_string()),
+    }
+}
+
 fn line_row(ctx: &Shared, i: usize, l: &Line, total: Option<Paise>, keep: Keep) -> StockLine {
     let (margin, below) = margin_text(ctx, l, keep);
+    let (our_cost, our_cost_short) = our_cost_texts(ctx, l, keep);
+    let (size, more) = size_and_more(&l.detail);
     StockLine {
         index: i as i32,
         name: l.name.clone().into(),
         detail: l.detail.clone().into(),
+        size: size.into(),
+        more: more.into(),
         qty: l.qty.clone().into(),
         rate: l.rate.clone().into(),
         discount: l.discount.clone().into(),
@@ -675,8 +718,10 @@ fn line_row(ctx: &Shared, i: usize, l: &Line, total: Option<Paise>, keep: Keep) 
         sell: l.sell.clone().into(),
         price_now: l.price_now.to_plain().trim_end_matches(".00").into(),
         code: l.code.clone().into(),
+        margin_short: margin.trim_end_matches(" margin").into(),
         margin: margin.into(),
-        our_cost: our_cost_text(ctx, l, keep).into(),
+        our_cost: our_cost.into(),
+        our_cost_short: our_cost_short.into(),
         below,
         tag: l.tagging.index(),
         one: l.one.clone().into(),
@@ -685,6 +730,8 @@ fn line_row(ctx: &Shared, i: usize, l: &Line, total: Option<Paise>, keep: Keep) 
         slots: l.slots_text().into(),
         price_note: price_note(l).into(),
         item_total: Default::default(),
+        item_qty: Default::default(),
+        item_money: Default::default(),
     }
 }
 
@@ -706,21 +753,23 @@ fn recompute(ctx: &Shared, ed: &Ed, rebuild: bool) {
     let keep = keeps(&result, e.lines.len());
     let items = item_totals(&e.lines, &totals);
     if rebuild {
-        e.model.set_vec(e.lines.iter().enumerate().map(|(i, l)| StockLine { item_total: items[i].clone().into(), ..line_row(ctx, i, l, totals[i], keep[i]) }).collect::<Vec<_>>());
+        e.model.set_vec(e.lines.iter().enumerate().map(|(i, l)| StockLine { item_total: items[i].text.clone().into(), item_qty: items[i].qty.clone().into(), item_money: items[i].money.clone().into(), ..line_row(ctx, i, l, totals[i], keep[i]) }).collect::<Vec<_>>());
         s.set_lines(e.model.clone().into());
     } else {
         for (i, t) in totals.iter().enumerate() {
             if let Some(mut row) = e.model.row_data(i) {
                 let text = t.map(fmt::money).unwrap_or_else(|| "–".into());
                 let (margin, below) = margin_text(ctx, &e.lines[i], keep[i]);
-                let our_cost = our_cost_text(ctx, &e.lines[i], keep[i]);
+                let (our_cost, our_cost_short) = our_cost_texts(ctx, &e.lines[i], keep[i]);
                 let problem = barcode_problem(ctx, &e.lines[i]);
                 let wanted = e.lines[i].tag_wanted(i + 1).is_some();
                 let note = price_note(&e.lines[i]);
-                if row.price_note != note || row.item_total != items[i] || row.total != text || row.margin != margin || row.our_cost != our_cost || row.below != below || row.slots != e.lines[i].slots_text() || row.tag != e.lines[i].tagging.index() || row.gst != e.lines[i].gst || row.one != e.lines[i].one || row.problem != problem || row.wanted != wanted {
+                if row.price_note != note || row.item_total != items[i].text || row.item_qty != items[i].qty || row.item_money != items[i].money || row.our_cost_short != our_cost_short || row.total != text || row.margin != margin || row.our_cost != our_cost || row.below != below || row.slots != e.lines[i].slots_text() || row.tag != e.lines[i].tagging.index() || row.gst != e.lines[i].gst || row.one != e.lines[i].one || row.problem != problem || row.wanted != wanted {
                     row.total = text;
+                    row.margin_short = margin.trim_end_matches(" margin").into();
                     row.margin = margin.into();
                     row.our_cost = our_cost.into();
+                    row.our_cost_short = our_cost_short.into();
                     row.below = below;
                     row.sell = e.lines[i].sell.clone().into();
                     row.code = e.lines[i].code.clone().into();
@@ -736,12 +785,18 @@ fn recompute(ctx: &Shared, ed: &Ed, rebuild: bool) {
                     row.problem = problem.into();
                     row.wanted = wanted;
                     row.price_note = note.into();
-                    row.item_total = items[i].clone().into();
+                    row.item_total = items[i].text.clone().into();
+                    row.item_qty = items[i].qty.clone().into();
+                    row.item_money = items[i].money.clone().into();
                     e.model.set_row_data(i, row);
                 }
             }
         }
     }
+    // Our cost has a column of its own where it says something: always for a shop that cannot
+    // claim the vendor's GST, otherwise once a discount makes it differ (2026-12-13).
+    let composition = !ctx.store.borrow().company().map(|x| x.scheme.charges_gst()).unwrap_or(true);
+    s.set_our_cost_col(composition || slint::Model::iter(&*e.model).any(|r| !r.our_cost.is_empty()));
     match result {
         Ok((_, t)) => {
             s.set_bill_off(if t.bill_discount.is_zero() { "".into() } else { fmt::money(t.bill_discount) });
