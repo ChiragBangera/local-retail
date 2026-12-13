@@ -2418,6 +2418,7 @@ fn run(c: &Shared) -> Vec<String> {
     clearance_sale(c, &mut f);
     party_import(c, &mut f);
     second_backup(c, &mut f);
+    cloud_backup(c, &mut f);
     opening_balances(c, &mut f);
     tag_design(c, &m, &mut f);
     shelf_entry(c, &m, &mut f);
@@ -3566,6 +3567,73 @@ fn second_backup(c: &Shared, f: &mut Vec<String>) {
     a.invoke_backup_now();
     check(a.get_b_second_dir().is_empty() && copies(c) == 2, "after removing it, backups go only to the main folder", f);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cloud backup (PRD §20.2, B1): turned on only with the key typed back from the slip (a
+/// wrong key refused), every backup then leaves a locked copy that only that key opens, the
+/// key check works, the folder keeps only the newest copies, a locked copy restores through
+/// the usual restore window, and turning it off stops the copies and keeps those there.
+fn cloud_backup(c: &Shared, f: &mut Vec<String>) {
+    eprintln!("selftest: cloud backup");
+    let ui = c.ui();
+    let cl = ui.global::<crate::Cloud>();
+    let a = ui.global::<crate::Admin>();
+    let base = std::env::temp_dir().join("lr-selftest-cloud");
+    let dir = base.join("Local Retail backups");
+    let _ = std::fs::remove_dir_all(&base);
+    go(c, "backup");
+    check(!cl.get_on(), "cloud backup starts off", f);
+    cl.invoke_turn_on();
+    check(cl.get_setup_open() && cl.get_places().row_count() == 2 && !cl.get_setup_dir().is_empty(), "Turn on cloud backup… lists the OneDrive and Google Drive folders and picks the first", f);
+    cl.set_setup_dir(dir.display().to_string().into());
+    let key = cl.get_key_text().to_string();
+    check(key.starts_with("AGE-SECRET-KEY-PQ-1\n") && key.lines().count() == 4, &format!("the key is shown in groups to print ({} lines)", key.lines().count()), f);
+    cl.set_typed("AGE-SECRET-KEY-PQ-1QQQQ".into());
+    cl.invoke_confirm_setup();
+    check(cl.get_setup_open() && !cl.get_setup_error().is_empty() && c.store.borrow().cloud_backup().ok().flatten().is_none(), "a wrong key typed back is refused and nothing is turned on", f);
+    cl.set_typed(key.to_lowercase().into());
+    cl.invoke_confirm_setup();
+    let copies = |c: &Shared| c.store.borrow().backups(200).map(|b| b.iter().filter(|x| x.cloud && x.verified).count()).unwrap_or_default();
+    let files = |d: &std::path::Path| std::fs::read_dir(d).map(|r| r.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".sqlite3.gz.age")).count()).unwrap_or(0);
+    check(
+        !cl.get_setup_open() && cl.get_key_text().is_empty() && cl.get_on() && copies(c) == 1 && files(&dir) == 1 && cl.get_note().starts_with("Last locked copy today at"),
+        &format!("the key typed back turns it on, the window forgets the key, and a checked locked copy is made at once ({} copies, {} files, {})", copies(c), files(&dir), cl.get_note()),
+        f,
+    );
+    a.invoke_backup_now();
+    check(copies(c) == 2 && files(&dir) == 2, "Back up now leaves a locked copy too", f);
+
+    cl.invoke_check_key();
+    check(cl.get_key_open() && cl.get_key_mode() == "check", "Check my recovery key… opens", f);
+    cl.set_key_typed(retail_store::cloud::new_key().secret.into());
+    cl.invoke_confirm_key();
+    check(cl.get_key_done().is_empty() && cl.get_key_error().contains("not the key"), "another key is refused", f);
+    cl.set_key_typed(key.clone().into());
+    cl.invoke_confirm_key();
+    check(cl.get_key_done().contains("opened the newest locked copy whole") && cl.get_key_typed().is_empty(), "the printed key opens the newest copy whole", f);
+    cl.invoke_close_key();
+
+    cl.set_keep("1".into());
+    cl.invoke_save_keep();
+    a.invoke_backup_now();
+    check(files(&dir) == 1, &format!("with one copy kept, older locked copies are deleted ({} files)", files(&dir)), f);
+
+    let newest = c.store.borrow().last_cloud_backup().ok().flatten().map(|b| std::path::PathBuf::from(b.path)).unwrap_or_default();
+    crate::cloud::open_for_restore(c, &newest);
+    cl.set_key_typed(key.clone().into());
+    cl.invoke_confirm_key();
+    check(
+        !cl.get_key_open() && a.get_restore_open() && a.get_restore_error().is_empty() && a.get_restore_file().ends_with(".sqlite3.gz.age"),
+        "a locked copy opens with the key into the restore window, checked",
+        f,
+    );
+    a.set_restore_open(false);
+    crate::cloud::forget_opened();
+
+    cl.invoke_confirm_off();
+    a.invoke_backup_now();
+    check(!cl.get_on() && files(&dir) == 1, "turned off: no more locked copies, and those there stay", f);
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// Customers and vendors from a spreadsheet (PRD §20.1): a bad row stops the import with

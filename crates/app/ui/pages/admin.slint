@@ -12,6 +12,7 @@ import { App, ListRow } from "../state.slint";
 import { ListTable } from "people.slint";
 import { SearchRow } from "bill.slint";
 import { Stock, VendorBillDialog, FileChip, BillFileRow } from "stock.slint";
+import { Cloud, CloudPanel, CloudSetupDialog, CloudKeyDialog, CloudOffDialog } from "cloud.slint";
 
 // One detail a report keeps (PRD §19.5): brand Biba, size M. `cut` is its place on the Group
 // by menu (ItemCut::menu), `key` the store's group key, `label` what its chip says ("Brand:
@@ -982,6 +983,7 @@ export component BackupPage inherits Rectangle {
                 }
             }
         }
+        CloudPanel { }
         SectionTitle { text: "Recent backups"; }
         ListTable {
             vertical-stretch: 1;
@@ -1013,6 +1015,9 @@ export component BackupPage inherits Rectangle {
             Button { text: "Restore backup"; kind: "danger"; clicked => { Admin.confirm-restore(); } }
         }
     }
+    if Cloud.setup-open: CloudSetupDialog { }
+    if Cloud.key-open: CloudKeyDialog { }
+    if Cloud.off-open: CloudOffDialog { }
 }
 
 // Settings (UI foundation §5.7, §6.3): the sections on the left, one section at a time on

@@ -910,6 +910,40 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             };
             crate::people::check_party_text(ctx, k, text.to_string());
         }
+        ("backup", "cloud") | ("backup", "cloudsetup") | ("backup", "cloudnewkey") | ("backup", "cloudcheck") | ("backup", "cloudbehind") | ("backup", "cloudoff") | ("home", "cloudkey") => {
+            // Cloud backup (PRD §20.2, B1): on, with a locked copy in a made-up OneDrive folder;
+            // the window that turns it on; the key check that worked; a copy ten days behind
+            // and a key not checked for four months; and asking before turning it off.
+            let owner = ctx.actor();
+            let dir = std::env::temp_dir().join("local-retail-demo").join("OneDrive").join("Local Retail backups");
+            let _ = std::fs::remove_dir_all(&dir);
+            if extra == "cloudsetup" {
+                crate::ctx::go(ctx, page);
+                crate::cloud::open_setup(ctx, false);
+            } else {
+                let _ = std::fs::create_dir_all(&dir);
+                let key = retail_store::cloud::new_key();
+                let _ = ctx.store.borrow_mut().turn_on_cloud_backup(&owner, &dir, &key.secret, &key.lock);
+                let main = crate::admin::demo_backup_dir(ctx);
+                let made = ctx.store.borrow_mut().backup_now(&main, "manual");
+                if let Ok(b) = made {
+                    crate::cloud::copy_after(ctx, &b, false, crate::cloud::When::Now);
+                }
+                if extra == "cloudbehind" || extra == "cloudkey" {
+                    let c = ctx.store.borrow();
+                    let _ = c.conn().execute("UPDATE backups SET at = datetime(at, '-10 days') WHERE place = 'cloud'", []);
+                    let _ = c.conn().execute("UPDATE settings SET value = date(value, '-120 days') WHERE key IN ('backup.cloud_key_made', 'backup.cloud_key_checked')", []);
+                    let _ = c.conn().execute("INSERT INTO backups(at, kind, path, size_bytes, verified, error, place) VALUES (datetime('now', '-2 days'), 'automatic', '', 0, 0, 'the cloud folder is not there (is OneDrive or Google Drive still on this computer?)', 'cloud')", []);
+                }
+                crate::ctx::go(ctx, page);
+                match extra {
+                    "cloudnewkey" => crate::cloud::open_setup(ctx, true),
+                    "cloudcheck" => crate::cloud::demo_checked(ctx),
+                    "cloudoff" => ui.global::<crate::Cloud>().set_off_open(true),
+                    _ => {}
+                }
+            }
+        }
         ("backup", "second") | ("backup", "behind") | ("home", "behind") => {
             // A second backup folder with a checked copy, or one whose last copy is ten days old.
             let dir = std::env::temp_dir().join("local-retail-demo").join("pen-drive");

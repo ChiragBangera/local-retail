@@ -11,6 +11,7 @@ mod bill;
 mod bill_files;
 mod budget;
 mod campaigns;
+mod cloud;
 mod combo_plan;
 mod compare;
 mod count;

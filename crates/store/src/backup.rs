@@ -23,12 +23,14 @@ pub struct BackupRecord {
     pub error: String,
     /// A copy in the second backup folder.
     pub second: bool,
+    /// A locked copy in the cloud folder ([`crate::cloud`]).
+    pub cloud: bool,
 }
 
 const COLUMNS: &str = "at, kind, path, size_bytes, verified, error, place";
 
 fn record(r: &rusqlite::Row) -> rusqlite::Result<BackupRecord> {
-    Ok(BackupRecord { at: r.get(0)?, kind: r.get(1)?, path: r.get(2)?, size_bytes: r.get(3)?, verified: r.get(4)?, error: r.get(5)?, second: r.get::<_, String>(6)? == "second" })
+    Ok(BackupRecord { at: r.get(0)?, kind: r.get(1)?, path: r.get(2)?, size_bytes: r.get(3)?, verified: r.get(4)?, error: r.get(5)?, second: r.get::<_, String>(6)? == "second", cloud: r.get::<_, String>(6)? == "cloud" })
 }
 
 /// Where a backup goes: `LocalRetail-YYYYMMDD-HHMMSS.sqlite3` in `dir`, or with `-2`, `-3`
@@ -108,15 +110,16 @@ impl Store {
             verified: result.is_ok(),
             error: result.err().unwrap_or_default(),
             second: false,
+            cloud: false,
         };
         self.record_backup(&rec)?;
         Ok(rec)
     }
 
-    fn record_backup(&self, rec: &BackupRecord) -> StoreResult<()> {
+    pub(crate) fn record_backup(&self, rec: &BackupRecord) -> StoreResult<()> {
         self.conn().execute(
             "INSERT INTO backups(at, kind, path, size_bytes, verified, error, place) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![rec.at, rec.kind, rec.path, rec.size_bytes, rec.verified, rec.error, if rec.second { "second" } else { "main" }],
+            params![rec.at, rec.kind, rec.path, rec.size_bytes, rec.verified, rec.error, if rec.cloud { "cloud" } else if rec.second { "second" } else { "main" }],
         )?;
         Ok(())
     }
@@ -172,9 +175,15 @@ impl Store {
             verified: result.is_ok(),
             error: result.err().unwrap_or_default(),
             second: true,
+            cloud: false,
         };
         self.record_backup(&copy)?;
         Ok(copy)
+    }
+
+    /// The newest checked copy in the cloud folder.
+    pub fn last_cloud_backup(&self) -> StoreResult<Option<BackupRecord>> {
+        Ok(self.conn().query_row(&format!("SELECT {COLUMNS} FROM backups WHERE verified = 1 AND place = 'cloud' ORDER BY id DESC LIMIT 1"), [], record).optional()?)
     }
 
     /// The newest checked copy in the second folder.

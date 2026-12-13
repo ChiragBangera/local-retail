@@ -16,6 +16,7 @@ pub mod catalog;
 pub mod claims;
 pub mod clock;
 pub mod closing;
+pub mod cloud;
 pub mod combos;
 pub mod credit;
 pub mod credits;

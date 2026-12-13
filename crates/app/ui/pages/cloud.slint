@@ -1,0 +1,344 @@
+// Cloud backup (PRD §20.2, §24 Phase 5 B1): a locked copy of every backup in a folder the
+// shop's OneDrive or Google Drive keeps in the cloud. Only the recovery key, printed once and
+// kept at home, opens a copy; this computer keeps only the half that locks.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Button, Field, FieldLabel, Banner, Muted, Icons, Icon, Dialog, Panel } from "../components.slint";
+import { App } from "../state.slint";
+
+// A cloud folder found on this computer: "OneDrive" and where its backups would go.
+export struct CloudPlace {
+    label: string,
+    path: string,
+}
+
+export global Cloud {
+    // The Backup page.
+    in property <bool> on;
+    in property <string> dir;
+    // The last locked copy, or why there is none; `ok` false shows it as a warning.
+    in property <string> note;
+    in property <bool> ok: true;
+    // When the key was made and last checked; `key-due` asks for a check.
+    in property <string> key-note;
+    in property <bool> key-due;
+    in-out property <string> keep;
+    callback turn-on();
+    callback change-dir();
+    callback new-key();
+    callback check-key();
+    callback restore();
+    callback save-keep();
+
+    // The window that turns it on, or makes a new key.
+    in-out property <bool> setup-open;
+    in property <bool> setup-new-key;
+    in property <[CloudPlace]> places;
+    in property <bool> places-looked;
+    in property <string> setup-dir;
+    // A folder chosen with Choose another folder…, not one of the places found.
+    in property <bool> setup-custom;
+    in property <image> key-qr;
+    // The key as the slip prints it, one group of lines.
+    in property <string> key-text;
+    in-out property <string> typed;
+    in property <string> setup-error;
+    in property <bool> setup-busy;
+    callback pick-place(int);
+    callback choose-other();
+    callback print-key();
+    callback confirm-setup();
+    callback close-setup();
+
+    // The window that checks the key, or opens a locked copy to restore.
+    in-out property <bool> key-open;
+    // "check" or "restore".
+    in property <string> key-mode;
+    in property <string> key-file;
+    in-out property <string> key-typed;
+    in property <string> key-error;
+    in property <bool> key-busy;
+    in property <string> key-done;
+    callback confirm-key();
+    callback print-again();
+    callback close-key();
+
+    // Asking before turning it off.
+    in-out property <bool> off-open;
+    callback confirm-off();
+}
+
+// The Backup page's part for cloud backup.
+export component CloudPanel inherits Panel {
+    VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s3;
+        if !Cloud.on: HorizontalLayout {
+            spacing: Theme.s3;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Theme.s1;
+                FieldLabel { text: "Cloud backup"; }
+                Muted { text: "Keeps a locked copy of every backup in your OneDrive or Google Drive, so a fire, a theft, or a broken computer cannot take your backups. Only a recovery key you print and keep at home opens it: not Microsoft, not Google, not this computer."; }
+            }
+            if App.is-owner: VerticalLayout {
+                alignment: start;
+                Button { text: "Turn on cloud backup…"; has-icon: true; icon: Icons.lock; clicked => { Cloud.turn-on(); } }
+            }
+        }
+        if Cloud.on: HorizontalLayout {
+            spacing: Theme.s3;
+            Field {
+                label: "Cloud backup folder (locked copies)";
+                text: Cloud.dir;
+                horizontal-stretch: 1;
+                read-only: true;
+                help: Cloud.ok ? Cloud.note : "";
+            }
+            Field {
+                label: "Copies kept";
+                a11y-label: "Locked copies the cloud folder keeps";
+                width: 104px * Theme.scale;
+                text <=> Cloud.keep;
+                input-type: number;
+                enabled: App.is-owner;
+                accepted => { Cloud.save-keep(); }
+            }
+            if App.is-owner: VerticalLayout { alignment: start; padding-top: 22px; Button { text: "Change folder"; clicked => { Cloud.change-dir(); } } }
+        }
+        if Cloud.on && !Cloud.ok: Banner { kind: "warning"; text: Cloud.note; }
+        if Cloud.on: HorizontalLayout {
+            spacing: Theme.s3;
+            if App.is-owner: Button { text: "Check my recovery key…"; has-icon: true; icon: Icons.key; kind: Cloud.key-due ? "primary" : "secondary"; clicked => { Cloud.check-key(); } }
+            Muted { text: Cloud.key-note; horizontal-stretch: 1; vertical-alignment: center; color: Cloud.key-due ? Theme.text-primary : Theme.text-secondary; font-weight: Cloud.key-due ? 600 : 400; }
+            if App.is-owner: Button { text: "Restore from the cloud folder…"; kind: "subtle"; clicked => { Cloud.restore(); } }
+            if App.is-owner: Button { text: "New recovery key…"; kind: "subtle"; clicked => { Cloud.new-key(); } }
+            if App.is-owner: Button { text: "Turn off"; kind: "subtle"; clicked => { Cloud.off-open = true; } }
+        }
+    }
+}
+
+// A cloud folder found on this computer, to choose with a click, Space, or Enter.
+component PlaceRow inherits Rectangle {
+    in property <string> label;
+    in property <string> path;
+    in property <bool> chosen;
+    callback clicked();
+    min-height: 44px * Theme.scale;
+    border-radius: Theme.radius;
+    border-width: root.chosen || fs.has-focus ? 2px : Theme.border-width;
+    border-color: root.chosen || fs.has-focus ? Theme.accent : Theme.border;
+    background: root.chosen ? Theme.accent-soft : ta.has-hover ? Theme.surface-hover : Theme.surface;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.label + ", " + root.path + (root.chosen ? ", chosen" : "");
+    accessible-action-default => { root.clicked(); }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { fs.focus(); root.clicked(); } }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s2;
+        Rectangle {
+            width: Theme.icon;
+            Icon { source: Icons.check; colorize: Theme.accent; visible: root.chosen; }
+        }
+        Text { text: root.label; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; }
+        Text { text: root.path; font-size: Theme.fs-table; color: Theme.text-secondary; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+    }
+}
+
+// One of the three steps in the window that turns cloud backup on.
+component Step inherits HorizontalLayout {
+    in property <string> number;
+    in property <string> title;
+    spacing: Theme.s2;
+    Rectangle {
+        width: 24px * Theme.scale;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.accent-soft;
+        Text { text: root.number; font-size: Theme.fs-table; font-weight: 700; color: Theme.accent; }
+    }
+    Text { text: root.title; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+}
+
+// The key written out, as on the slip.
+component KeyText inherits Rectangle {
+    in property <string> text;
+    background: Theme.surface-sunken;
+    border-radius: Theme.radius;
+    border-width: Theme.border-width;
+    border-color: Theme.border;
+    VerticalLayout {
+        padding: Theme.s3;
+        Text {
+            text: root.text;
+            font-size: Theme.fs-sub;
+            font-weight: 700;
+            letter-spacing: 1px;
+            color: Theme.text-primary;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Recovery key " + root.text;
+        }
+    }
+}
+
+export component CloudSetupDialog inherits Dialog {
+    title: Cloud.setup-new-key ? "Make a new recovery key" : "Turn on cloud backup";
+    dialog-width: 700px;
+    close => { Cloud.close-setup(); }
+    // The steps scroll when the window is short (Bigger text, Windows at 125%), so the buttons
+    // below always show: the title, the buttons, and the window's edges take about 200 px.
+    sv := ScrollView {
+        height: min(steps.preferred-height, max(160px, root.height - 32px - 200px * Theme.scale));
+        steps := VerticalLayout {
+            width: sv.visible-width;
+            // Room for the scroll bar, which is drawn over the content.
+            padding-right: Theme.s3;
+            spacing: Theme.s4;
+            if Cloud.setup-new-key: Muted { text: "For a lost or worn slip. Copies made from now on open with the new key. Keep the old slip if you still have it: it opens the older copies until they are replaced."; }
+            if !Cloud.setup-new-key: VerticalLayout {
+                spacing: Theme.s2;
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    Step { number: "1"; title: "Where the locked copies go"; }
+                    Button { text: "Choose another folder…"; kind: "subtle"; clicked => { Cloud.choose-other(); } }
+                }
+                if Cloud.places-looked && Cloud.places.length == 0: Muted { text: "No OneDrive or Google Drive folder was found on this computer. Sign in to OneDrive (it comes with Windows) or install Google Drive for desktop, then choose its folder here."; }
+                for place[i] in Cloud.places: PlaceRow {
+                    label: place.label;
+                    path: place.path;
+                    chosen: !Cloud.setup-custom && Cloud.setup-dir == place.path;
+                    clicked => { Cloud.pick-place(i); }
+                }
+                if Cloud.setup-custom: PlaceRow { label: "Chosen"; path: Cloud.setup-dir; chosen: true; }
+            }
+            VerticalLayout {
+                spacing: Theme.s2;
+                Step { number: Cloud.setup-new-key ? "1" : "2"; title: "Print the recovery key"; }
+                HorizontalLayout {
+                    spacing: Theme.s4;
+                    VerticalLayout {
+                        alignment: start;
+                        Rectangle {
+                            width: 132px;
+                            height: 132px;
+                            background: white;
+                            border-radius: Theme.radius;
+                            Image { source: Cloud.key-qr; width: 124px; height: 124px; image-rendering: pixelated; accessible-role: AccessibleRole.image; accessible-label: "The recovery key as a QR code"; }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: Theme.s2;
+                        horizontal-stretch: 1;
+                        KeyText { text: Cloud.key-text; }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                text: "Print on the bill printer";
+                                has-icon: true;
+                                icon: Icons.printer;
+                                // Then on to step 3, ready for the scanner.
+                                clicked => {
+                                    Cloud.print-key();
+                                    sv.viewport-y = min(0px, sv.visible-height - steps.preferred-height);
+                                    key-box.focus-input();
+                                }
+                            }
+                        }
+                    }
+                }
+                Muted { text: "Keep the slip at home, away from this computer. Nobody can open the locked copies without it, not even you. The app cannot show this key again."; }
+            }
+            VerticalLayout {
+                spacing: Theme.s2;
+                Step { number: Cloud.setup-new-key ? "2" : "3"; title: "Check the slip"; }
+                key-box := Field {
+                    label: "Scan the QR on the printed slip, or type the key";
+                    text <=> Cloud.typed;
+                    caps: true;
+                    proper: false;
+                    placeholder: "AGE-SECRET-KEY-PQ-1…";
+                    accepted => { Cloud.confirm-setup(); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        // Beside the buttons, so it shows even when step 3 is scrolled out of view.
+        Text {
+            text: Cloud.setup-busy ? "Making the first locked copy…" : Cloud.setup-error;
+            color: Cloud.setup-busy ? Theme.text-secondary : Theme.danger;
+            font-size: Theme.fs-table;
+            font-weight: Cloud.setup-busy ? 400 : 600;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Button { text: "Cancel"; kind: "subtle"; clicked => { Cloud.close-setup(); } }
+        Button {
+            text: Cloud.setup-new-key ? "Use the new key" : "Turn on cloud backup";
+            kind: "primary";
+            enabled: !Cloud.setup-busy;
+            clicked => { Cloud.confirm-setup(); }
+        }
+    }
+}
+
+export component CloudKeyDialog inherits Dialog {
+    title: Cloud.key-mode == "check" ? "Check your recovery key" : "Open a locked copy";
+    dialog-width: 600px;
+    close => { Cloud.close-key(); }
+    Muted {
+        text: Cloud.key-mode == "check"
+            ? "Scan the QR on the recovery key slip, or type the key. The app opens the newest locked copy to show the key works, and changes nothing."
+            : "This copy is locked. Scan the QR on the recovery key slip, or type the key, to open it. Then you choose whether to restore it.";
+    }
+    if Cloud.key-file != "": Text { text: Cloud.key-file; wrap: word-wrap; font-size: Theme.fs-table; color: Theme.text-secondary; }
+    if Cloud.key-done == "": Field {
+        label: "Recovery key";
+        text <=> Cloud.key-typed;
+        caps: true;
+        proper: false;
+        placeholder: "AGE-SECRET-KEY-PQ-1…";
+        accepted => { Cloud.confirm-key(); }
+    }
+    if Cloud.key-busy: Muted { text: "Opening the copy…"; }
+    if Cloud.key-error != "": Banner { kind: "danger"; text: Cloud.key-error; }
+    if Cloud.key-done != "": Banner { kind: "success"; title: "The key works"; text: Cloud.key-done; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        if Cloud.key-done != "": Button { text: "Print the key again"; has-icon: true; icon: Icons.printer; kind: "subtle"; clicked => { Cloud.print-again(); } }
+        Button { text: Cloud.key-done != "" ? "Done" : "Cancel"; kind: Cloud.key-done != "" ? "primary" : "subtle"; clicked => { Cloud.close-key(); } }
+        if Cloud.key-done == "": Button {
+            text: Cloud.key-mode == "check" ? "Check the key" : "Open the copy";
+            kind: "primary";
+            enabled: !Cloud.key-busy;
+            clicked => { Cloud.confirm-key(); }
+        }
+    }
+}
+
+export component CloudOffDialog inherits Dialog {
+    title: "Turn off cloud backup?";
+    dialog-width: 520px;
+    close => { Cloud.off-open = false; }
+    Muted { text: "New backups stay on this computer (and the second folder) only. The locked copies already in the cloud folder stay there, and your printed key still opens them. Turning cloud backup on again makes a new key."; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Keep it on"; kind: "subtle"; clicked => { Cloud.off-open = false; } }
+        Button { text: "Turn off"; kind: "danger"; clicked => { Cloud.confirm-off(); } }
+    }
+}

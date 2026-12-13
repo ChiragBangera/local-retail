@@ -305,6 +305,26 @@ fn refresh(ctx: &Shared) {
             target: "backup".into(),
         });
     }
+    if let Some((cb, cloud_note, cloud_ok)) = crate::cloud::state(ctx) {
+        if !cloud_ok {
+            work.push(WorkItem {
+                kind: "warning".into(),
+                title: "The cloud backup is behind".into(),
+                detail: cloud_note.into(),
+                action: "Open Backup".into(),
+                target: "backup".into(),
+            });
+        }
+        if crate::cloud::key_due(&cb) {
+            work.push(WorkItem {
+                kind: "info".into(),
+                title: "Check your backup recovery key".into(),
+                detail: "It is three months since it was last checked. In Backup, scan the slip you keep at home to show it still opens the cloud copies.".into(),
+                action: "Open Backup".into(),
+                target: "backup".into(),
+            });
+        }
+    }
     let (note, stale) = backup_state(ctx);
     if stale {
         work.push(WorkItem {

@@ -74,7 +74,6 @@ fn print_code(ctx: &Shared) {
     let who = ui.global::<App>().get_rc_who().to_string();
     let store = ctx.store.borrow();
     let shop = store.company().map(|c| c.name).unwrap_or_default();
-    let printer = store.setting("printer.thermal").ok().flatten().unwrap_or_default();
     let width = store.setting("printer.thermal_width").ok().flatten().unwrap_or_else(|| "80".into());
     drop(store);
     let note = retail_docs::NoteData {
@@ -84,9 +83,21 @@ fn print_code(ctx: &Shared) {
         lines: vec![format!("For {who}"), format!("Made on {}", retail_store::clock::display_date(retail_store::clock::today()))],
         footer: "If you forget your PIN: on the sign-in screen choose Forgot your PIN? and type this code. It works once. Keep this at home, away from the shop.".into(),
         width: width.clone(),
+        ..Default::default()
     };
+    print_secret_note(ctx, note, "recovery-code", "the recovery code", "Write the code down instead");
+}
+
+/// Prints a note that carries a secret (an owner's recovery code, the backup recovery key) on
+/// the bill printer, and removes the copies made for the printer a minute later, so the
+/// secret is never left in a file.
+pub fn print_secret_note(ctx: &Shared, note: retail_docs::NoteData, name: &'static str, what: &'static str, fallback: &'static str) {
+    let store = ctx.store.borrow();
+    let printer = store.setting("printer.thermal").ok().flatten().unwrap_or_default();
+    let width = note.width.clone();
+    drop(store);
     let dots = crate::print::thermal_as_dots(ctx);
-    let job = crate::print::Job { doc: crate::print::Doc::Note(note), printer: printer.clone(), name: "recovery-code".into(), thermal: Some((width, dots)), tspl: false };
+    let job = crate::print::Job { doc: crate::print::Doc::Note(note), printer: printer.clone(), name: name.into(), thermal: Some((width, dots)), tspl: false };
     crate::print::print_later(ctx, job, move |c, sent| {
         // The code is never left in a file: the copies made for the printer (its PDF, and
         // the printer dots or page pictures sent) go after a minute.
@@ -98,15 +109,15 @@ fn print_code(ctx: &Shared) {
             slint::Timer::single_shot(std::time::Duration::from_secs(60), move || {
                 let _ = std::fs::remove_file(&file);
                 let dir = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-                let _ = std::fs::remove_file(dir.join("recovery-code.bin"));
+                let _ = std::fs::remove_file(dir.join(format!("{name}.bin")));
                 for i in 1..=4 {
-                    let _ = std::fs::remove_file(dir.join(format!("recovery-code-{i}.png")));
+                    let _ = std::fs::remove_file(dir.join(format!("{name}-{i}.png")));
                 }
             });
         }
         match sent {
-            Ok(_) => c.toast(format!("Sent the recovery code to {}", if printer.is_empty() { "the default printer" } else { printer.as_str() }), "success"),
-            Err((_, e)) => c.toast(format!("Printing did not start ({e}). Write the code down instead"), "danger"),
+            Ok(_) => c.toast(format!("Sent {what} to {}", if printer.is_empty() { "the default printer" } else { printer.as_str() }), "success"),
+            Err((_, e)) => c.toast(format!("Printing did not start ({e}). {fallback}"), "danger"),
         }
     });
 }

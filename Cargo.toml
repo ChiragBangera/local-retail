@@ -25,6 +25,9 @@ slint-build = "1.19"
 rfd = "0.18"
 # Already built for Slint; used to make bill photos smaller before they are kept.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Cloud backup (PRD §20.2): each copy compressed (gzip) and locked with the shop's key (age).
+age = "0.13"
+flate2 = "1"
 
 # Keep target/ small: little debug info in dev builds, none for dependencies.
 [profile.dev]

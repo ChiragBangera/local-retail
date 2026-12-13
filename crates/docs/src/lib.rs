@@ -158,8 +158,12 @@ pub struct SlipJob {
 pub struct NoteData {
     pub shop_name: String,
     pub title: String,
-    /// The one big line.
+    /// The one big line; empty for none.
     pub big: String,
+    /// A QR code (SVG) under the title, such as the backup recovery key's; empty for none.
+    pub qr: String,
+    /// Lines in a fixed-width font under the QR, such as the key written out in groups.
+    pub code: Vec<String>,
     pub lines: Vec<String>,
     pub footer: String,
     /// "58" or "80".
@@ -1050,8 +1054,12 @@ mod tests {
         let a4 = r.invoice_a4(&data).unwrap();
         assert!(a4.starts_with(b"%PDF"));
         for width in ["58", "80"] {
-            let note = NoteData { shop_name: "Demo Silks".into(), title: "Owner's recovery code".into(), big: "K7QM-4PXR-9TWD".into(), lines: vec!["For Ramesh".into(), "Made on 22 Nov 2026".into()], footer: "Keep at home.".into(), width: width.into() };
+            let note = NoteData { shop_name: "Demo Silks".into(), title: "Owner's recovery code".into(), big: "K7QM-4PXR-9TWD".into(), lines: vec!["For Ramesh".into(), "Made on 22 Nov 2026".into()], footer: "Keep at home.".into(), width: width.into(), ..Default::default() };
             assert!(r.pdf(PrintDoc::Note(&note)).unwrap().starts_with(b"%PDF"));
+            let key = "AGE-SECRET-KEY-PQ-1XX76JRALNLXDMEW0CRK45QMCCH4X06SE84UN3VPM33W6HWDX0H3SK3ZQFR";
+            let qr = qr::QrMatrix::encode(key).unwrap().svg();
+            let slip = NoteData { shop_name: "Demo Silks".into(), title: "Backup recovery key".into(), qr, code: vec!["AGE-SECRET-KEY-PQ-1".into(), "XX76J RALNL XDMEW 0CRK4".into()], lines: vec!["Made on 13 Dec 2026".into()], footer: "Keep at home.".into(), width: width.into(), ..Default::default() };
+            assert!(r.pdf(PrintDoc::Note(&slip)).unwrap().starts_with(b"%PDF"));
         }
         assert!(r.receipt(&data).unwrap().starts_with(b"%PDF"));
         // Receipts and slips are exactly the printer's print line (72 mm on 80 mm paper, 48 mm

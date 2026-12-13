@@ -1,5 +1,5 @@
-// A short note on the bill printer: a title, one big line (the owner's recovery code), a few
-// lines under it, and a footer.
+// A short note on the bill printer: a title, one big line (the owner's recovery code) or a QR
+// with lines in a fixed-width font (the backup recovery key), a few lines under it, and a footer.
 #import "common.typ": sans, muted, thermal-line, thermal-margin
 #let d = json(bytes(sys.inputs.data))
 #let w = thermal-line(d.width)
@@ -15,7 +15,13 @@
   *#d.title*
 ]
 #line(length: 100%, stroke: (dash: "dashed", thickness: 0.5pt))
-#align(center)[#text(size: fs + 6pt, weight: "bold", tracking: 0.08em)[#d.big]]
+#if d.big != "" [#align(center)[#text(size: fs + 6pt, weight: "bold", tracking: 0.08em)[#d.big]]]
+#if d.qr != "" [
+  #align(center)[#image(bytes(d.qr), format: "svg", width: if d.width == "58" { 30mm } else { 38mm })]
+]
+#if d.code.len() > 0 [
+  #align(center)[#text(font: "DejaVu Sans Mono", size: fs + 1.5pt, weight: "bold")[#for c in d.code [#c \ ]]]
+]
 #line(length: 100%, stroke: (dash: "dashed", thickness: 0.5pt))
 #for l in d.lines [#l \ ]
 #if d.footer != "" [

@@ -4005,12 +4005,18 @@ fn export_report(ctx: &Shared) {
 
 // ---------- Backup ----------
 
+/// The main backup folder, for the demo's scenes.
+pub fn demo_backup_dir(ctx: &Shared) -> PathBuf {
+    backup_dir(ctx)
+}
+
 fn backup_dir(ctx: &Shared) -> PathBuf {
     let dir = ctx.store.borrow().company().map(|c| c.backup_dir).unwrap_or_default();
     if dir.trim().is_empty() { paths::default_backup_dir() } else { PathBuf::from(dir) }
 }
 
-fn refresh_backup(ctx: &Shared) {
+pub fn refresh_backup(ctx: &Shared) {
+    crate::cloud::refresh(ctx);
     let ui = ctx.ui();
     let a = ui.global::<Admin>();
     let (note, stale) = crate::home::backup_state(ctx);
@@ -4038,7 +4044,7 @@ fn refresh_backup(ctx: &Shared) {
                     _ => "Made by hand",
                 };
                 let (tag, k) = if b.verified { ("Checked", "success") } else { ("Failed", "danger") };
-                let place = if b.second { " · copy in the second folder" } else { "" };
+                let place = if b.cloud { " · locked copy in the cloud folder" } else if b.second { " · copy in the second folder" } else { "" };
                 row(0, format!("{kind} · {} {}{place}", fmt::date_text(b.at.get(..10).unwrap_or("")), b.at.get(11..16).unwrap_or("")), if b.error.is_empty() { b.path } else { b.error }, format!("{:.1} MB", b.size_bytes as f64 / 1_048_576.0), "", "", tag, k)
             })
             .collect(),
@@ -4050,7 +4056,7 @@ fn refresh_backup(ctx: &Shared) {
 pub fn second_backup_state(ctx: &Shared) -> (Option<PathBuf>, String, bool) {
     let store = ctx.store.borrow();
     let Some(dir) = store.second_backup_dir().ok().flatten() else {
-        return (None, "A pen drive kept at home, or a OneDrive or Google Drive folder, so a broken or stolen computer does not take the backups with it. Every backup is copied there too and checked.".into(), true);
+        return (None, "A pen drive kept at home, so a broken or stolen computer does not take the backups with it. Every backup is copied there too and checked. For OneDrive or Google Drive, use Cloud backup below: its copies are locked.".into(), true);
     };
     let last = store.last_second_backup().ok().flatten();
     let main = store.last_verified_backup().ok().flatten();
@@ -4077,6 +4083,12 @@ pub fn second_backup_state(ctx: &Shared) -> (Option<PathBuf>, String, bool) {
 }
 
 pub fn backup_now(ctx: &Shared, kind: &str) -> bool {
+    backup_now_with(ctx, kind, Some(crate::cloud::When::Background))
+}
+
+/// A backup, its copy in the second folder, and, when `cloud` says how, its locked copy in the
+/// cloud folder (none for the copy made just before a restore).
+fn backup_now_with(ctx: &Shared, kind: &str, cloud: Option<crate::cloud::When>) -> bool {
     let dir = backup_dir(ctx);
     let r = ctx.store.borrow_mut().backup_now(&dir, kind);
     match r {
@@ -4094,6 +4106,9 @@ pub fn backup_now(ctx: &Shared, kind: &str) -> bool {
             }
             if kind == "automatic" {
                 let _ = ctx.store.borrow().prune_automatic_backups(30);
+            }
+            if let Some(when) = cloud {
+                crate::cloud::copy_after(ctx, &b, kind == "manual", when);
             }
             true
         }
@@ -4137,8 +4152,9 @@ pub fn backup_on_close(ctx: &Shared) {
     }
     let done_today = ctx.store.borrow().last_verified_backup().ok().flatten().is_some_and(|b| b.at.starts_with(&fmt_date(today())));
     if !done_today {
-        backup_now(ctx, "automatic");
+        backup_now_with(ctx, "automatic", Some(crate::cloud::When::Now));
     }
+    crate::cloud::wait_on_close(ctx);
 }
 
 /// Sets or removes the second backup folder; setting it makes a backup in both folders
@@ -4162,6 +4178,25 @@ pub fn set_second_dir(ctx: &Shared, dir: Option<PathBuf>) {
     crate::home::refresh_badges(ctx);
 }
 
+thread_local! {
+    /// The backup file the restore window offers: the file chosen, or a locked copy opened.
+    static RESTORE_FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Shows the restore window for `file`, named as `shown` (a locked copy is opened into another
+/// file first, but the window names the copy chosen).
+pub fn offer_restore(ctx: &Shared, file: PathBuf, shown: String) {
+    let ui = ctx.ui();
+    let a = ui.global::<Admin>();
+    a.set_restore_file(shown.into());
+    a.set_restore_error(match verify_backup(&file) {
+        Ok(()) => "".into(),
+        Err(e) => format!("This file is not a usable backup: {e}").into(),
+    });
+    RESTORE_FILE.with(|p| *p.borrow_mut() = Some(file));
+    a.set_restore_open(true);
+}
+
 fn restore(ctx: &Shared, file: PathBuf) -> Result<(), String> {
     verify_backup(&file).map_err(|e| format!("This file is not a usable backup: {e}"))?;
     if let Ok(retail_store::startup::DataState::Newer { .. }) = retail_store::startup::inspect(&file) {
@@ -4169,7 +4204,7 @@ fn restore(ctx: &Shared, file: PathBuf) -> Result<(), String> {
     }
     let db = ctx.store.borrow().path().map(|p| p.to_path_buf()).ok_or("No database file is open")?;
     // Safety copy of what is there now.
-    if !backup_now(ctx, "manual") {
+    if !backup_now_with(ctx, "manual", None) {
         return Err("Could not save a copy of the current data first, so nothing was changed".into());
     }
     let placeholder = Store::open_in_memory().map_err(|e| e.to_string())?;
@@ -4507,6 +4542,7 @@ pub fn wire(ctx: &Shared) {
     ctx.on_page("money", refresh_money);
     ctx.on_page("reports", refresh_report);
     ctx.on_page("backup", refresh_backup);
+    crate::cloud::wire(ctx);
     ctx.on_page("settings", |c| {
         settings_message(c, "", "success");
         refresh_settings(c);
@@ -4923,39 +4959,37 @@ pub fn wire(ctx: &Shared) {
     let c = ctx.clone();
     a.on_remove_second_dir(move || set_second_dir(&c, None));
 
-    let pending: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
-    let (c, p) = (ctx.clone(), pending.clone());
+    let c = ctx.clone();
     a.on_restore_second(move || {
         let Some(dir) = c.store.borrow().second_backup_dir().ok().flatten() else { return };
-        pick_restore(&c, &p, &dir);
+        pick_restore(&c, &dir);
     });
-    let (c, p) = (ctx.clone(), pending.clone());
+    let c = ctx.clone();
     a.on_restore(move || {
         let dir = backup_dir(&c);
-        pick_restore(&c, &p, &dir);
+        pick_restore(&c, &dir);
     });
-    fn pick_restore(c: &Shared, p: &Rc<RefCell<Option<PathBuf>>>, dir: &std::path::Path) {
-        if let Some(file) = rfd::FileDialog::new().set_title("Choose a backup to restore").set_directory(&dir).add_filter("Local Retail backup", &["sqlite3"]).pick_file() {
-            let ui = c.ui();
-            let a = ui.global::<Admin>();
-            a.set_restore_file(file.display().to_string().into());
-            a.set_restore_error(match verify_backup(&file) {
-                Ok(()) => "".into(),
-                Err(e) => format!("This file is not a usable backup: {e}").into(),
-            });
-            *p.borrow_mut() = Some(file);
-            a.set_restore_open(true);
+    fn pick_restore(c: &Shared, dir: &std::path::Path) {
+        if let Some(file) = rfd::FileDialog::new().set_title("Choose a backup to restore").set_directory(dir).add_filter("Local Retail backup", &["sqlite3", "age"]).pick_file() {
+            // A locked copy from the cloud folder opens with the recovery key first.
+            if file.display().to_string().ends_with(".age") {
+                return crate::cloud::open_for_restore(c, &file);
+            }
+            let shown = file.display().to_string();
+            offer_restore(c, file, shown);
         }
     }
 
-    let (c, p) = (ctx.clone(), pending);
+    let c = ctx.clone();
     a.on_confirm_restore(move || {
-        let Some(file) = p.borrow().clone() else { return };
+        let Some(file) = RESTORE_FILE.with(|p| p.borrow().clone()) else { return };
         if !c.is_owner() {
             return c.toast("Only the owner can restore a backup", "danger");
         }
         match restore(&c, file) {
             Ok(()) => {
+                RESTORE_FILE.with(|p| p.borrow_mut().take());
+                crate::cloud::forget_opened();
                 c.ui().global::<Admin>().set_restore_open(false);
                 *c.user.borrow_mut() = None;
                 c.refresh_company();
