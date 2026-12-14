@@ -1,0 +1,10 @@
+[package]
+name = "uniffi-bindgen"
+description = "Writes the Kotlin side of the phone core's bindings from the built library (the Android build runs it)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+uniffi = { version = "0.33", features = ["cli"] }

@@ -1,0 +1,88 @@
+package localretail.phone.ui
+
+import androidx.compose.ui.graphics.Color
+
+// The product's colours (UI/UX foundation §7.5 and §18), the same family as the PC's, worked out
+// in OKLCH by scripts/palette.py, which also checks their contrast and that this file carries
+// them. Change a colour there first, never here by hand.
+
+data class Colours(
+    val canvas: Color,
+    val surface: Color,
+    val surfaceSunken: Color,
+    val surfaceRaised: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textMuted: Color,
+    val border: Color,
+    val borderStrong: Color,
+    val accent: Color,
+    val onAccent: Color,
+    val accentSoft: Color,
+    val success: Color,
+    val successSoft: Color,
+    val warning: Color,
+    val warningSoft: Color,
+    val danger: Color,
+    val onDanger: Color,
+    val dangerSoft: Color,
+    val info: Color,
+    val infoSoft: Color,
+    val approve: Color,
+    val refuse: Color,
+    val onColour: Color,
+)
+
+val Light = Colours(
+    canvas = Color(0xFFEDF0F6),
+    surface = Color(0xFFFFFFFF),
+    surfaceSunken = Color(0xFFF2F4F8),
+    surfaceRaised = Color(0xFFFFFFFF),
+    textPrimary = Color(0xFF191E27),
+    textSecondary = Color(0xFF4A505B),
+    textMuted = Color(0xFF5C626C),
+    border = Color(0xFFD5D9E0),
+    borderStrong = Color(0xFF8B919B),
+    accent = Color(0xFF385CC1),
+    onAccent = Color(0xFFFFFFFF),
+    accentSoft = Color(0xFFE7EFFF),
+    success = Color(0xFF1D6839),
+    successSoft = Color(0xFFE4F9E9),
+    warning = Color(0xFF7C500F),
+    warningSoft = Color(0xFFFFF3D3),
+    danger = Color(0xFFB02B27),
+    onDanger = Color(0xFFFFFFFF),
+    dangerSoft = Color(0xFFFFE9E8),
+    info = Color(0xFF0B6677),
+    infoSoft = Color(0xFFE1F7FD),
+    approve = Color(0xFF25984D),
+    refuse = Color(0xFFD33B36),
+    onColour = Color(0xFFFFFFFF),
+)
+
+val Dark = Colours(
+    canvas = Color(0xFF0D0F15),
+    surface = Color(0xFF151A21),
+    surfaceSunken = Color(0xFF11151B),
+    surfaceRaised = Color(0xFF1E232C),
+    textPrimary = Color(0xFFE8EBF1),
+    textSecondary = Color(0xFFBCC1CA),
+    textMuted = Color(0xFF9FA5AF),
+    border = Color(0xFF31363E),
+    borderStrong = Color(0xFF6F757F),
+    accent = Color(0xFF8FAFFB),
+    onAccent = Color(0xFF0B152D),
+    accentSoft = Color(0xFF263457),
+    success = Color(0xFF79CD91),
+    successSoft = Color(0xFF1B3422),
+    warning = Color(0xFFEEBA70),
+    warningSoft = Color(0xFF3E2D15),
+    danger = Color(0xFFF7857D),
+    onDanger = Color(0xFF290B0A),
+    dangerSoft = Color(0xFF4A2321),
+    info = Color(0xFF6EC6DB),
+    infoSoft = Color(0xFF12333A),
+    approve = Color(0xFF25984D),
+    refuse = Color(0xFFD33B36),
+    onColour = Color(0xFFFFFFFF),
+)

@@ -93,6 +93,9 @@ Installed copies update themselves only with installers signed by the maintainer
 | `crates/store` | SQLite schema and migrations, and one command per business action, each in one transaction with a balanced journal |
 | `crates/docs` | Typst templates for bills, receipts, slips, statements, reports, and price tags |
 | `crates/app` | The Slint desktop app: `ui/` holds the screens and design tokens, `src/` connects them to the store |
+| `crates/link` | The encrypted link between the shop PC and the owner's phone (iroh), used by both |
+| `crates/phone` | The phone app's Rust core, given to Kotlin through UniFFI |
+| `mobile/android` | The owner's Android app (Kotlin, Jetpack Compose); see its README |
 | `docs/product` | Design foundation, research notes, and made-up sample data |
 | `packaging`, `scripts` | Installers, icons, the update key and publishing scripts |
 

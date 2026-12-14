@@ -19,6 +19,10 @@ slint = { workspace = true, features = ["unstable-winit-030"] }
 time.workspace = true
 rfd.workspace = true
 image.workspace = true
+# The link to the owner's phone (PRD §24 Phase 5): iroh, checked with the computer's own
+# certificates, run on its own thread so the window never waits for the network.
+retail_link = { path = "../link", features = ["system-roots"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 # Updates (PRD §24 Updates): checks the signed release feed and installs the new version.
 # On Windows it connects with Windows' own TLS (schannel), like the browser: shop PCs often

@@ -1,0 +1,16 @@
+[package]
+name = "retail_phone"
+description = "The owner's phone app's Rust core: the link to the shop PC, for Kotlin through UniFFI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+retail_link = { path = "../link" }
+uniffi = "0.33"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+thiserror.workspace = true

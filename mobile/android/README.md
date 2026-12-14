@@ -1,0 +1,50 @@
+# The owner's phone app (Android)
+
+The shop owner's phone is a remote control for the one shop PC. This is its Android app:
+Kotlin and Jetpack Compose on Material 3, with the product's own colours in a soft clay
+style, pictures, and a few words (UI/UX foundation §18). The link to the PC is the same Rust code the PC uses (`crates/link`),
+given to Kotlin through UniFFI by `crates/phone`.
+
+For now the app is the **phone link test**: it connects to a shop PC running
+`local-retail --link-test`, times messages there and back, and answers the PC's test
+question. It reads no shop data and changes nothing.
+
+## Building
+
+You need the Android SDK with platform 37.1 and an NDK, a JDK (17 or newer), Rust with
+the `aarch64-linux-android` target, and `cargo-ndk`:
+
+```bash
+rustup target add aarch64-linux-android
+```
+
+```bash
+cargo install cargo-ndk
+```
+
+Point `local.properties` at the SDK (`sdk.dir=/path/to/Android/sdk`), then build from
+this folder:
+
+```bash
+./gradlew assembleDebug
+```
+
+Gradle builds the Rust core for the phone with cargo-ndk and writes its Kotlin bindings
+into `app/build` before compiling the app, so nothing generated is kept in the repository.
+An emulator on an Intel computer also needs `x86_64`: add the Rust target
+`x86_64-linux-android` and build with `-PrustAbis=arm64-v8a,x86_64`.
+
+## Trying it
+
+1. On the computer: `cargo run -p retail_app -- --link-test` opens the PC's side, a
+   window with a QR code. Or `cargo run -p retail_link --example shop` does the same in
+   a terminal and asks the phone a question each time Enter is pressed.
+2. Install the app (`./gradlew installDebug`) and open Local Retail on the phone.
+3. Scan the code, or paste its text (the emulator cannot scan; with adb,
+   `adb shell input text <code>` types it into the box).
+
+## Look
+
+`app/src/main/java/localretail/phone/ui/Palette.kt` carries the colours worked out in
+`scripts/palette.py`, which checks them; change a colour there first. Icons are Lucide,
+like the PC's: put the SVG in `icons/` and run `python3 icons/to-android.py`.

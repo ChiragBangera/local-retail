@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod access;
+mod link_test;
 mod vendors;
 mod owners;
 mod startup;
@@ -65,10 +66,12 @@ struct Args {
     size: Option<(u32, u32)>,
     /// `--convert-old-records <folder> <file>`: the old program's year files to a records file.
     convert: Option<(PathBuf, PathBuf)>,
+    /// `--link-test`: the phone link test window instead of the app (PRD §24 Phase 5, L1).
+    link_test: bool,
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { data: None, demo: false, fresh: false, snapshot: None, size: None, selftest: false, convert: None };
+    let mut a = Args { data: None, demo: false, fresh: false, snapshot: None, size: None, selftest: false, convert: None, link_test: false };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -79,6 +82,7 @@ fn parse_args() -> Args {
                 a.fresh = true;
             }
             "--selftest" => a.selftest = true,
+            "--link-test" => a.link_test = true,
             "--snapshot" => {
                 if let (Some(page), Some(out)) = (it.next(), it.next()) {
                     a.snapshot = Some((page, PathBuf::from(out)));
@@ -113,6 +117,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Err(e) => Err(e.into()),
         };
+    }
+    if args.link_test {
+        // Opens no shop data: the test window only.
+        return link_test::run(args.snapshot.map(|(_, out)| out));
     }
     paths::set_dry_run(args.selftest || args.snapshot.is_some());
     let db_path = match (&args.data, args.demo) {

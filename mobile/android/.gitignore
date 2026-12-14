@@ -1,0 +1,11 @@
+# Built by Gradle, and the Rust core and its Kotlin bindings built into app/build
+.gradle/
+.kotlin/
+build/
+app/build/
+# This computer's Android SDK path
+local.properties
+# Signing keys never go in the repository
+*.jks
+*.keystore
+captures/

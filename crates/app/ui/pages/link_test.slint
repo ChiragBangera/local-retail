@@ -1,0 +1,151 @@
+// The phone link test (L1 in the phone research; PRD §24 Phase 5): a window of its own, opened
+// with `local-retail --link-test`, that shows the invitation as a QR code for the owner's phone
+// and what its messages did: how long each took and whether it went direct or through the
+// relay. It reads no shop data and changes nothing.
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Button, Muted, SectionTitle, Panel, Banner } from "../components.slint";
+
+// One thing that happened, newest first. kind: success | warning | danger | info
+export struct LinkLine {
+    time: string,
+    text: string,
+    kind: string,
+}
+
+export global LinkTest {
+    in property <image> qr;
+    in property <string> invite;
+    in property <string> status: "Starting the link…";
+    in property <string> status-kind: "info";
+    // The last message's time and route, under the status.
+    in property <string> route;
+    in property <bool> connected;
+    in property <bool> asking;
+    in property <[LinkLine]> lines;
+    callback ask();
+}
+
+export component LinkTestWindow inherits Window {
+    title: "Phone link test – Local Retail";
+    preferred-width: 940px;
+    preferred-height: 620px;
+    min-width: 800px;
+    min-height: 560px;
+    background: Theme.canvas;
+    default-font-size: Theme.fs-body;
+    icon: @image-url("../icons/app.svg");
+    init => {
+        Palette.color-scheme = ColorScheme.light;
+    }
+
+    HorizontalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s6;
+
+        Panel {
+            width: 380px;
+            VerticalLayout {
+                padding: Theme.s6;
+                spacing: Theme.s3;
+                alignment: start;
+                SectionTitle { text: "Scan this with the owner's phone"; }
+                Muted { text: "Open Local Retail on the phone and scan this code. It works for 10 minutes from when this window opened."; }
+                Rectangle {
+                    height: 300px;
+                    if LinkTest.invite != "": Image {
+                        source: LinkTest.qr;
+                        width: 300px;
+                        height: 300px;
+                        image-rendering: pixelated;
+                        accessible-role: AccessibleRole.image;
+                        accessible-label: "The invitation for the phone, as a QR code";
+                    }
+                    if LinkTest.invite == "": Muted { text: "Making the code…"; horizontal-alignment: center; }
+                }
+                Muted { text: "A phone that cannot scan it (the Android emulator) can paste this instead:"; }
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    Rectangle {
+                        border-width: Theme.border-width;
+                        border-color: Theme.border;
+                        border-radius: Theme.radius;
+                        background: Theme.surface-sunken;
+                        clip: true;
+                        ti := TextInput {
+                            x: Theme.s2;
+                            width: parent.width - 2 * Theme.s2;
+                            vertical-alignment: center;
+                            text: LinkTest.invite;
+                            read-only: true;
+                            single-line: true;
+                            font-size: Theme.fs-small;
+                            color: Theme.text-secondary;
+                            accessible-label: "The invitation as text";
+                        }
+                    }
+                    Button {
+                        text: "Copy";
+                        compact: true;
+                        enabled: LinkTest.invite != "";
+                        clicked => {
+                            ti.select-all();
+                            ti.copy();
+                            ti.clear-selection();
+                        }
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: Theme.s4;
+            Banner {
+                kind: LinkTest.status-kind;
+                title: LinkTest.status;
+                text: LinkTest.route;
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: LinkTest.asking ? "Waiting for the owner's answer…" : "Ask the phone to approve";
+                    kind: "primary";
+                    enabled: LinkTest.connected && !LinkTest.asking;
+                    clicked => { LinkTest.ask(); }
+                }
+            }
+            Panel {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: Theme.s4;
+                    spacing: Theme.s2;
+                    SectionTitle { text: "What happened"; font-size: Theme.fs-sub; }
+                    if LinkTest.lines.length == 0: Muted { text: "Nothing yet. When the phone connects, each message shows here with how long it took."; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: Theme.s1;
+                            for line in LinkTest.lines: HorizontalLayout {
+                                spacing: Theme.s3;
+                                Text {
+                                    width: 64px;
+                                    text: line.time;
+                                    font-size: Theme.fs-table;
+                                    color: Theme.text-muted;
+                                }
+                                Text {
+                                    text: line.text;
+                                    font-size: Theme.fs-table;
+                                    wrap: word-wrap;
+                                    color: line.kind == "danger" ? Theme.danger : line.kind == "success" ? Theme.success : line.kind == "warning" ? Theme.warning : Theme.text-primary;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Muted { text: "This test reads no shop data and changes nothing. Close the window to end it."; }
+        }
+    }
+}

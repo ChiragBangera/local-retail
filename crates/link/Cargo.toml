@@ -1,0 +1,22 @@
+[package]
+name = "retail_link"
+description = "The encrypted link between the shop PC and the owner's phone (PRD §24 Phase 5)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The shop PC checks the relay's certificate with the computer's own certificate store, as
+# the update check does on Windows: shop PCs often run antivirus that inspects secure
+# connections with its own certificate (2026-11-24). The phone keeps iroh's built-in list.
+system-roots = ["iroh/platform-verifier"]
+
+[dependencies]
+iroh = "1.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+getrandom.workspace = true
+base64 = "0.22"

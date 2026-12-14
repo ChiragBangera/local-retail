@@ -180,8 +180,9 @@ pub fn refresh(ctx: &Shared) {
     }
 }
 
-/// The key as a QR code for the screen, black on white with a quiet edge.
-fn qr_image(text: &str) -> Image {
+/// Text as a QR code for the screen, black on white with a quiet edge: the cloud key, and the
+/// phone link test's invitation.
+pub(crate) fn qr_image(text: &str) -> Image {
     let Ok(m) = retail_docs::qr::QrMatrix::encode(text) else { return Image::default() };
     let (quiet, scale) = (2, 4);
     let n = (m.size + 2 * quiet) * scale;

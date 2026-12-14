@@ -8,6 +8,9 @@ each colour as sRGB hex, checks every text/background pair the screens use again
 (4.5:1 for words, 3:1 for control edges), and checks that crates/app/ui/theme.slint carries
 the same values (the normal colours; the high-contrast ones are set by hand).
 
+The owner's phone app (UI/UX foundation §18) uses the same light colours and a dark set of its
+own for when the phone is in dark mode, checked the same way against its Palette.kt.
+
     python3 scripts/palette.py        # exits 1 if a pair is too faint or theme.slint differs
 """
 
@@ -74,6 +77,58 @@ PAIRS = [
 ]
 
 
+# The phone's dark colours: the same hues, lightness turned over. Text and the meaning colours
+# go light on dark surfaces; the accent goes lighter so it still reads on them.
+PHONE_DARK = {
+    "canvas": (0.17, 0.012, H),
+    "surface": (0.215, 0.016, H),
+    "surface-sunken": (0.195, 0.014, H),
+    "surface-raised": (0.255, 0.018, H),
+    "text-primary": (0.94, 0.008, H),
+    "text-secondary": (0.81, 0.014, H),
+    "text-muted": (0.72, 0.016, H),
+    "border": (0.33, 0.016, H),
+    "border-strong": (0.56, 0.018, H),
+    "accent": (0.76, 0.115, 266),
+    "on-accent": (0.2, 0.05, 266),
+    "accent-soft": (0.33, 0.065, 266),
+    "success": (0.78, 0.12, 152),
+    "success-soft": (0.3, 0.045, 152),
+    "warning": (0.82, 0.11, 75),
+    "warning-soft": (0.31, 0.045, 75),
+    "danger": (0.74, 0.14, 25),
+    "on-danger": (0.2, 0.05, 25),
+    "danger-soft": (0.31, 0.06, 25),
+    "info": (0.78, 0.09, 215),
+    "info-soft": (0.3, 0.04, 215),
+}
+
+# The phone's light colours are the PC's; these three have no name of their own there.
+PHONE_LIGHT_SAME = {"surface-raised": "surface", "on-accent": "surface", "on-danger": "surface"}
+
+# The same in light and dark: the round Approve and Refuse buttons, clear green and red with a
+# white tick or cross (an icon, so 3:1).
+PHONE_BOTH = {
+    "approve": (0.6, 0.15, 150),
+    "refuse": (0.58, 0.19, 27),
+    "on-colour": (1.0, 0.0, H),
+}
+
+PHONE_PAIRS = [
+    ("text-primary", "surface", 4.5), ("text-primary", "canvas", 4.5), ("text-primary", "surface-raised", 4.5),
+    ("text-secondary", "surface", 4.5), ("text-secondary", "canvas", 4.5),
+    ("text-muted", "surface", 4.5), ("text-muted", "canvas", 4.5), ("text-muted", "surface-raised", 4.5),
+    ("border-strong", "surface", 3.0),
+    ("accent", "surface", 4.5), ("accent", "canvas", 4.5), ("accent", "accent-soft", 4.5),
+    ("on-accent", "accent", 4.5), ("text-primary", "accent-soft", 4.5),
+    ("success", "surface", 4.5), ("success", "success-soft", 4.5),
+    ("warning", "surface", 4.5), ("warning", "warning-soft", 4.5),
+    ("danger", "surface", 4.5), ("danger", "danger-soft", 4.5), ("on-danger", "danger", 4.5),
+    ("info", "surface", 4.5), ("info", "info-soft", 4.5),
+    ("on-colour", "approve", 3.0), ("on-colour", "refuse", 3.0),
+]
+
+
 def oklch_to_srgb(lightness, chroma, hue):
     a = chroma * math.cos(math.radians(hue))
     b = chroma * math.sin(math.radians(hue))
@@ -127,8 +182,38 @@ def main():
         if found.get(name, "").upper() != h:
             problems += 1
             print(f"theme.slint {name}: {found.get(name, 'missing')}, the palette says {h}")
+    problems += check_phone(hexes)
     print("all good" if problems == 0 else f"{problems} problem(s)")
     return 1 if problems else 0
+
+
+def check_phone(pc_hexes):
+    """The phone's light and dark colours: contrast, and Palette.kt carrying them."""
+    both = {name: "#%02X%02X%02X" % oklch_to_srgb(*v) for name, v in PHONE_BOTH.items()}
+    dark = {name: "#%02X%02X%02X" % oklch_to_srgb(*v) for name, v in PHONE_DARK.items()} | both
+    light = {name: pc_hexes[PHONE_LIGHT_SAME.get(name, name)] for name in PHONE_DARK} | both
+    problems = 0
+    print("\nphone, dark:")
+    for name, h in dark.items():
+        print(f"{name:16} {h}")
+    for scheme, colours in (("light", light), ("dark", dark)):
+        rgb = {n: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) for n, h in colours.items()}
+        for fg, bg, need in PHONE_PAIRS:
+            r = ratio(rgb[fg], rgb[bg])
+            if r < need:
+                problems += 1
+                print(f"LOW phone {scheme}: {fg} on {bg} {r:.2f} (needs {need})")
+    kt = pathlib.Path(__file__).resolve().parent.parent / "mobile/android/app/src/main/java/localretail/phone/ui/Palette.kt"
+    text = kt.read_text()
+    for scheme, colours in (("Light", light), ("Dark", dark)):
+        body = re.search(r"val %s = Colours\((.*?)\n\)" % scheme, text, re.S)
+        found = dict(re.findall(r"(\w+) = Color\(0xFF([0-9A-Fa-f]{6})\)", body.group(1) if body else ""))
+        for name, h in colours.items():
+            camel = re.sub(r"-(\w)", lambda m: m.group(1).upper(), name)
+            if "#" + found.get(camel, "").upper() != h:
+                problems += 1
+                print(f"Palette.kt {scheme}.{camel}: {found.get(camel, 'missing')}, the palette says {h}")
+    return problems
 
 
 if __name__ == "__main__":

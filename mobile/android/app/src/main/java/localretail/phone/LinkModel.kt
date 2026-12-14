@@ -1,0 +1,188 @@
+package localretail.phone
+
+import android.os.Build
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import localretail.core.Path
+import localretail.core.PhoneException
+import localretail.core.Question
+import localretail.core.ShopLink
+import localretail.core.readInvite
+
+/** Where the owner is in the link test. */
+enum class Step { Start, Scan, Connecting, Connected, Lost }
+
+/** Why the link ended, said in a word or two on the screen. */
+enum class Ended { Closed, NotFound, CodeRefused }
+
+/** Something that happened, newest first: shown as an icon, a word, and the time. */
+data class Done(val id: Long, val time: String, val kind: Kind, val title: String = "") {
+    enum class Kind { Connected, Approved, Refused, Failed }
+}
+
+data class LinkState(
+    val step: Step = Step.Start,
+    /** The code typed, pasted or scanned was not a shop PC's. */
+    val badCode: Boolean = false,
+    val shop: String = "",
+    val path: Path = Path.FINDING,
+    /** The last messages there and back, in milliseconds, oldest first. */
+    val times: List<Long> = emptyList(),
+    val done: List<Done> = emptyList(),
+    /** A question from the counter waiting for the owner's answer. */
+    val question: Question? = null,
+    val answering: Boolean = false,
+    val ended: Ended = Ended.Closed,
+)
+
+/**
+ * The link test (PRD §24 Phase 5, L1): connect to the shop PC with its code, time a message
+ * there and back every few seconds, and answer the PC's test question. Nothing here reads or
+ * changes shop data; the Rust core does the link, this only keeps the screen's state.
+ */
+class LinkModel : ViewModel() {
+    private val _state = MutableStateFlow(LinkState())
+    val state: StateFlow<LinkState> = _state
+
+    private var link: ShopLink? = null
+    private var lastCode: String? = null
+    private var work: List<Job> = emptyList()
+    private var nextId = 0L
+
+    /** How the shop PC names this phone. */
+    private val phoneName: String = run {
+        val maker = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
+        if (Build.MODEL.startsWith(maker, ignoreCase = true)) Build.MODEL else "$maker ${Build.MODEL}"
+    }
+
+    fun scan() = _state.update { it.copy(step = Step.Scan, badCode = false) }
+
+    fun closeScan() = _state.update { it.copy(step = Step.Start) }
+
+    /** A code typed, pasted or scanned: connect if it is a shop PC's, else mark it as wrong. */
+    fun useCode(text: String) {
+        val code = text.trim()
+        val shop = try {
+            readInvite(code).shop
+        } catch (e: PhoneException) {
+            _state.update { it.copy(step = Step.Start, badCode = true) }
+            return
+        }
+        lastCode = code
+        _state.value = LinkState(step = Step.Connecting, shop = shop)
+        work = listOf(viewModelScope.launch { connect(code) })
+    }
+
+    private suspend fun connect(code: String) {
+        val l = try {
+            ShopLink.connect(code, phoneName)
+        } catch (e: PhoneException) {
+            end(e)
+            return
+        }
+        link = l
+        _state.update { it.copy(step = Step.Connected, shop = l.shop(), path = l.path(), done = listOf(Done(nextId++, now(), Done.Kind.Connected))) }
+        work = work + viewModelScope.launch { pingEvery(l) } + viewModelScope.launch { listen(l) }
+    }
+
+    /** A message there and back every 3 seconds keeps the link open and times it. */
+    private suspend fun pingEvery(l: ShopLink) {
+        while (true) {
+            if (!ping(l)) return
+            delay(3_000)
+        }
+    }
+
+    /** One message there and back; false when the link is gone. */
+    private suspend fun ping(l: ShopLink): Boolean {
+        return try {
+            val p = l.ping()
+            _state.update { it.copy(path = p.path, times = (it.times + p.tookMs.toLong()).takeLast(MAX_TIMES)) }
+            true
+        } catch (e: PhoneException) {
+            end(e)
+            false
+        }
+    }
+
+    fun pingNow() {
+        val l = link ?: return
+        viewModelScope.launch { ping(l) }
+    }
+
+    /** Waits for the counter's questions. */
+    private suspend fun listen(l: ShopLink) {
+        while (true) {
+            val q = try {
+                l.nextQuestion()
+            } catch (e: PhoneException) {
+                end(e)
+                return
+            }
+            _state.update { it.copy(question = q) }
+        }
+    }
+
+    fun answer(approve: Boolean) {
+        val l = link ?: return
+        val q = _state.value.question ?: return
+        _state.update { it.copy(answering = true) }
+        viewModelScope.launch {
+            val kind = try {
+                l.answer(q.id, approve)
+                if (approve) Done.Kind.Approved else Done.Kind.Refused
+            } catch (e: PhoneException) {
+                Done.Kind.Failed
+            }
+            _state.update { it.copy(question = null, answering = false, done = (listOf(Done(nextId++, now(), kind, q.title)) + it.done).take(MAX_DONE)) }
+        }
+    }
+
+    fun tryAgain() {
+        val code = lastCode ?: return startOver()
+        useCode(code)
+    }
+
+    fun startOver() {
+        stop()
+        _state.value = LinkState()
+    }
+
+    private fun end(e: PhoneException) {
+        stop()
+        val words = e.message.orEmpty()
+        val ended = when {
+            words.contains("did not let") -> Ended.CodeRefused
+            words.contains("did not answer") -> Ended.NotFound
+            else -> Ended.Closed
+        }
+        _state.update { it.copy(step = Step.Lost, ended = ended, question = null, answering = false) }
+    }
+
+    private fun stop() {
+        work.forEach { it.cancel() }
+        work = emptyList()
+        link?.let { l -> CoroutineScope(Dispatchers.IO).launch { l.disconnect(); l.destroy() } }
+        link = null
+    }
+
+    override fun onCleared() = stop()
+
+    private fun now(): String = LocalTime.now().format(TIME)
+
+    private companion object {
+        val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+        const val MAX_TIMES = 24
+        const val MAX_DONE = 20
+    }
+}

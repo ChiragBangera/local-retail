@@ -1,0 +1,4 @@
+# The Kotlin package the phone app imports the core from.
+[bindings.kotlin]
+package_name = "localretail.core"
+cdylib_name = "retail_phone"

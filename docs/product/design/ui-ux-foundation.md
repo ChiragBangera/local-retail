@@ -3,11 +3,12 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.14 |
+| Version | 0.15 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
 | Primary target | OS-agnostic native Rust + Slint desktop for Windows, macOS, and Linux |
+| Companion | The owner's Android phone app, Kotlin + Jetpack Compose on a shared Rust core (§18) |
 | Development host | macOS |
 | First shop certification | Windows 11 with keyboard, scanner, mouse, A4, and thermal printers |
 
@@ -1023,10 +1024,107 @@ A screen is ready to build or merge only when:
 These decisions do not block low-fidelity workflow design. They must be resolved
 before the affected component or pilot is finalized.
 
-## 18. Revision history
+## 18. The owner's phone app
+
+The owner's phone is a remote control for the one shop PC: it shows what is happening
+in the shop and answers the counter's questions (approve a discount, a refund, a
+forgotten PIN). The shop's data stays on the PC. The app is for Android only, built with
+Kotlin and Jetpack Compose on Material 3, and its link to the PC is the same Rust code
+as the PC's own (`crates/link`, given to Kotlin by UniFFI through `crates/phone`). It
+lives in `mobile/android`.
+
+### 18.1 Pictures and a few words
+
+From the user (2026-12-15, on the first version: "too many words … the UX is not
+intuitive enough", "use claymorphism"): if a screen needs sentences to explain itself,
+the design has failed. Each phone screen has:
+
+- one big picture (an icon in a clay tile) and a title of two to four words;
+- the next step as a big button at the bottom, in reach of the thumb, with an icon and
+  one or two words ("Scan", "Paste code", "Reconnect");
+- state shown as icons, colours, and figures, not sentences: a chip for how the link
+  travels (Wi-Fi, globe, cloud), the time there and back as a big number with bars for
+  the last ones, a tick or a cross for what the owner answered;
+- no explanations or instructions on screen. What a screen reader says can be fuller
+  than what is shown.
+
+A question from the PC arrives in two short parts, never a sentence: a title shown
+large ("₹100 off") and what it is about ("Bill 1001").
+
+### 18.2 Clay
+
+The phone app is drawn in a soft clay style, so it feels friendly and modern rather
+than like an office form: thick, rounded shapes that seem pressed out of the page.
+
+- A clay shape has a soft shadow below it in its own colour, a light edge at its top
+  left, and a shaded edge at its bottom right (`ui/Clay.kt`: `Modifier.clay`,
+  `ClayButton`, `ClayIconButton`, `ClayBadge`, `ClayChip`). Pressing one sinks it and
+  it springs back.
+- Shapes are round: 32 dp corners for cards, 40 dp for the question sheet, pills for
+  buttons and chips, about a third of the size for icon tiles.
+- The page is the canvas with a little of the accent at the top.
+- Colour comes from the product's family (§7.5): the accent for the main button, the
+  soft meaning tints for chips and history icons, and a clear green Approve and red
+  Refuse, checked in `scripts/palette.py`.
+- This is the phone only. The PC keeps its flat, dense work surfaces (§7.4, §7.7, §12),
+  where the job is long stretches of typing and scanning.
+
+### 18.3 One product, at home on Android
+
+- The same as the PC: the colour family (§7.5), Lucide icons (§7.6), words (§9), money
+  and figures with tabular numerals, and the receipt-and-rupee mark on a blue icon.
+- Android's own: the phone's system font, back gesture, edge-to-edge layout, haptics,
+  Android's permission prompts asked at the moment they are needed, and Android's own
+  start screen with the app's icon.
+- Not used: Material You's wallpaper colours. The product's colours stay, so the owner
+  sees the same blue as on the shop PC, and the meaning colours keep the contrast they
+  were checked for.
+
+### 18.4 Light and dark
+
+The phone app follows the phone's dark theme setting; the PC stays light only (§7.5).
+The dark colours are one more set in `scripts/palette.py` (`PHONE_DARK`): the same hues,
+with lightness turned over. The script checks both sets on the phone's pairs and that
+`mobile/android/.../ui/Palette.kt` carries them, as it does for `theme.slint`. In dark,
+clay shapes keep their shape with deeper shadows and fainter light edges.
+
+### 18.5 Type, size, and touch
+
+- Sizes are in `sp`, so the phone's own font size setting applies everywhere, up to
+  200%. Screens scroll rather than cut anything off, and buttons grow with their words.
+- Type roles: the big figure 72 extra bold; the question's title 40 extra bold; page
+  title 28 bold; heading 24 bold; subtitle 17 bold; body 16; buttons 18 bold. No text
+  below 12 sp.
+- Touch targets are at least 48 dp. The main button is full width and 64 dp tall; the
+  Approve and Refuse buttons are 88 dp round.
+
+### 18.6 Approvals
+
+A question from the counter is the phone's most important moment. It rises from the
+bottom over whatever is on screen, on a clay sheet: the PC's icon, the title large, the
+detail under it, then a red cross (Refuse) and a green tick (Approve), side by side at
+the same size, each with its word under it, Refuse on the left. The phone gives a short
+buzz and screen readers read it out. Later phases add confirming with the phone's
+fingerprint or screen lock, and notifications that carry no shop data.
+
+### 18.7 Motion
+
+Movement says what changed and never makes anyone wait (§7.8). Screens fade in while
+growing from 97% (220 ms). The question sheet rises with a gentle spring that settles
+without bouncing past its place; pressed clay springs back; the big figure rolls to its
+new value. The phone's own Remove animations setting turns these off.
+
+### 18.8 Checking the phone app
+
+Each screen is checked on the Android emulator in light and in dark, at the largest
+font size, and with the camera refused. Before a phase is done, it is checked on the
+owner's real phone, on the shop's Wi-Fi and on mobile data.
+
+## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-15 | 0.15 | The owner's phone app (§18), from the user ("too many words", "use claymorphism"): pictures and a few words on every screen, the next step as a big button at the bottom, state as icons, colours and figures; a soft clay style for the phone only (the PC stays flat); a question in two short parts; the product's own colours on Material 3, not wallpaper colours; light and dark follow the phone (a dark set checked in `scripts/palette.py`); the phone's font size respected; 48 dp targets, 88 dp Approve and Refuse |
 | 2026-12-13 | 0.14 | Control dimensions (§7.3) and buttons (§8.1), from the user (a long vendor bill took too much height for each line): vendor bill lines are one 40 px row each with 32 px boxes, a deliberate exception, taking a second row only where the screen is too narrow; a three-way choice repeated on every line of a table is one box that says it in words, changed with ← → |
 | 2026-12-12 | 0.13 | Home (§4.3), from the user (customers at the counter could read the shop's figures): no takings, dues, or money totals on Home; each figure on its own page. The app opens on New bill after signing in, not on Home |
 | 2026-12-12 | 0.12 | Application shell (§4.1): a Tools group with the Barcode generator, a page of its own for printing QR code and barcode labels with any words, apart from the shop's stock |
