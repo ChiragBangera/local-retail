@@ -761,8 +761,8 @@ impl ReportView {
 }
 
 /// The Group by menus' choices: the fixed cuts, then each detail the owner added for
-/// products (PRD §19.5), and Discount Watch's with Reason and Cashier first. Set only when
-/// the owner's details changed, so an open menu is not rebuilt.
+/// products (PRD §19.5). Set only when the owner's details changed, so an open menu is not
+/// rebuilt.
 fn show_cut_names(a: &Admin, kinds: &[String]) {
     let names = ItemCut::labels(kinds);
     let now = a.get_r_cut_names();
@@ -770,7 +770,6 @@ fn show_cut_names(a: &Admin, kinds: &[String]) {
     if now.row_count() == names.len() && (0..names.len()).all(|i| now.row_data(i).is_some_and(|n| n.as_str() == names[i])) {
         return;
     }
-    a.set_r_group_names(fmt::strings(["Reason".to_string(), "Cashier".to_string()].into_iter().chain(names.iter().cloned())));
     a.set_r_cut_names(fmt::strings(names));
 }
 
@@ -999,6 +998,7 @@ fn activity_label(action: &str) -> String {
         "discount_budget.set" => "Discount budget set".into(),
         "user.sign_in" => "Signed in".into(),
         "user.wrong_pin" => "Wrong PIN at the sign-in screen".into(),
+        "user.wrong_owner_pin" => "Wrong owner's PIN typed to approve".into(),
         "user.allowances" => "What a person may do changed".into(),
         "settings.auto_lock" => "Lock times changed".into(),
         "settings.update_checks" => "Looking for updates switched".into(),
@@ -1211,7 +1211,6 @@ pub fn refresh_report(ctx: &Shared) {
     } else {
         "".into()
     });
-    crate::budget::show_band(ctx, spec.report == 1 && spec.budget);
     show_cut_names(&a, &spec.kinds);
     show_activity_menus(ctx, &a);
     if spec.is_by_year() {
@@ -4056,7 +4055,7 @@ pub fn refresh_backup(ctx: &Shared) {
 pub fn second_backup_state(ctx: &Shared) -> (Option<PathBuf>, String, bool) {
     let store = ctx.store.borrow();
     let Some(dir) = store.second_backup_dir().ok().flatten() else {
-        return (None, "A pen drive kept at home, so a broken or stolen computer does not take the backups with it. Every backup is copied there too and checked. For OneDrive or Google Drive, use Cloud backup below: its copies are locked.".into(), true);
+        return (None, "A pen drive kept at home, so a broken or stolen computer does not take the backups with it. Every backup is copied there too and checked.".into(), true);
     };
     let last = store.last_second_backup().ok().flatten();
     let main = store.last_verified_backup().ok().flatten();

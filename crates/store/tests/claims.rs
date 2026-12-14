@@ -15,6 +15,7 @@ use retail_store::setup::{CompanySetup, User};
 use retail_store::{Store, StoreError};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -116,7 +117,7 @@ fn claims_wait_then_settle_by_debit_note_new_piece_or_refusal() {
 
     // Checks: owner only, a problem, the bill must be that vendor's and have the item.
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(matches!(s.open_vendor_claim(&cashier, damaged, Qty::units(2), metro, bill, "Seam opens"), Err(StoreError::NeedsApproval(_))));
     assert!(s.open_vendor_claim(&owner, damaged, Qty::units(2), metro, bill, "  ").is_err());
     assert!(s.open_vendor_claim(&owner, damaged, Qty::units(2), kanchi, bill, "Seam opens").is_err());

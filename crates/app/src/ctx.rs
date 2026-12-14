@@ -28,8 +28,6 @@ pub struct Ctx {
     pub return_to_bill: Cell<bool>,
     pub bill_state: RefCell<Option<crate::bill::State>>,
     /// Wrong PIN attempts in a row, and when entry is allowed again.
-    pin_failures: Cell<u32>,
-    pin_locked_until: Cell<Option<std::time::Instant>>,
     /// When the window was last used (a key, click, or pointer movement), for auto-lock.
     last_use: Cell<std::time::Instant>,
     pub lock_timer: Timer,
@@ -78,8 +76,6 @@ impl Ctx {
             pending_barcode: RefCell::new(None),
             return_to_bill: Cell::new(false),
             bill_state: RefCell::new(None),
-            pin_failures: Cell::new(0),
-            pin_locked_until: Cell::new(None),
             last_use: Cell::new(std::time::Instant::now()),
             lock_timer: Timer::default(),
             locked_from: RefCell::new(None),
@@ -164,29 +160,14 @@ impl Ctx {
         ui.global::<App>().set_today_label(format!("{}, {}", today.weekday(), retail_store::clock::display_date(today)).into());
     }
 
-    /// After 5 wrong PINs in a row, PIN entry pauses for 30 seconds (slows down guessing).
-    /// Returns a message while paused.
+    /// While PIN entry is paused after wrong PINs (Users and Access PRD §8a), what to say.
     pub fn pin_paused(&self) -> Option<String> {
-        let until = self.pin_locked_until.get()?;
-        let now = std::time::Instant::now();
-        if now >= until {
-            self.pin_locked_until.set(None);
-            return None;
-        }
-        Some(format!("Too many wrong PINs. Try again in {} seconds.", (until - now).as_secs() + 1))
-    }
-
-    pub fn pin_result(&self, ok: bool) {
-        if ok {
-            self.pin_failures.set(0);
+        let left = self.store.borrow().pin_pause().ok().flatten()?;
+        Some(if left <= 90 {
+            format!("Too many wrong PINs. Try again in {left} seconds.")
         } else {
-            let n = self.pin_failures.get() + 1;
-            self.pin_failures.set(n);
-            if n >= 5 {
-                self.pin_failures.set(0);
-                self.pin_locked_until.set(Some(std::time::Instant::now() + Duration::from_secs(30)));
-            }
-        }
+            format!("Too many wrong PINs. Try again in {} minutes.", left.div_ceil(60))
+        })
     }
 
     /// Asks for the owner's PIN (and optionally a reason), then runs `then`.
@@ -330,8 +311,7 @@ pub fn wire(ctx: &Shared) {
             app.set_pin_error(msg.into());
             return;
         }
-        let result = c.store.borrow().verify_owner_pin(&pin);
-        c.pin_result(result.is_ok());
+        let result = c.store.borrow().verify_owner_pin(&pin, c.user().as_ref());
         match result {
             Ok(owner) => {
                 app.set_pin_open(false);
@@ -340,6 +320,7 @@ pub fn wire(ctx: &Shared) {
                 }
             }
             Err(_) => {
+                let _ = c.store.borrow().note_wrong_owner_pin(c.user().as_ref());
                 app.set_pin_entry("".into());
                 app.set_pin_error("That is not the owner's PIN".into());
             }

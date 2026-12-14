@@ -134,8 +134,6 @@ fn recover(ctx: &Shared) {
         return si.set_fg_error("The two new PINs are not the same".into());
     }
     let r = ctx.store.borrow_mut().recover_owner_pin(&code, &pin);
-    // A wrong code counts like a wrong PIN, so codes cannot be tried quickly one after another.
-    ctx.pin_result(r.is_ok());
     match r {
         Ok(user) => {
             si.set_fg_open(false);
@@ -150,7 +148,9 @@ fn recover(ctx: &Shared) {
             ctx.toast("Your new PIN is saved. Keep the new recovery code at home", "success");
         }
         Err(e) => {
-            let _ = ctx.store.borrow().note_wrong_pin();
+            // A wrong code counts like a wrong PIN, so codes cannot be tried quickly one after
+            // another.
+            let _ = ctx.store.borrow().note_wrong_pin(None);
             si.set_fg_error(e.to_string().into());
         }
     }

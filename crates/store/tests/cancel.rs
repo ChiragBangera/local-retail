@@ -107,7 +107,7 @@ fn cancel_reverses_stock_money_dues_and_gst_exactly() {
     assert_eq!(doc.cancel_reason, "Wrong items scanned");
     assert!(doc.cancelled_at.is_some());
     let today = retail_store::clock::today();
-    let day = s.day_summary(today).unwrap();
+    let day = s.today_summary().unwrap();
     assert_eq!((day.bills, day.sales_total, day.cash, day.upi, day.due_created), (0, Paise::ZERO, Paise::ZERO, Paise::ZERO, Paise::ZERO));
     assert!(s.hsn_summary(today, today).unwrap().is_empty());
     assert!(s.sales_by_day(today, today).unwrap().is_empty());

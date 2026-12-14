@@ -11,19 +11,12 @@ use slint::ComponentHandle;
 
 use crate::{Admin, Kpi, Shared, WorkItem, fmt};
 
-/// What Discount Watch shows about the budget.
+/// The budget's line under a printed Discount Watch: where the year stands, then the pace
+/// and what makes up the figure.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Band {
     pub title: String,
     pub text: String,
-    /// How full the bar is (0 to 1), and where the pace expects it to be by today (0 to 1;
-    /// below 0 when there is no pace, for a share-of-sales budget).
-    pub used: f32,
-    pub pace: f32,
-    /// "info", or "warning" from 90% used or when the year heads over the budget.
-    pub kind: &'static str,
-    /// False for the line that only says no budget is set.
-    pub set: bool,
 }
 
 fn money(p: Paise) -> String {
@@ -40,26 +33,6 @@ fn whole(bps: i64) -> i64 {
     div_round(bps as i128, 100)
 }
 
-/// Discount Watch's line about the budget for the year holding `on`; none when no budget
-/// was ever set and `nudge` is off. With `nudge`, a shop that never set one is told where to.
-pub fn band(store: &Store, on: time::Date, nudge: bool) -> Option<Band> {
-    let st = store.discount_budget_status(on).ok()?;
-    if st.budget.is_set() {
-        return Some(status_band(&st));
-    }
-    if !nudge || store.discount_budget_ever_set() {
-        return None;
-    }
-    Some(Band {
-        title: format!("No discount budget for {}", st.label),
-        text: "Set a yearly amount, a share of sales, or both in Settings → Selling and returns → Discounts. Home then warns when the discount reaches 75%, 90%, and 100% of it; sales are never stopped.".into(),
-        used: 0.0,
-        pace: -1.0,
-        kind: "info",
-        set: false,
-    })
-}
-
 /// The pace in words: what last year did by this date, or how much of the year has passed.
 fn pace_words(st: &BudgetStatus) -> String {
     if st.season_from_last_year {
@@ -73,7 +46,7 @@ pub fn status_band(st: &BudgetStatus) -> Band {
     let b = &st.budget;
     let used = st.used();
     let mut text: Vec<String> = Vec::new();
-    let (title, bar, pace) = if b.amount > Paise::ZERO {
+    let title = if b.amount > Paise::ZERO {
         let ub = st.amount_used_bps().unwrap_or(0);
         let title = if used > b.amount {
             format!("Discount budget {}: {} used of {}, {} over ({}%)", st.label, money(used), money(b.amount), money(used - b.amount), whole(ub))
@@ -89,12 +62,12 @@ pub fn status_band(st: &BudgetStatus) -> Band {
                 None => "Too early in the year to say where it ends.".into(),
             });
         }
-        (title, ub, st.season_bps as f32 / 10_000.0)
+        title
     } else {
         let pu = st.pct_used_bps().unwrap_or(0);
         let title = format!("Discount budget {}: discount is {}% of sales, against at most {}% ({}% used)", st.label, pct(st.rate_bps()), pct(b.pct_bps), whole(pu));
         text.push(format!("{} given on sales of {} at listed price, which allow {}.", money(used), money(st.gross), rupees(st.allowed_so_far().unwrap_or_default())));
-        (title, pu, -1.0)
+        title
     };
     if b.amount > Paise::ZERO && b.pct_bps > 0 {
         text.push(format!("Against the {}% of sales limit: discount is {}% of sales ({}% used).", pct(b.pct_bps), pct(st.rate_bps()), whole(st.pct_used_bps().unwrap_or(0))));
@@ -105,8 +78,7 @@ pub fn status_band(st: &BudgetStatus) -> Band {
     if let Some(y) = &st.carried_from {
         text.push(format!("Carried over from {y}."));
     }
-    let kind = if st.used_bps().unwrap_or(0) >= 9_000 || st.heading_over() { "warning" } else { "info" };
-    Band { title, text: text.join(" "), used: (bar as f32 / 10_000.0).clamp(0.0, 1.0), pace, kind, set: true }
+    Band { title, text: text.join(" ") }
 }
 
 /// Discount Watch's headline figure for the year's discount budget (2026-12-03, in place of
@@ -154,22 +126,6 @@ pub fn report_note(store: &Store, to: time::Date) -> String {
             if b.text.is_empty() { line } else { format!("{line} {}", b.text) }
         }
         _ => String::new(),
-    }
-}
-
-/// Fills Discount Watch's budget line (owner and accountant only).
-pub fn show_band(ctx: &Shared, shown: bool) {
-    let ui = ctx.ui();
-    let a = ui.global::<Admin>();
-    let band = if shown { band(&ctx.store.borrow(), today(), ctx.is_owner()) } else { None };
-    a.set_bud_show(band.is_some());
-    if let Some(b) = band {
-        a.set_bud_title(b.title.into());
-        a.set_bud_text(b.text.into());
-        a.set_bud_used(b.used);
-        a.set_bud_pace(b.pace);
-        a.set_bud_kind(b.kind.into());
-        a.set_bud_set(b.set);
     }
 }
 
@@ -489,18 +445,14 @@ mod tests {
             b.text,
             "Expected by today ₹61,500: last year, 41% of the year's sales were made by this date. At this pace the year ends near ₹1,03,171, within the budget. ₹43,500 given on this year's bills, less ₹1,200 on goods returned."
         );
-        assert_eq!((b.kind, b.set), ("info", true));
-        assert!((b.used - 0.282).abs() < 0.001 && (b.pace - 0.41).abs() < 0.001);
     }
 
     #[test]
-    fn the_band_warns_when_the_year_heads_over_or_is_over() {
+    fn the_band_says_when_the_year_heads_over_or_is_over() {
         let b = status_band(&status(50_000, 0, 30_000, 0, 600_000, 4_000, false));
         assert_eq!(b.text, "Expected by today ₹20,000: 40% of the year has passed. At this pace the year ends near ₹75,000, ₹25,000 over the budget.");
-        assert_eq!(b.kind, "warning");
         let b = status_band(&status(50_000, 0, 54_000, 0, 900_000, 9_000, false));
         assert_eq!(b.title, "Discount budget 2026-27: ₹54,000 used of ₹50,000, ₹4,000 over (108%)");
-        assert_eq!(b.used, 1.0);
         let b = status_band(&status(50_000, 0, 2_000, 0, 50_000, 500, false));
         assert!(b.text.ends_with("Too early in the year to say where it ends."));
         let mut ended = status(50_000, 0, 41_000, 0, 900_000, 10_000, false);
@@ -513,7 +465,6 @@ mod tests {
         let b = status_band(&status(0, 500, 42_300, 0, 1_007_000, 4_100, false));
         assert_eq!(b.title, "Discount budget 2026-27: discount is 4.2% of sales, against at most 5% (84% used)");
         assert_eq!(b.text, "₹42,300 given on sales of ₹10,07,000 at listed price, which allow ₹50,350.");
-        assert!(b.pace < 0.0);
         let b = status_band(&status(150_000, 500, 42_300, 0, 1_007_000, 4_100, false));
         assert!(b.text.ends_with("Against the 5% of sales limit: discount is 4.2% of sales (84% used)."), "{}", b.text);
     }

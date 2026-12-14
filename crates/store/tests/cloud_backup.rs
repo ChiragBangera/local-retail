@@ -3,6 +3,9 @@
 //! computer keeps only the half that locks. Copies are read back before they count, half
 //! copies never appear under the real name, and the folder keeps only the newest.
 
+mod common;
+use common::SignInByPin;
+
 use std::path::{Path, PathBuf};
 
 use retail_store::Store;
@@ -47,7 +50,7 @@ fn a_cloud_copy_opens_only_with_the_printed_key() {
     // Only the owner; never the main or second folder; the key typed back must be the one
     // just made, and the slip's groups, line breaks, and small letters are fine.
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(s.turn_on_cloud_backup(&cashier, &cloud_dir, &key.secret, &key.lock).is_err());
     assert!(s.turn_on_cloud_backup(&owner, &main, &key.secret, &key.lock).is_err());
     let other = cloud::new_key();
@@ -170,7 +173,7 @@ fn a_new_key_and_its_checks_are_recorded() {
     assert_eq!(s.cloud_backup().unwrap().unwrap().lock, second.lock);
     s.note_cloud_key_checked(&owner).unwrap();
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(s.note_cloud_key_checked(&cashier).is_err());
     assert!(cloud::read_key("").is_err());
     assert!(cloud::read_key("AGE-SECRET-KEY-1QQQ").err().unwrap().contains("starts AGE-SECRET-KEY-PQ-1"));

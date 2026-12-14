@@ -9,7 +9,7 @@ use retail_domain::{Paise, Qty};
 use rusqlite::params;
 use time::Duration;
 
-use crate::clock::{fmt_date, parse_date, today};
+use crate::clock::{fmt_date, today};
 use crate::purchase::{PurchaseDraft, PurchaseLineDraft};
 use crate::setup::{User, require_owner};
 use crate::{Store, StoreResult, invalid};
@@ -310,10 +310,4 @@ impl Store {
         let rows = st.query_map(params![], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
-}
-
-/// "₹520.00 from Metro on 03 Oct 2026".
-pub fn price_words(p: &VendorPrice) -> String {
-    let d = parse_date(&p.date).map(crate::clock::display_date).unwrap_or_else(|_| p.date.clone());
-    format!("{} from {} on {d}", p.net_rate.format_inr(), p.vendor)
 }

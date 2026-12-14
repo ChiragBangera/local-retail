@@ -436,7 +436,8 @@ impl Store {
     }
 
     /// Records who cuts and who stitches a job, and the agreed cost for one piece (owed
-    /// times the job's pieces).
+    /// times the job's pieces). No screen asks this since 2026-12-01 (Tailoring module §10):
+    /// orders from before then keep what they owe, and the tests make such orders with this.
     pub fn assign_workers(&mut self, user: &User, job_id: i64, cutter: Option<(i64, Paise)>, tailor: Option<(i64, Paise)>) -> StoreResult<()> {
         let posted: bool = self
             .conn()

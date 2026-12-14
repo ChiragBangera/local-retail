@@ -8,6 +8,7 @@ use retail_store::setup::{CompanySetup, User};
 use retail_store::{Store, StoreError};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn sale(s: &mut Store, user: &User, owner: &User, vid: i64) -> Result<(), StoreError> {
@@ -72,16 +73,15 @@ fn accountant_reads_and_changes_nothing() {
     let fk_on: bool = s.conn().query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert!(fk_on, "foreign keys are back on after the rebuild");
     assert_eq!(s.users().unwrap().len(), 2);
-    assert_eq!(s.sign_in("1357").unwrap().name, "Ravi");
+    assert_eq!(s.sign_in_pin("1357").unwrap().name, "Ravi");
 
     // The owner adds the accountant; they sign in with their own PIN.
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(matches!(s.add_accountant(&cashier, "CA Mehta", "2468"), Err(StoreError::NeedsApproval(_))));
-    assert!(s.add_accountant(&owner, "CA Mehta", "1357").is_err(), "PINs are not shared");
     s.add_accountant(&owner, "CA Mehta", "2468").unwrap();
-    let ca = s.sign_in("2468").unwrap();
+    let ca = s.sign_in_pin("2468").unwrap();
     assert!(ca.is_accountant() && !ca.is_owner());
-    assert!(s.verify_owner_pin("2468").is_err(), "the accountant cannot approve as the owner");
+    assert!(s.verify_owner_pin("2468", None).is_err(), "the accountant cannot approve as the owner");
 
     // In the accountant's session, reading works and every change is refused.
     s.set_read_only(true);

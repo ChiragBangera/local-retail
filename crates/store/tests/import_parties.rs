@@ -2,6 +2,9 @@
 //! wrong, rows already in the shop left alone (old dues included), and the rest saved with
 //! their old dues in the books.
 
+mod common;
+use common::SignInByPin;
+
 use retail_domain::Paise;
 use retail_domain::accounting::acct;
 use retail_store::import_parties::{CUSTOMER_TEMPLATE, PartyKind, VENDOR_TEMPLATE};
@@ -68,7 +71,7 @@ Deepa Rao,09845066666,,,
 
     // A cashier cannot import (old dues go into the books).
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(matches!(s.import_parties_csv(&cashier, PartyKind::Customers, CUSTOMER_TEMPLATE), Err(StoreError::NeedsApproval(_))));
 
     let good = "customer,phone,area,birthday,anniversary,dues,remarks

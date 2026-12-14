@@ -407,11 +407,6 @@ impl Store {
         })
     }
 
-    /// Every UPI ID, default first.
-    pub fn all_upi_ids(&self) -> StoreResult<Vec<UpiId>> {
-        upi_ids(self.conn())
-    }
-
     /// The UPI IDs this person may take money on at the counter: all of them for the owner;
     /// the default and those the owner allowed for a cashier. Default first.
     pub fn upi_choices(&self, user: &User) -> StoreResult<Vec<UpiId>> {

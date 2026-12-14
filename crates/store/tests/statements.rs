@@ -600,7 +600,7 @@ fn dues_collected_count_as_takings_but_returns_against_dues_do_not() {
     s.post_return(&owner, &req).unwrap();
     healthy(&s);
 
-    let day = s.day_summary(today()).unwrap();
+    let day = s.today_summary().unwrap();
     assert_eq!(day.due_collected, rs(300), "the ₹300 collected, not the ₹949 return");
     assert_eq!(day.upi, rs(300));
     assert_eq!(day.cash, Paise::ZERO, "the return set against dues moved no cash");

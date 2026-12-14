@@ -192,8 +192,6 @@ fn list_row(id: i64, title: String, sub: String, a: String, c: String, kind: &st
 /// Stitching bills still owed: the tailoring business's own dues, apart from the shop's.
 fn fill_dues(t: &Tailor, store: &retail_store::Store) {
     let dues = store.stitching_dues().unwrap_or_default();
-    let total: Paise = dues.iter().map(|d| d.left).sum();
-    t.set_dues_total(format!("Customers owe tailoring {}", total.format_inr()).into());
     t.set_dues(fmt::model(
         dues.into_iter()
             .map(|d| {
@@ -206,8 +204,6 @@ fn fill_dues(t: &Tailor, store: &retail_store::Store) {
 
 fn fill_tailors(t: &Tailor, store: &retail_store::Store) {
     let workers = store.workers().unwrap_or_default();
-    let total: Paise = workers.iter().map(|w| w.payable.max(Paise::ZERO)).sum();
-    t.set_tailors_total(format!("You owe tailors {}", total.format_inr()).into());
     t.set_tailors(fmt::model(
         workers
             .into_iter()

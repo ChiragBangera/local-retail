@@ -14,6 +14,7 @@ use retail_store::setup::{CompanySetup, User};
 use retail_store::{Store, StoreError};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -76,7 +77,7 @@ fn a_customer_on_a_price_list_gets_its_price_safely() {
         .create_company(&CompanySetup { name: "T".into(), gst_registered: true, gstin: "29AAAAA0000A1ZY".into(), state_code: "29".into(), owner_name: "O".into(), owner_pin: "4826".into(), ..Default::default() })
         .unwrap();
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(s.price_lists().unwrap().is_empty(), "a shop starts with no price list");
     let kurti = product(&mut s, &owner, "Kurti", "Biba", 1_000, Some(500));
     let thin = product(&mut s, &owner, "Shirt", "Raymond", 1_000, Some(880));

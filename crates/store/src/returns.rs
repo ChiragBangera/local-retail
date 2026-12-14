@@ -656,38 +656,6 @@ impl Store {
         })
     }
 
-    /// Gives back exchange credit that the new bill did not use.
-    pub fn refund_exchange_credit(&mut self, user: &User, amount: Paise, mode: PaymentMode, note: &str) -> StoreResult<()> {
-        if amount.0 <= 0 {
-            return Ok(());
-        }
-        let day = today();
-        self.tx(|tx| {
-            let (account, upi) = crate::bank::money_account(tx, mode, None, false)?;
-            let pid = crate::bank::record_payment(
-                tx,
-                &crate::bank::Pay {
-                    incoming: false,
-                    party_type: "none",
-                    party_id: None,
-                    mode,
-                    account: &account,
-                    upi_id: upi,
-                    amount,
-                    date: day,
-                    doc_type: "exchange_refund",
-                    doc_id: 0,
-                    note,
-                    user_id: user.id,
-                    utr: "",
-                },
-            )?;
-            let mut j = Journal::new();
-            j.debit(acct::CUSTOMER_ADVANCES, amount, note).credit(&account, amount, note);
-            post_journal(tx, day, "exchange_refund", pid, note, Some(user.id), &j)?;
-            audit(tx, Some(user.id), "sale.exchange_refund", "payment", Some(pid), &amount.to_plain())
-        })
-    }
 }
 
 #[cfg(test)]

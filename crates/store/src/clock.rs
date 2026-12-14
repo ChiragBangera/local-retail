@@ -26,6 +26,16 @@ pub fn now_string() -> String {
     )
 }
 
+/// Seconds since a fixed day for a time written by `now_string` (`YYYY-MM-DD HH:MM:SS`), to
+/// tell how far apart two such times are.
+pub fn seconds_of(at: &str) -> Option<i64> {
+    let (day, time) = at.split_once(' ')?;
+    let date = Date::parse(day, &time::macros::format_description!("[year]-[month]-[day]")).ok()?;
+    let mut hms = time.split(':').map(|p| p.parse::<i64>().ok());
+    let (h, m, s) = (hms.next()??, hms.next()??, hms.next()??);
+    Some(date.to_julian_day() as i64 * 86_400 + h * 3600 + m * 60 + s)
+}
+
 pub fn fmt_date(d: Date) -> String {
     format!("{:04}-{:02}-{:02}", d.year(), d.month() as u8, d.day())
 }

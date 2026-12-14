@@ -10,6 +10,7 @@ use retail_store::people::{Allowances, Allow};
 use retail_store::setup::{CompanySetup, User};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn shop() -> (Store, User, i64) {
@@ -122,7 +123,7 @@ fn only_the_last_labels_are_kept() {
 fn staff_print_labels_only_when_they_may_print_tags() {
     let (mut s, owner, _) = shop();
     let ravi_id = s.add_cashier(&owner, "Ravi", "5173").unwrap();
-    let ravi = s.sign_in("5173").unwrap();
+    let ravi = s.sign_in_pin("5173").unwrap();
     let senior = Allowances::SENIOR_STAFF;
     let counter = Allowances { print_tags: false, ..senior };
     s.set_allowances(&owner, ravi_id, counter).unwrap();

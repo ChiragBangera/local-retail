@@ -137,7 +137,6 @@ fn a_new_price_with_older_pieces_in_the_shop_puts_the_new_pieces_apart() {
     assert!(new.sku.ends_with("-P2"), "{}", new.sku);
     assert_eq!(t.s.purchase_bill_view(bill2).unwrap().lines.len(), 1);
     assert!(old_now.other_prices && new.other_prices);
-    assert_eq!((old_now.priced_name(), new.priced_name()), ("Brief · M · ₹359".to_string(), "Brief · M · ₹399".to_string()));
     // Their tags carry the new code; the size L is untouched.
     let tags = t.s.tags_to_print().unwrap();
     assert!(tags.iter().any(|x| x.variant_id == new.variant_id && x.qty == Qty::units(6)), "{tags:?}");

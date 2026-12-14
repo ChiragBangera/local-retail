@@ -44,3 +44,20 @@ impl Listed for Store {
         self.create_product(owner, p)
     }
 }
+
+pub trait SignInByPin {
+    /// Signs in the person whose PIN this is. The app has the name picked first
+    /// (`Store::sign_in`); a test that only knows the PIN tries each person.
+    fn sign_in_pin(&self, pin: &str) -> StoreResult<User>;
+}
+
+impl SignInByPin for Store {
+    fn sign_in_pin(&self, pin: &str) -> StoreResult<User> {
+        for u in self.users()? {
+            if let Ok(u) = self.sign_in(u.id, pin) {
+                return Ok(u);
+            }
+        }
+        Err(retail_store::StoreError::WrongPin)
+    }
+}

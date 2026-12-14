@@ -144,7 +144,7 @@ fn bank_accounts_and_upi_ids_are_checked_and_kept_in_the_books() {
     assert!(names.iter().any(|(c, n)| c == acct::UPI_WAITING && n == "UPI waiting for confirmation"));
 
     // The first UPI ID is the counter default; IDs are kept in lower case.
-    let ids = s.all_upi_ids().unwrap();
+    let ids = s.upi_choices(&owner).unwrap();
     assert_eq!((ids[0].id, ids[0].upi_id.as_str(), ids[0].is_default, ids[0].cashier_allowed), (upi_sbi, "demosilks@sbi", true, true));
     assert_eq!(ids[0].label(), "SBI current account · demosilks@sbi");
     assert_eq!((ids[1].id, ids[1].is_default, ids[1].cashier_allowed), (upi_hdfc, false, false));

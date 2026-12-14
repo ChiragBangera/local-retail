@@ -2,10 +2,10 @@
 
 use retail_domain::gst::validate_gstin;
 use retail_store::setup::{CompanySetup, STATES};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 
 use crate::ctx::go;
-use crate::{Onboard, Shared, SignIn, fmt, paths};
+use crate::{Onboard, Shared, SignIn, SignInPerson, fmt, paths};
 
 fn state_options() -> Vec<String> {
     // The name only (the user, 2026-11-24): the GST state code is read from the choice.
@@ -56,7 +56,41 @@ fn validate_step(ob: &Onboard, step: i32) -> Result<(), String> {
     Ok(())
 }
 
+/// The people who may sign in, with one picked (Users and Access PRD §8a): the person whose
+/// session locked, or else the last to sign in, so the usual case is only the PIN.
+fn show_people(ctx: &Shared) {
+    let store = ctx.store.borrow();
+    let first_owner = store.owner().ok().map(|o| o.id);
+    // The owner first, then a second owner, the counter staff, and the accountant.
+    let mut people: Vec<_> = store.people().unwrap_or_default().into_iter().filter(|p| p.active).collect();
+    people.sort_by_key(|p| (if Some(p.user.id) == first_owner { 0 } else if p.user.is_owner() { 1 } else if p.user.is_accountant() { 3 } else { 2 }, p.user.name.clone()));
+    let locked = ctx.locked_from.borrow().as_ref().map(|(id, _)| *id);
+    let last = people.iter().filter(|p| p.last_sign_in.is_some()).max_by(|a, b| a.last_sign_in.cmp(&b.last_sign_in)).map(|p| p.user.id);
+    let chosen = locked.or(last).and_then(|id| people.iter().position(|p| p.user.id == id)).unwrap_or(0);
+    let rows: Vec<SignInPerson> = people
+        .iter()
+        .map(|p| {
+            let u = &p.user;
+            let role = if u.is_owner() && Some(u.id) != first_owner {
+                "Second owner"
+            } else if u.is_owner() {
+                "Owner"
+            } else if u.is_accountant() {
+                "Accountant"
+            } else {
+                store.allowances(u).map(|a| a.preset_name()).unwrap_or("Counter staff")
+            };
+            SignInPerson { id: u.id as i32, name: u.name.clone().into(), role: role.into(), owner: u.is_owner() }
+        })
+        .collect();
+    let ui = ctx.ui();
+    let si = ui.global::<SignIn>();
+    si.set_people(fmt::model(rows));
+    si.set_chosen(chosen as i32);
+}
+
 pub fn wire(ctx: &Shared) {
+    ctx.on_page("signin", show_people);
     let ui = ctx.ui();
     let ob = ui.global::<Onboard>();
     ob.set_states(fmt::strings(state_options()));
@@ -163,8 +197,8 @@ pub fn wire(ctx: &Shared) {
             si.set_error(msg.into());
             return;
         }
-        let result = c.store.borrow().sign_in(&pin);
-        c.pin_result(result.is_ok());
+        let Some(person) = si.get_people().row_data(si.get_chosen().max(0) as usize) else { return };
+        let result = c.store.borrow().sign_in(person.id as i64, &pin);
         match result {
             Ok(user) => {
                 *c.user.borrow_mut() = Some(user);
@@ -179,7 +213,7 @@ pub fn wire(ctx: &Shared) {
                 }
             }
             Err(_) => {
-                let _ = c.store.borrow().note_wrong_pin();
+                let _ = c.store.borrow().note_wrong_pin(Some(person.id as i64));
                 si.set_pin("".into());
                 si.set_error("That PIN is not correct. Try again.".into());
             }

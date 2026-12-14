@@ -13,6 +13,7 @@ use retail_store::setup::{CompanySetup, User};
 use retail_store::{Store, StoreError};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -70,7 +71,7 @@ fn setup() -> Shop {
     let vid = s.product_variants(pid).unwrap()[0].variant_id;
     let vendor = s.save_vendor(&owner, None, &VendorInput { name: "METRO APPAREL".into(), state_code: "29".into(), ..Default::default() }).unwrap();
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     let draft = PurchaseDraft {
         vendor_id: vendor,
         supplier_bill_no: "MA-1".into(),

@@ -16,6 +16,7 @@ use retail_store::{Store, StoreError};
 use time::Duration;
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -87,7 +88,7 @@ fn scheduled_sales_apply_safely_and_keep_their_place_on_each_line() {
     // Checks before approval.
     let silk = terms("Silk festival", SaleOff::Percent(2_000), SaleScope::Category("silk".into()), false);
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(matches!(s.approve_sale(&cashier, &silk), Err(StoreError::NeedsApproval(_))));
     assert!(s.approve_sale(&owner, &SaleTerms { name: " ".into(), ..silk.clone() }).is_err());
     assert!(s.approve_sale(&owner, &SaleTerms { ends: today() - Duration::days(1), ..silk.clone() }).is_err());

@@ -1,6 +1,9 @@
 //! A second backup folder: every backup is copied there and checked; a missing pen drive is
 //! a failed copy, not a lost backup; the main folder's last backup stays the one Home shows.
 
+mod common;
+use common::SignInByPin;
+
 use std::path::PathBuf;
 
 use retail_store::Store;
@@ -37,7 +40,7 @@ fn backups_are_copied_to_the_second_folder_and_checked() {
 
     // Only the owner, and never the main folder itself.
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(s.set_second_backup_dir(&cashier, Some(&second)).is_err());
     assert!(s.set_second_backup_dir(&owner, Some(&main)).is_err());
     s.set_second_backup_dir(&owner, Some(&second)).unwrap();

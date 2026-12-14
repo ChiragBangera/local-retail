@@ -13,6 +13,7 @@ use retail_store::setup::{CompanySetup, User};
 use retail_store::Store;
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -100,7 +101,7 @@ fn short_cash_is_booked_and_the_rest_goes_home() {
     assert_eq!(s.account_balance(acct::OWNER_DRAWINGS).unwrap(), rs(1_250));
     assert_eq!(s.profit_and_loss(today(), today()).unwrap().profit, profit_before - rs(50), "only the shortage is a cost");
     // Takings are what was sold, not what was taken home.
-    assert_eq!(s.day_summary(today()).unwrap().cash, rs(1_898));
+    assert_eq!(s.today_summary().unwrap().cash, rs(1_898));
 
     // One closing a day.
     let err = s.close_day(&owner, rs(500), rs(500), CashOut::Owner, "").unwrap_err();
@@ -170,7 +171,7 @@ fn a_shop_set_up_before_closings_gets_the_new_account() {
     let mut s = Store::open(&path).unwrap();
     let names: Vec<String> = s.account_balances().unwrap().into_iter().map(|a| a.code).collect();
     assert!(names.iter().any(|c| c == acct::CASH_SHORT_OVER), "the migration adds Cash short or over");
-    let owner = s.sign_in("4826").unwrap();
+    let owner = s.sign_in_pin("4826").unwrap();
     // ₹10 found in an empty drawer is booked to the new account.
     s.close_day(&owner, rs(10), rs(10), CashOut::Owner, "").unwrap();
     assert!(s.books_balance().unwrap());

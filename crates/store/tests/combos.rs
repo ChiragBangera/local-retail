@@ -14,6 +14,7 @@ use retail_store::setup::{CompanySetup, User};
 use time::Duration;
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -260,7 +261,7 @@ fn items_that_go_together_are_the_owners_list() {
     assert!(s.combo_ideas().unwrap()[0].paired);
 
     s.add_cashier(&owner, "Cash", "5823").unwrap();
-    let cashier = s.sign_in("5823").unwrap();
+    let cashier = s.sign_in_pin("5823").unwrap();
     assert!(s.remove_item_pair(&cashier, id).is_err());
     s.remove_item_pair(&owner, id).unwrap();
     assert_eq!(s.item_pairs().unwrap().len(), 1);

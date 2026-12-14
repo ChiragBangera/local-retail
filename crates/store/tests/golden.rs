@@ -14,6 +14,7 @@ use retail_store::tailoring::{JobInput, OrderFilter, TailoringOrderInput};
 use retail_store::{Store, StoreError};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -103,8 +104,8 @@ fn cash(amount: Paise) -> Checkout {
 #[test]
 fn full_shop_loop() {
     let (mut s, owner) = setup();
-    assert_eq!(s.sign_in("1234").unwrap().id, owner.id);
-    assert!(matches!(s.sign_in("9917"), Err(StoreError::WrongPin)));
+    assert_eq!(s.sign_in_pin("1234").unwrap().id, owner.id);
+    assert!(matches!(s.sign_in_pin("9917"), Err(StoreError::WrongPin)));
 
     let vids = tshirt(&mut s, &owner);
     assert_eq!(vids.len(), 4);
@@ -426,7 +427,7 @@ fn discount_below_safe_price_needs_owner() {
     assert!(s.below_floor(&ok).unwrap().is_empty());
     // An employee may give a discount only up to their allowance (Users and Access PRD §6.1).
     let kiran_id = s.add_cashier(&owner, "Kiran", "6082").unwrap();
-    let kiran = s.sign_in("6082").unwrap();
+    let kiran = s.sign_in_pin("6082").unwrap();
     let total = s.preview_sale(&ok).unwrap().totals.grand_total;
     assert!(matches!(s.finalize_sale(&kiran, &ok, &cash(total)), Err(StoreError::NeedsApproval(m)) if m.contains("a discount of 10% is more than Kiran may give without the owner (0%)")));
     let mut senior = retail_store::people::Allowances::SENIOR_STAFF;

@@ -148,7 +148,7 @@ fn reset_form(ctx: &Shared, form: &Form, l: &Lists, carry: bool) {
     let code = ctx.pending_barcode.borrow().clone().unwrap_or_default();
     p.set_pending_barcode(fmt::short_code(&code).into());
     let last = if carry { ctx.store.borrow().last_product(None).ok().flatten() } else { None };
-    lists::start_form(ctx, l, last.as_ref(), last.as_ref().map(|t| t.kind).unwrap_or_default());
+    lists::start_form(ctx, l, last.as_ref());
     if let Some(t) = last {
         p.set_kind(KINDS.iter().position(|k| *k == t.kind).unwrap_or(0) as i32);
         p.set_hsn(t.hsn.clone().into());
@@ -204,7 +204,7 @@ fn save_new(c: &Shared, f: &Form, l: &Lists, next: bool) {
     let ui = c.ui();
     let p = ui.global::<Products>();
     let kind = KINDS[p.get_kind().clamp(0, 3) as usize];
-    if lists::mark_unlisted(c, l, false) {
+    if lists::mark_unlisted(c, l) {
         let n = c.store.borrow().box_names();
         p.set_error(format!("Pick the {}, {}, and {} from your lists, and every other detail from its list. Nothing typed is kept.", n.brand.to_lowercase(), n.item.to_lowercase(), n.model.to_lowercase()).into());
         return;
@@ -386,7 +386,7 @@ fn open_edit(c: &Shared, f: &Form, l: &Lists, pid: i64) {
     p.set_hsn_help(hsn_help(x.kind).into());
     lists::show_item_line(c, &x.item);
     *l.rows.borrow_mut() = c.store.borrow().product_attributes(pid).unwrap_or_default();
-    lists::show_rows(c, l, false);
+    lists::show_rows(c, l);
     lists::clear_chips(&p, l);
     // Every price of each size, so it is plain which pieces a price is for (the user,
     // 2026-12-06): the price now, which new stock comes in at, is changed here; an older price
@@ -448,7 +448,7 @@ fn save_edit(c: &Shared, f: &Form, l: &Lists) {
     let ui = c.ui();
     let p = ui.global::<Products>();
     let pid = p.get_editing() as i64;
-    if lists::mark_unlisted(c, l, false) {
+    if lists::mark_unlisted(c, l) {
         let n = c.store.borrow().box_names();
         p.set_error(format!("Pick the {}, {}, and {} from your lists, and every other detail from its list. Nothing typed is kept.", n.brand.to_lowercase(), n.item.to_lowercase(), n.model.to_lowercase()).into());
         return;
@@ -595,15 +595,6 @@ pub fn wire(ctx: &Shared) {
     let c = ctx.clone();
     p.on_open(move |id| open_detail(&c, id as i64));
 
-    let (c, l) = (ctx.clone(), lists.clone());
-    p.on_kind_changed(move |i| {
-        let ui = c.ui();
-        let p = ui.global::<Products>();
-        let kind = KINDS[i.clamp(0, 3) as usize];
-        lists::kind_changed(&c, &l, kind);
-        p.set_hsn(kind.default_hsn().into());
-        p.set_hsn_help(hsn_help(kind).into());
-    });
 
     let (c, f, l) = (ctx.clone(), form.clone(), lists.clone());
     p.on_build_matrix(move || {

@@ -9,6 +9,7 @@ use retail_store::setup::{CompanySetup, User};
 use retail_store::{Store, StoreError};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -254,7 +255,7 @@ fn held_items_are_decided_piece_by_piece() {
 
     // Only the owner; not more than is held; not to the same state; the vendor needs a claim.
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(matches!(s.decide_held(&cashier, repair, Qty::ONE, HeldAction::BackOnSale, ""), Err(StoreError::NeedsApproval(_))));
     assert!(s.decide_held(&owner, repair, Qty::units(4), HeldAction::BackOnSale, "").is_err());
     assert!(s.decide_held(&owner, repair, Qty::ONE, HeldAction::Move(HeldState::Repair), "").is_err());

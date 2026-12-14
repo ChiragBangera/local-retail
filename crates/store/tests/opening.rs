@@ -13,6 +13,7 @@ use retail_store::{Store, StoreError};
 use time::Duration;
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -82,7 +83,7 @@ fn opening_balances_post_only_what_changed() {
     let first = amounts(&[(acct::CASH, 5_000), (acct::BANK, 20_000), (&hdfc_code, -1_200), (acct::DEPOSITS, 50_000), (acct::LOANS, 1_00_000)]);
     assert!(matches!(s.save_opening_balances(&owner, today() + Duration::days(1), &first, ""), Err(StoreError::Invalid(_))));
     let cashier_id = s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert_eq!(cashier.id, cashier_id);
     assert!(matches!(s.save_opening_balances(&cashier, start, &first, ""), Err(StoreError::NeedsApproval(_))));
     // Cash, deposits, and loans cannot be below zero; a bank can be overdrawn.

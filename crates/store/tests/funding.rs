@@ -15,6 +15,7 @@ use retail_store::setup::{CompanySetup, User};
 use time::Duration;
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -82,7 +83,7 @@ fn the_vendors_part_is_claimed_and_taken_off_what_the_shop_owes() {
     assert_eq!(s.sale_funding(id).unwrap().unwrap().owed, rs(100));
 
     s.add_cashier(&owner, "Ravi", "5813").unwrap();
-    let cashier = s.sign_in("5813").unwrap();
+    let cashier = s.sign_in_pin("5813").unwrap();
     assert!(s.claim_sale_funding(&cashier, id, "").is_err());
     let number = s.claim_sale_funding(&owner, id, "Asked on the phone").unwrap();
     assert!(number.starts_with("VS/"), "{number}");

@@ -920,8 +920,8 @@ impl Store {
         Ok(with_sales(self.conn(), cart, today())?.1)
     }
 
-    /// What the sales would do to a bill's lines on `day` (a clearance sale going deeper from
-    /// a later day, for the owner to see and for tests); the counter always uses today.
+    /// What the sales would do to a bill's lines on `day`, so the tests can see a clearance
+    /// sale go deeper from a later day; the counter always uses today.
     pub fn sales_on_bill_on(&self, cart: &Cart, day: Date) -> StoreResult<Vec<LineSale>> {
         Ok(with_sales(self.conn(), cart, day)?.1)
     }

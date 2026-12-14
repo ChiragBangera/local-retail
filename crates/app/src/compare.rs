@@ -144,7 +144,7 @@ pub fn open(ctx: &Shared) {
     let ui = ctx.ui();
     let p = ui.global::<Promo>();
     if p.get_cmp_lift().trim().is_empty() {
-        p.set_cmp_lift("50".into());
+        p.set_cmp_lift((retail_store::what_if::FIRST_LIFT_BPS / 100).to_string().into());
     }
     show(ctx);
     p.set_cmp_open(true);

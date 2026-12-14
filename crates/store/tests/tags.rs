@@ -1,6 +1,9 @@
 //! Price tag design (PRD §7.3): owner only, checked before saving, audited, and an older
 //! saved tag size still prints, now with a QR code.
 
+mod common;
+use common::SignInByPin;
+
 use retail_domain::tags::{TagCode, TagLayout, TagLines};
 use retail_store::setup::CompanySetup;
 use retail_store::{Store, StoreError};
@@ -31,7 +34,7 @@ fn tag_design_is_the_owners_and_is_checked_before_saving() {
 
     // A cashier cannot change it.
     s.add_cashier(&owner, "Ravi", "7391").unwrap();
-    let cashier = s.sign_in("7391").unwrap();
+    let cashier = s.sign_in_pin("7391").unwrap();
     assert!(matches!(s.save_tag_layout(&cashier, &TagLayout::default()), Err(StoreError::NeedsApproval(_))));
     assert_eq!(s.tag_layout().unwrap(), shop);
 }
@@ -82,6 +85,6 @@ fn the_owner_picks_other_details_for_tags() {
     // A detail that is not the shop's is refused; a cashier cannot choose.
     assert!(matches!(s.save_tag_details(&owner, &["other:sleeve".into()]), Err(StoreError::Invalid(_))));
     s.add_cashier(&owner, "Ravi", "7391").unwrap();
-    let cashier = s.sign_in("7391").unwrap();
+    let cashier = s.sign_in_pin("7391").unwrap();
     assert!(matches!(s.save_tag_details(&cashier, &[]), Err(StoreError::NeedsApproval(_))));
 }

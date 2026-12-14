@@ -1,6 +1,9 @@
 //! Oversight, 4b (Users and Access PRD §11): the activity log by period, person, and kind, lines
 //! removed before finishing, and By person with a note on whoever stands out.
 
+mod common;
+use common::SignInByPin;
+
 use retail_domain::accounting::PaymentMode;
 use retail_domain::{Paise, Qty};
 use retail_store::oversight::ActivityKind;
@@ -29,7 +32,7 @@ fn by_person_and_the_activity_log() {
     let owner = s.create_company(&CompanySetup { name: "T".into(), state_code: "29".into(), owner_name: "Ramesh".into(), owner_pin: "4826".into(), ..Default::default() }).unwrap();
     let ravi_id = s.add_cashier(&owner, "Ravi", "5173").unwrap();
     s.set_allowances(&owner, ravi_id, Allowances { discount_bps: 1_000, ..Allowances::SENIOR_STAFF }).unwrap();
-    let ravi = s.sign_in("5173").unwrap();
+    let ravi = s.sign_in_pin("5173").unwrap();
     s.note_sign_in(&ravi).unwrap();
 
     sell(&mut s, &ravi, &stitching(1_000, CartDiscount::Percent(1_000)));
@@ -76,7 +79,7 @@ fn drawer_counts_and_small_expenses() {
     let mut s = Store::open_in_memory().unwrap();
     let owner = s.create_company(&CompanySetup { name: "T".into(), state_code: "29".into(), owner_name: "Ramesh".into(), owner_pin: "4826".into(), ..Default::default() }).unwrap();
     let ravi_id = s.add_cashier(&owner, "Ravi", "5173").unwrap();
-    let ravi = s.sign_in("5173").unwrap();
+    let ravi = s.sign_in_pin("5173").unwrap();
     sell(&mut s, &owner, &stitching(1_000, CartDiscount::None));
 
     assert!(matches!(s.count_drawer(&ravi, Paise::from_rupees(900), ""), Err(StoreError::NeedsApproval(_))));

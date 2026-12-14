@@ -17,6 +17,7 @@ use retail_store::{Store, StoreError};
 use time::{Date, Duration};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -113,7 +114,7 @@ fn the_budget_counts_this_years_discount_less_returns_and_warns_at_each_mark() {
 
     // Only the owner sets it, and never in the accountant's session.
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(matches!(s.set_discount_budget(&cashier, &budget(1_000, 0, &[75, 90, 100])), Err(StoreError::NeedsApproval(_))));
     s.set_read_only(true);
     assert!(s.set_discount_budget(&owner, &budget(1_000, 0, &[75, 90, 100])).is_err());
@@ -289,7 +290,7 @@ fn item_budgets_count_their_own_products() {
 
     // Only the owner, and only an item on the list.
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     assert!(matches!(s.set_category_budget(&cashier, "Saree", rs(1_000), 0), Err(StoreError::NeedsApproval(_))));
     assert!(matches!(s.set_category_budget(&owner, "Lehengas and more", rs(1_000), 0), Err(StoreError::Invalid(_))));
     assert!(s.set_category_budget(&owner, "Saree", rs(1_000), 6_000).is_err(), "at most half of sales");

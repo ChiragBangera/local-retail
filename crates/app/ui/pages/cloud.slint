@@ -14,7 +14,10 @@ export struct CloudPlace {
 }
 
 export global Cloud {
-    // The Backup page.
+    // The Backup page. Turning cloud backup on is offered only once the owner's phone app
+    // keeps the key instead of a paper slip (PRD §20.2, the user, 2026-12-14); until then the
+    // panel shows only where cloud backup is already on, and in the demo's cloud scenes.
+    in property <bool> offered: false;
     in property <bool> on;
     in property <string> dir;
     // The last locked copy, or why there is none; `ok` false shows it as a warning.
@@ -250,7 +253,7 @@ export component CloudSetupDialog inherits Dialog {
                                 // Then on to step 3, ready for the scanner.
                                 clicked => {
                                     Cloud.print-key();
-                                    sv.viewport-y = min(0px, sv.visible-height - steps.preferred-height);
+                                    sv.content-y = min(0px, sv.visible-height - steps.preferred-height);
                                     key-box.focus-input();
                                 }
                             }

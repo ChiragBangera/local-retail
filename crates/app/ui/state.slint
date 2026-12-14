@@ -18,13 +18,11 @@ export global App {
     // true for the owner.
     in property <bool> can-stitch: true;
     in property <bool> can-collect-dues: true;
-    in property <bool> can-add-products: true;
     in property <bool> can-print-tags: true;
     in property <bool> can-count-drawer: true;
     in property <bool> can-small-expenses: false;
     // "You may give up to 5% off without the owner", for an employee's discount box.
     in property <string> discount-note;
-    in property <string> backup-note;
     in property <bool> backup-attention;
     in property <int> tailoring-attention;
     in property <int> drafts-attention;
@@ -117,7 +115,19 @@ export global Onboard {
     callback choose-folder();
 }
 
+// A person on the sign-in screen (Users and Access PRD §8a): their name is picked, then the
+// PIN typed. `role` is the words under the name.
+export struct SignInPerson {
+    id: int,
+    name: string,
+    role: string,
+    owner: bool,
+}
+
 export global SignIn {
+    in property <[SignInPerson]> people;
+    // The person picked: the last to sign in, at first.
+    in-out property <int> chosen;
     in-out property <string> pin;
     in-out property <string> error;
     // Why the app locked, and whose bill it held (Users and Access PRD §8).

@@ -12,6 +12,7 @@ use retail_store::setup::{CompanySetup, User};
 use time::{Date, Duration, Month};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -68,7 +69,7 @@ fn a_template_keeps_the_terms_and_is_checked_again_when_used() {
     let items = SaleTerms { scope: SaleScope::Items(vec![SaleItem { variant_id: vid, off_bps: 2_000 }]), ..sale("Clearance") };
     assert!(s.save_sale_template(&owner, &items).is_err());
     s.add_cashier(&owner, "Ravi", "5813").unwrap();
-    let cashier = s.sign_in("5813").unwrap();
+    let cashier = s.sign_in_pin("5813").unwrap();
     assert!(s.remove_sale_template(&cashier, id).is_err());
     s.remove_sale_template(&owner, id).unwrap();
     assert!(s.sale_templates(today()).unwrap().is_empty());

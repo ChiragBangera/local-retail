@@ -11,6 +11,7 @@ use retail_store::setup::{CompanySetup, User};
 use retail_store::{Store, StoreError};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -62,7 +63,7 @@ fn no_bill_returns_are_exchange_only_at_the_lowest_recent_price() {
     let vid = s.product_variants(pid).unwrap()[0].variant_id;
     s.post_opening_stock(&owner, vid, Qty::units(10), rs(520)).unwrap();
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     let ok = OwnerOverride { owner: owner.clone(), reason: "Regular customer, lost the bill".into() };
     let req = |dest: Destination| NoBillRequest {
         variant_id: vid,

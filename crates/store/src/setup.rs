@@ -196,27 +196,36 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound("Owner account".into()))
     }
 
-    /// Checks a PIN against any active user and returns who it belongs to.
-    pub fn sign_in(&self, pin: &str) -> StoreResult<User> {
-        let mut st = self.conn().prepare("SELECT id, name, role, pin_hash FROM users WHERE active = 1")?;
-        let rows: Vec<(User, String)> = st
-            .query_map([], |r| Ok((User { id: r.get(0)?, name: r.get(1)?, role: r.get(2)? }, r.get(3)?)))?
-            .collect::<Result<_, _>>()?;
-        for (u, h) in rows {
-            if verify_pin(pin, &h) {
-                return Ok(u);
-            }
+    /// Checks the PIN of the person picked at the sign-in screen. A PIN opens only its own
+    /// person (Users and Access PRD §8a): people pick their name first, so PINs need not
+    /// differ between people, and nobody learns another person's PIN by choosing their own.
+    pub fn sign_in(&self, user_id: i64, pin: &str) -> StoreResult<User> {
+        let row: Option<(User, String)> = self
+            .conn()
+            .query_row("SELECT id, name, role, pin_hash FROM users WHERE id = ?1 AND active = 1", [user_id], |r| {
+                Ok((User { id: r.get(0)?, name: r.get(1)?, role: r.get(2)? }, r.get(3)?))
+            })
+            .optional()?;
+        match row {
+            Some((u, h)) if verify_pin(pin, &h) => Ok(u),
+            _ => Err(StoreError::WrongPin),
         }
-        Err(StoreError::WrongPin)
     }
 
-    /// Owner approval: the PIN must be the owner's.
-    pub fn verify_owner_pin(&self, pin: &str) -> StoreResult<User> {
-        let u = self.sign_in(pin)?;
-        if !u.is_owner() {
+    /// Owner approval at the counter: the PIN must be an owner's. The signed-in person's own
+    /// PIN never approves for them, even when an owner happens to have the same one, so
+    /// choosing a PIN and trying it here cannot find out an owner's.
+    pub fn verify_owner_pin(&self, pin: &str, asking: Option<&User>) -> StoreResult<User> {
+        if let Some(a) = asking.filter(|a| !a.is_owner())
+            && self.sign_in(a.id, pin).is_ok()
+        {
             return Err(StoreError::WrongPin);
         }
-        Ok(u)
+        let owners: Vec<i64> = {
+            let mut st = self.conn().prepare("SELECT id FROM users WHERE role = 'owner' AND active = 1 ORDER BY id")?;
+            st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+        };
+        owners.into_iter().find_map(|id| self.sign_in(id, pin).ok()).ok_or(StoreError::WrongPin)
     }
 
     pub fn add_cashier(&mut self, owner: &User, name: &str, pin: &str) -> StoreResult<i64> {
@@ -234,7 +243,7 @@ impl Store {
         let name = retail_domain::casing::proper(&required(name, match role { "accountant" => "accountant's name", "owner" => "second owner's name", _ => "cashier's name" })?);
         // The owner gives a temporary PIN; the person chooses their own at the next sign-in
         // (Users and Access PRD §8).
-        self.check_new_pin(pin, None)?;
+        self.check_new_pin(pin)?;
         let hash = hash_pin(pin)?;
         self.tx(|tx| {
             tx.execute("INSERT INTO users(name, role, pin_hash, created_at, must_change_pin) VALUES (?1, ?2, ?3, ?4, 1)", (&name, role, &hash, now_string()))?;
@@ -288,13 +297,6 @@ impl Store {
         load_rules(self.conn())
     }
 
-    pub fn save_tax_rule(&mut self, user: &User, rule: &TaxRule) -> StoreResult<()> {
-        require_owner(user)?;
-        self.tx(|tx| {
-            save_rule(tx, rule)?;
-            audit(tx, Some(user.id), "tax_rule.save", "tax_rule", None, &rule.code)
-        })
-    }
 }
 
 pub fn require_owner(user: &User) -> StoreResult<()> {

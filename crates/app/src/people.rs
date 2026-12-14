@@ -425,12 +425,9 @@ fn refresh_vendors(ctx: &Shared) {
     let p = ui.global::<People>();
     let store = ctx.store.borrow();
     let vendors = store.vendors("").unwrap_or_default();
-    let workers = store.workers().unwrap_or_default();
     let vt: Paise = vendors.iter().map(|v| v.payable.max(Paise::ZERO)).sum();
-    let wt: Paise = workers.iter().map(|w| w.payable.max(Paise::ZERO)).sum();
     p.set_vendor_total(format!("You owe vendors {}", vt.format_inr()).into());
     p.set_vendor_twice(vendor_twice(&store.same_vendor_groups().unwrap_or_default()).into());
-    p.set_worker_total(format!("You owe tailors {}", wt.format_inr()).into());
     p.set_vendors(fmt::model(
         vendors
             .into_iter()
@@ -441,19 +438,6 @@ fn refresh_vendors(ctx: &Shared) {
                     .collect::<Vec<_>>()
                     .join(" · ");
                 row(v.id, v.name, sub, String::new(), String::new(), v.payable.format_inr(), "", "")
-            })
-            .collect(),
-    ));
-    p.set_workers(fmt::model(
-        workers
-            .into_iter()
-            .map(|w| {
-                let role = match w.role.as_str() {
-                    "cutter" => "Cutting",
-                    "tailor" => "Stitching",
-                    _ => "Cutting and stitching",
-                };
-                row(w.id, w.name, format!("{role} · {}", w.phone), String::new(), String::new(), w.payable.format_inr(), "", "")
             })
             .collect(),
     ));
@@ -474,8 +458,6 @@ fn open_customer(ctx: &Shared, id: i64) {
         info.push(cust.address.clone());
     }
     p.set_cd_info(info.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ").into());
-    p.set_cd_dues(if cust.dues.0 > 0 { cust.dues.format_inr().into() } else { "Nothing".into() });
-    p.set_cd_advance(if cust.advance.0 > 0 { cust.advance.format_inr().into() } else { "None".into() });
     p.set_cd_bills(fmt::model(
         store
             .customer_invoices(id)
@@ -909,28 +891,16 @@ pub fn wire(ctx: &Shared) {
         }
     });
 
-    // Paying vendors (kind 1) and workers (kind 2).
-    let pay_target = Rc::new(Cell::new((0u8, 0i64)));
+    // Paying a vendor.
+    let pay_target = Rc::new(Cell::new(0i64));
     let (c, t) = (ctx.clone(), pay_target.clone());
     p.on_pay_vendor(move |id| {
         let Ok(v) = c.store.borrow().vendor(id as i64) else { return };
         let ui = c.ui();
         let p = ui.global::<People>();
-        t.set((1, id as i64));
+        t.set(id as i64);
         p.set_pay_title(format!("Pay {} (you owe {})", v.name, v.payable.format_inr()).into());
         p.set_pay_amount(v.payable.max(Paise::ZERO).to_plain().into());
-        p.set_dialog_error("".into());
-        p.set_pay_open(true);
-    });
-    let (c, t) = (ctx.clone(), pay_target.clone());
-    p.on_pay_worker(move |id| {
-        let w = c.store.borrow().workers().ok().and_then(|ws| ws.into_iter().find(|w| w.id == id as i64));
-        let Some(w) = w else { return };
-        let ui = c.ui();
-        let p = ui.global::<People>();
-        t.set((2, id as i64));
-        p.set_pay_title(format!("Pay {} (you owe {})", w.name, w.payable.format_inr()).into());
-        p.set_pay_amount(w.payable.max(Paise::ZERO).to_plain().into());
         p.set_dialog_error("".into());
         p.set_pay_open(true);
     });
@@ -944,9 +914,7 @@ pub fn wire(ctx: &Shared) {
         };
         let mode = [PaymentMode::Cash, PaymentMode::Upi, PaymentMode::Bank][p.get_pay_mode().clamp(0, 2) as usize];
         let user = c.actor();
-        let (kind, id) = t.get();
-        let r = if kind == 1 { c.store.borrow_mut().pay_vendor(&user, id, mode, amount, "") } else { c.store.borrow_mut().pay_worker(&user, id, mode, amount, "") };
-        match r {
+        match c.store.borrow_mut().pay_vendor(&user, t.get(), mode, amount, "") {
             Ok(_) => {
                 p.set_pay_open(false);
                 refresh_vendors(&c);

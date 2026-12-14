@@ -118,7 +118,6 @@ export global Admin {
     // Today, Yesterday, This month, Last month, This financial year (P_* in admin.rs).
     in-out property <int> period: 0;
     in-out property <int> report: 0;
-    in property <string> r-heading;
     in property <[ListRow]> r-rows;
     in property <string> r-h-title;
     in property <string> r-h-a;
@@ -177,9 +176,8 @@ export global Admin {
     in-out property <int> r-stock-cut: 1;
     in-out property <int> r-val-cut: 3;
     // Every Group by menu's choices (ItemCut::labels: the fixed cuts, then the details the
-    // owner added for products), and Discount Watch's with Reason and Cashier first.
+    // owner added for products).
     in property <[string]> r-cut-names: ["Each item", "Each size & colour", "Brand", "Item name", "Model or design", "Type", "Size", "Colour", "Price range"];
-    in property <[string]> r-group-names: ["Reason", "Cashier", "Each item", "Each size & colour", "Brand", "Item name", "Model or design", "Type", "Size", "Colour", "Price range"];
     // Books → Expenses: the head whose expenses are shown, empty for every head.
     in-out property <string> r-within;
     in property <bool> r-drill;
@@ -217,7 +215,6 @@ export global Admin {
     in-out property <int> r-year;
     // The rows carry bars to draw (Sales by month).
     in property <bool> r-bars;
-    in-out property <int> r-gst;
     // Stock: 0 on hand, 1 corrections and own use, 2 value on a date, 3 slow stock.
     in-out property <int> r-stock;
     // Slow stock: no sale in 60, 90, or 180 days (SLOW_DAYS in admin.rs).
@@ -233,16 +230,6 @@ export global Admin {
     callback r-dates-edited();
     // Print or save the report on screen as an A4 PDF, as shown (PRD §19.4).
     callback report-pdf();
-    // Discount Watch: the yearly discount budget (PRD §12), for the owner and accountant.
-    // Its words, how full the bar is (0 to 1), where the pace expects it by today (below 0
-    // for none), "info" or "warning", and false for the line saying none is set.
-    in property <bool> bud-show;
-    in property <string> bud-title;
-    in property <string> bud-text;
-    in property <float> bud-used;
-    in property <float> bud-pace: -1;
-    in property <string> bud-kind: "info";
-    in property <bool> bud-set: true;
     // Account ledger: which account, from the list of all accounts.
     in-out property <int> r-ledger;
     in property <[string]> r-ledger-options;
@@ -983,7 +970,7 @@ export component BackupPage inherits Rectangle {
                 }
             }
         }
-        CloudPanel { }
+        if Cloud.on || Cloud.offered: CloudPanel { }
         SectionTitle { text: "Recent backups"; }
         ListTable {
             vertical-stretch: 1;

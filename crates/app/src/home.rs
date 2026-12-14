@@ -167,9 +167,7 @@ pub fn refresh_badges(ctx: &Shared) {
     let (tailoring, drafts) = ctx.store.borrow().attention_counts().unwrap_or_default();
     app.set_tailoring_attention(tailoring as i32);
     app.set_drafts_attention(drafts as i32);
-    let (note, attention) = backup_state(ctx);
-    app.set_backup_note(note.into());
-    app.set_backup_attention(attention);
+    app.set_backup_attention(backup_state(ctx).1);
 }
 
 fn refresh(ctx: &Shared) {

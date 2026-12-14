@@ -11,6 +11,7 @@ use retail_store::clock::today;
 use retail_store::setup::{CompanySetup, User};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn photo(n: u8) -> NewBillFile {
@@ -25,7 +26,7 @@ fn shop() -> (Store, User, User) {
         .create_company(&CompanySetup { name: "T".into(), gst_registered: true, gstin: "29AAAAA0000A1ZY".into(), state_code: "29".into(), owner_name: "O".into(), owner_pin: "4826".into(), ..Default::default() })
         .unwrap();
     s.add_cashier(&owner, "Ravi", "1357").unwrap();
-    let cashier = s.sign_in("1357").unwrap();
+    let cashier = s.sign_in_pin("1357").unwrap();
     (s, owner, cashier)
 }
 

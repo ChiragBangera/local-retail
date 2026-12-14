@@ -22,7 +22,6 @@ pub fn apply(ctx: &Shared) {
     let a = ctx.user().and_then(|u| ctx.store.borrow().allowances(&u).ok()).unwrap_or(Allowances::ALL);
     app.set_can_stitch(a.stitching);
     app.set_can_collect_dues(a.collect_dues);
-    app.set_can_add_products(a.add_products);
     app.set_can_print_tags(a.print_tags);
     app.set_can_count_drawer(a.count_drawer);
     app.set_can_small_expenses(ctx.user().is_some_and(|u| !u.is_owner()) && a.expense_limit.0 > 0);

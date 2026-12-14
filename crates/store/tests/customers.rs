@@ -504,7 +504,7 @@ fn credit_limits_ask_the_owner_before_a_customer_owes_more() {
     s.set_usual_credit_limit(&owner, Some(one + rs(500))).unwrap();
     let limit = s.customer_credit_limit(id).unwrap();
     assert_eq!((limit.own, limit.applies()), (None, Some(one + rs(500))));
-    assert!(!limit.is_over(one));
+    assert!(limit.applies().is_some_and(|l| one <= l));
 
     // A second kurti left due takes Asha past the usual limit: the owner is asked.
     match kurti_bill(&mut s, &cashier, asha(), kurti_m, Paise::ZERO, None) {

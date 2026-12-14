@@ -2,6 +2,9 @@
 //! not too easy, a temporary PIN replaced at the next sign-in, changing one's own PIN, the
 //! owner resetting one, switching a person off without deleting them, and sign-ins logged.
 
+mod common;
+use common::SignInByPin;
+
 use retail_store::Store;
 use retail_store::people::weak_pin;
 use retail_store::setup::CompanySetup;
@@ -16,11 +19,11 @@ fn pins_are_each_persons_own_and_not_too_easy() {
     assert!(weak_pin("3456", "").is_some() && weak_pin("6543", "").is_some());
     assert!(weak_pin("5739", "0821 240 5739").is_some());
     assert!(weak_pin("5173", "0821 240 5739").is_none());
-    for bad in ["1111", "2345", "5739", "12", "1234567", "48a1", "4826"] {
+    for bad in ["1111", "2345", "5739", "12", "1234567", "48a1"] {
         assert!(s.add_cashier(&owner, "Ravi", bad).is_err(), "{bad}");
     }
     let ravi = s.add_cashier(&owner, "Ravi", "5173").unwrap();
-    let r = s.sign_in("5173").unwrap();
+    let r = s.sign_in_pin("5173").unwrap();
     assert!(s.must_change_pin(ravi).unwrap(), "the owner's PIN is temporary");
     s.note_sign_in(&r).unwrap();
     assert!(s.people().unwrap().iter().any(|p| p.user.id == ravi && p.last_sign_in.is_some()));
@@ -28,31 +31,94 @@ fn pins_are_each_persons_own_and_not_too_easy() {
     // Ravi chooses his own; the current one is asked first.
     assert!(s.change_own_pin(&r, "0000", "6082").is_err());
     assert!(s.change_own_pin(&r, "5173", "5173").is_err());
-    assert!(s.change_own_pin(&r, "5173", "4826").is_err(), "the owner's");
     s.change_own_pin(&r, "5173", "6082").unwrap();
     assert!(!s.must_change_pin(ravi).unwrap());
-    assert!(s.sign_in("5173").is_err() && s.sign_in("6082").is_ok());
+    assert!(s.sign_in_pin("5173").is_err() && s.sign_in_pin("6082").is_ok());
 
     // Forgotten: the owner gives a new temporary PIN.
     assert!(s.reset_pin(&r, ravi, "7419").is_err(), "owner only");
     assert!(s.reset_pin(&owner, owner.id, "7419").is_err(), "not the owner's own");
     s.reset_pin(&owner, ravi, "7419").unwrap();
-    assert!(s.must_change_pin(ravi).unwrap() && s.sign_in("7419").is_ok());
+    assert!(s.must_change_pin(ravi).unwrap() && s.sign_in_pin("7419").is_ok());
 
     // Switched off: the PIN stops working; the person stays.
     assert!(s.set_person_active(&owner, owner.id, false).is_err());
     s.set_person_active(&owner, ravi, false).unwrap();
-    assert!(s.sign_in("7419").is_err());
+    assert!(s.sign_in_pin("7419").is_err());
     let p = s.people().unwrap().into_iter().find(|p| p.user.id == ravi).unwrap();
     assert!(!p.active && p.user.name == "Ravi");
     s.set_person_active(&owner, ravi, true).unwrap();
-    assert!(s.sign_in("7419").is_ok());
+    assert!(s.sign_in_pin("7419").is_ok());
 
     // Wrong PINs are counted for the owner.
-    s.note_wrong_pin().unwrap();
+    s.note_wrong_pin(Some(ravi)).unwrap();
     assert_eq!(s.wrong_pins_since("2000-01-01").unwrap(), 1);
     let actions: i64 = s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action IN ('user.sign_in', 'user.change_pin', 'user.reset_pin', 'user.switch_off', 'user.switch_on')", [], |r| r.get(0)).unwrap();
     assert_eq!(actions, 5);
+}
+
+/// Users and Access PRD §8a (the user, 2026-12-14): the name is picked, then the PIN. A PIN
+/// opens only its own person, so two people may have the same one and nobody is told whose
+/// it is; the person signed in never approves as the owner with their own PIN; and wrong PINs
+/// pause entry for longer each time, kept in the activity log.
+#[test]
+fn a_pin_opens_only_its_own_person() {
+    let mut s = Store::open_in_memory().unwrap();
+    let owner = s.create_company(&CompanySetup { name: "T".into(), state_code: "29".into(), owner_name: "O".into(), owner_pin: "4826".into(), ..Default::default() }).unwrap();
+    let ravi_id = s.add_cashier(&owner, "Ravi", "5173").unwrap();
+    assert!(s.sign_in(ravi_id, "4826").is_err() && s.sign_in(owner.id, "5173").is_err(), "another person's PIN opens nothing");
+    let ravi = s.sign_in(ravi_id, "5173").unwrap();
+
+    // Ravi happens to choose the owner's PIN: allowed, and nothing says whose it is.
+    s.change_own_pin(&ravi, "5173", "4826").unwrap();
+    assert_eq!(s.sign_in(ravi_id, "4826").unwrap().name, "Ravi");
+    assert_eq!(s.sign_in(owner.id, "4826").unwrap().id, owner.id);
+    // At the counter his own PIN does not approve as the owner's, even though it is the same.
+    assert!(s.verify_owner_pin("4826", Some(&ravi)).is_err());
+    assert_eq!(s.verify_owner_pin("4826", None).unwrap().id, owner.id);
+    assert_eq!(s.verify_owner_pin("4826", Some(&owner)).unwrap().id, owner.id);
+    s.change_own_pin(&ravi, "4826", "6082").unwrap();
+    assert_eq!(s.verify_owner_pin("4826", Some(&ravi)).unwrap().id, owner.id);
+    assert!(s.verify_owner_pin("6082", Some(&ravi)).is_err(), "only an owner's PIN approves");
+
+    // Wrong PINs: every fifth in a row pauses entry, for longer each time.
+    for _ in 0..4 {
+        s.note_wrong_pin(Some(ravi_id)).unwrap();
+    }
+    assert_eq!(s.pin_pause().unwrap(), None, "four wrong PINs do not pause");
+    s.note_wrong_owner_pin(Some(&ravi)).unwrap();
+    assert!(s.pin_pause().unwrap().is_some_and(|left| left > 25 && left <= 30), "the fifth, at the counter too, pauses for 30 seconds");
+    // Time passing: every logged time moved back by `secs`.
+    let back = |s: &Store, secs: i64| {
+        let rows: Vec<(i64, String)> = s.conn().prepare("SELECT id, at FROM audit_events").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+        for (id, at) in rows {
+            let t = retail_store::clock::seconds_of(&at).unwrap() - secs;
+            let date = time::Date::from_julian_day(t.div_euclid(86_400) as i32).unwrap();
+            let rest = t.rem_euclid(86_400);
+            let stamp = format!("{} {:02}:{:02}:{:02}", retail_store::clock::fmt_date(date), rest / 3600, rest % 3600 / 60, rest % 60);
+            s.conn().execute("UPDATE audit_events SET at = ?1 WHERE id = ?2", (stamp, id)).unwrap();
+        }
+    };
+    back(&s, 31);
+    assert_eq!(s.pin_pause().unwrap(), None, "after 30 seconds the PIN pad works again");
+    for _ in 0..5 {
+        s.note_wrong_pin(None).unwrap();
+    }
+    assert!(s.pin_pause().unwrap().is_some_and(|left| left > 100 && left <= 120), "the tenth pauses for 2 minutes");
+    back(&s, 121);
+    for _ in 0..5 {
+        s.note_wrong_pin(None).unwrap();
+    }
+    assert!(s.pin_pause().unwrap().is_some_and(|left| left > 590), "the fifteenth for 10 minutes");
+    // A right PIN starts the count again.
+    back(&s, 601);
+    s.note_sign_in(&ravi).unwrap();
+    for _ in 0..4 {
+        s.note_wrong_pin(None).unwrap();
+    }
+    assert_eq!(s.pin_pause().unwrap(), None);
+    let named: i64 = s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action = 'user.wrong_pin' AND entity_id = ?1 AND detail = 'Ravi'", [ravi_id], |r| r.get(0)).unwrap();
+    assert_eq!(named, 4, "a wrong PIN names the person picked");
 }
 
 /// Users and Access PRD §5.2, §12: in an employee's session the store refuses reports and the
@@ -64,7 +130,7 @@ fn an_employees_session_reads_no_reports() {
     let t = retail_store::clock::today();
     s.set_counter_only(true);
     assert!(matches!(s.item_sales(t, t, retail_store::cuts::ItemCut::Name, None), Err(retail_store::StoreError::NeedsApproval(_))));
-    assert!(s.profit_and_loss(t, t).is_err() && s.trial_balance(t).is_err() && s.day_summary(t).is_err() && s.gst_return(t, t).is_err());
+    assert!(s.profit_and_loss(t, t).is_err() && s.trial_balance(t).is_err() && s.gst_return(t, t).is_err());
     assert!(s.today_summary().is_ok());
     s.set_counter_only(false);
     assert!(s.item_sales(t, t, retail_store::cuts::ItemCut::Name, None).is_ok());
@@ -80,7 +146,7 @@ fn locking_holds_the_bill_under_the_persons_name() {
     let mut s = Store::open_in_memory().unwrap();
     let owner = s.create_company(&CompanySetup { name: "T".into(), state_code: "29".into(), owner_name: "O".into(), owner_pin: "4826".into(), ..Default::default() }).unwrap();
     let ravi_id = s.add_cashier(&owner, "Ravi", "5173").unwrap();
-    let ravi = s.sign_in("5173").unwrap();
+    let ravi = s.sign_in_pin("5173").unwrap();
 
     let t = s.lock_times().unwrap();
     assert_eq!(t, LockTimes { owner: 5, counter: 30 });
@@ -117,7 +183,7 @@ fn allowances_open_exactly_their_work() {
     let mut s = Store::open_in_memory().unwrap();
     let owner = s.create_company(&CompanySetup { name: "T".into(), state_code: "29".into(), owner_name: "O".into(), owner_pin: "4826".into(), ..Default::default() }).unwrap();
     let ravi_id = s.add_cashier(&owner, "Ravi", "5173").unwrap();
-    let ravi = s.sign_in("5173").unwrap();
+    let ravi = s.sign_in_pin("5173").unwrap();
     let a = s.allowances(&ravi).unwrap();
     assert_eq!(a, Allowances::COUNTER_STAFF);
     assert_eq!((a.preset_name(), Allowances::SENIOR_STAFF.preset_name()), ("Counter staff", "Senior staff"));
@@ -150,7 +216,7 @@ fn update_checks_are_the_owners_and_recorded() {
     let mut s = Store::open_in_memory().unwrap();
     let owner = s.create_company(&CompanySetup { name: "T".into(), state_code: "29".into(), owner_name: "O".into(), owner_pin: "4826".into(), ..Default::default() }).unwrap();
     s.add_cashier(&owner, "Ravi", "5173").unwrap();
-    let ravi = s.sign_in("5173").unwrap();
+    let ravi = s.sign_in_pin("5173").unwrap();
     assert!(s.update_checks_on(), "on at first");
     assert!(s.set_update_checks(&ravi, false).is_err(), "owner only");
     s.set_update_checks(&owner, false).unwrap();
@@ -194,7 +260,7 @@ fn a_person_comes_off_the_list() {
     let typo = s.add_cashier(&owner, "Arjnu", "5173").unwrap();
     // Used the app: changed their own PIN, which is in the activity log.
     let meena = s.add_cashier(&owner, "Meena", "6082").unwrap();
-    let m = s.sign_in("6082").unwrap();
+    let m = s.sign_in_pin("6082").unwrap();
     s.change_own_pin(&m, "6082", "7391").unwrap();
 
     assert!(s.remove_person(&owner, typo).unwrap(), "never used: deleted");
@@ -205,7 +271,7 @@ fn a_person_comes_off_the_list() {
 
     assert!(!s.remove_person(&owner, meena).unwrap(), "in the history: kept for it");
     assert!(!s.people().unwrap().iter().any(|p| p.user.id == meena), "off the list");
-    assert!(s.sign_in("7391").is_err(), "and cannot sign in");
+    assert!(s.sign_in_pin("7391").is_err(), "and cannot sign in");
     let name: String = s.conn().query_row("SELECT name FROM users WHERE id = ?1", [meena], |r| r.get(0)).unwrap();
     assert_eq!(name, "Meena", "their name stays on what they did");
     assert!(s.remove_person(&owner, meena).is_err(), "already removed");
@@ -213,7 +279,7 @@ fn a_person_comes_off_the_list() {
     // Never yourself, never the first owner, and only an owner removes anyone.
     assert!(s.remove_person(&owner, owner.id).unwrap_err().to_string().contains("yourself"));
     let ravi = s.add_cashier(&owner, "Ravi", "2958").unwrap();
-    let r = s.sign_in("2958").unwrap();
+    let r = s.sign_in_pin("2958").unwrap();
     assert!(s.remove_person(&r, owner.id).is_err());
     assert!(s.people().unwrap().iter().any(|p| p.user.id == ravi));
     let removed: i64 = s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action = 'user.remove'", [], |r| r.get(0)).unwrap();

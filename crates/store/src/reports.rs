@@ -51,21 +51,6 @@ impl DaySummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StockRow {
-    pub variant_id: i64,
-    pub name: String,
-    /// Shown next to the name (PRD §19.5).
-    pub brand: String,
-    pub size: String,
-    pub color: String,
-    pub sku: String,
-    pub on_hand: Qty,
-    pub value: Paise,
-    pub price: Paise,
-    pub reorder_level: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GstRow {
     pub rate_bps: i64,
     pub taxable: Paise,
@@ -1798,11 +1783,6 @@ impl Store {
         Ok(BalanceSheet { assets, liabilities, equity, profit_to_date, total_assets, total_liabilities, total_equity })
     }
 
-    pub fn day_summary(&self, day: Date) -> StoreResult<DaySummary> {
-        self.books_open()?;
-        self.day_summary_any(day)
-    }
-
     /// The day's figures for the shell's counts too (tailoring due, drafts), in any session;
     /// screens show an employee only the counts.
     fn day_summary_any(&self, day: Date) -> StoreResult<DaySummary> {
@@ -1891,32 +1871,6 @@ impl Store {
                 name: r.get(1)?,
                 kind: AccountKind::parse(&r.get::<_, String>(2)?).unwrap_or(AccountKind::Asset),
                 balance: Paise(r.get(3)?),
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    pub fn stock_report(&self, search: &str, only_low: bool) -> StoreResult<Vec<StockRow>> {
-        let like = format!("%{}%", search.trim().to_lowercase());
-        let mut st = self.conn().prepare(
-            "SELECT v.id, p.name, v.size, v.color, v.sku, COALESCE(s.qty, 0), COALESCE(s.value, 0), v.price, p.reorder_level, TRIM(p.brand)
-             FROM variants v JOIN products p ON p.id = v.product_id LEFT JOIN stock_balances s ON s.variant_id = v.id
-             WHERE v.active = 1 AND lower(p.name || ' ' || v.sku || ' ' || v.color || ' ' || v.size) LIKE ?1
-               AND (?2 = 0 OR COALESCE(s.qty, 0) <= p.reorder_level * 1000)
-             ORDER BY p.name, v.size, v.color LIMIT 2000",
-        )?;
-        let rows = st.query_map(rusqlite::params![like, only_low], |r| {
-            Ok(StockRow {
-                variant_id: r.get(0)?,
-                name: r.get(1)?,
-                size: r.get(2)?,
-                color: r.get(3)?,
-                sku: r.get(4)?,
-                on_hand: Qty(r.get(5)?),
-                value: Paise(r.get(6)?),
-                price: Paise(r.get(7)?),
-                reorder_level: r.get(8)?,
-                brand: r.get(9)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

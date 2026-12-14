@@ -1,6 +1,6 @@
 //! The shop's lists on the Products screens (PRD §7.1, §19.5): every detail of a product is
-//! picked from a list, never typed freely. This holds the pickers on Add product, Edit details,
-//! and Add a size or colour (brand, item, model, sizes and colours as
+//! picked from a list, never typed freely. This holds the pickers on Add product, which Edit
+//! product uses too (brand, item, model, sizes and colours as
 //! chips, and the product's other details such as fabric), filling Add product in from a
 //! picked brand's or item's last product, and the Lists window where the owner adds, renames,
 //! merges, and removes values, and adds or removes a detail.
@@ -25,11 +25,8 @@ pub const SIZES: i32 = 5;
 pub const COLOURS: i32 = 6;
 /// A kind of the item (PRD §7.1a), from the item's own list.
 pub const SUB_ITEM: i32 = 7;
-/// Edit details: the same, plus 10.
-pub const EDIT: i32 = 10;
-/// The other details' rows on Add product and in Edit details.
+/// The other details' rows on Add product (Edit product uses the same form).
 pub const ROWS: i32 = 100;
-pub const EDIT_ROWS: i32 = 200;
 /// A list's drop-down shows every value (it scrolls after six).
 const LIST_ALL: usize = 1_000;
 
@@ -48,7 +45,7 @@ pub struct Lists {
     model_brand: RefCell<String>,
     /// Whose sub-items the Lists window shows (as spelled).
     sub_parent: RefCell<String>,
-    /// The item whose setting is being changed, and whether from Edit details.
+    /// The item whose setting is being changed.
     setting_item: RefCell<String>,
     /// Whether the window is adding a value rather than renaming one, or adding a detail.
     adding: Cell<bool>,
@@ -60,12 +57,10 @@ pub struct Lists {
     /// Sizes and colours picked on Add product.
     pub sizes: RefCell<Vec<String>>,
     pub colours: RefCell<Vec<String>>,
-    /// The other details on Add product and in Edit details: (detail, value).
+    /// The other details on Add product: (detail, value).
     pub rows: RefCell<Vec<(String, String)>>,
-    pub edit_rows: RefCell<Vec<(String, String)>>,
-    /// The details the menu under each can add, in its order (after "Add a detail").
+    /// The details the menu under them can add, in its order (after "Add a detail").
     more: RefCell<Vec<String>>,
-    edit_more: RefCell<Vec<String>>,
 }
 
 /// "1 product", "12 products"
@@ -78,22 +73,19 @@ pub fn tidy(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The list a field picks from. The model picks from the list of the brand on the same form
-/// (Add product or Edit details): each brand has its own models.
+/// The list a field picks from. The model picks from the list of the brand on the form:
+/// each brand has its own models.
 fn detail_of(p: &Products, l: &Lists, id: i32) -> Detail {
     match id {
-        ROWS..EDIT_ROWS => l.rows.borrow().get((id - ROWS) as usize).map(|r| Detail::Other(r.0.clone())).unwrap_or_default(),
-        EDIT_ROWS.. => l.edit_rows.borrow().get((id - EDIT_ROWS) as usize).map(|r| Detail::Other(r.0.clone())).unwrap_or_default(),
-        _ => match id % 10 {
-            1 => Detail::Section,
-            2 => Detail::Category,
-            3 => Detail::Item,
-            4 => Detail::Model(if id >= EDIT { p.get_ep_brand() } else { p.get_brand() }.to_string()),
-            7 => Detail::SubItem(if id >= EDIT { p.get_ep_item() } else { p.get_item() }.to_string()),
-            5 => Detail::Size,
-            6 => Detail::Colour,
-            _ => Detail::Brand,
-        },
+        ROWS.. => l.rows.borrow().get((id - ROWS) as usize).map(|r| Detail::Other(r.0.clone())).unwrap_or_default(),
+        SECTION => Detail::Section,
+        CATEGORY => Detail::Category,
+        ITEM => Detail::Item,
+        MODEL => Detail::Model(p.get_brand().to_string()),
+        SUB_ITEM => Detail::SubItem(p.get_item().to_string()),
+        SIZES => Detail::Size,
+        COLOURS => Detail::Colour,
+        _ => Detail::Brand,
     }
 }
 
@@ -110,16 +102,9 @@ fn text_of(p: &Products, l: &Lists, id: i32) -> String {
         ITEM => p.get_item().into(),
         MODEL => p.get_model().into(),
         SUB_ITEM => p.get_sub_item().into(),
-        17 => p.get_ep_sub_item().into(),
         SIZES => p.get_size_text().into(),
         COLOURS => p.get_colour_text().into(),
-        10 => p.get_ep_brand().into(),
-        11 => p.get_ep_section().into(),
-        12 => p.get_ep_category().into(),
-        13 => p.get_ep_item().into(),
-        14 => p.get_ep_model().into(),
-        ROWS..EDIT_ROWS => l.rows.borrow().get((id - ROWS) as usize).map(|r| r.1.clone()).unwrap_or_default(),
-        _ => l.edit_rows.borrow().get((id - EDIT_ROWS) as usize).map(|r| r.1.clone()).unwrap_or_default(),
+        _ => l.rows.borrow().get((id - ROWS) as usize).map(|r| r.1.clone()).unwrap_or_default(),
     }
 }
 
@@ -133,7 +118,6 @@ fn set_text(p: &Products, l: &Lists, id: i32, value: &str) {
         ITEM => p.set_item(v),
         MODEL => p.set_model(v),
         SUB_ITEM => p.set_sub_item(v),
-        17 => p.set_ep_sub_item(v),
         SIZES | COLOURS => {
             let chips = if id == SIZES { &l.sizes } else { &l.colours };
             if !value.is_empty() && !chips.borrow().iter().any(|c| detail_key(c) == detail_key(value)) {
@@ -142,18 +126,8 @@ fn set_text(p: &Products, l: &Lists, id: i32, value: &str) {
             if id == SIZES { p.set_size_text("".into()) } else { p.set_colour_text("".into()) }
             show_chips(p, l);
         }
-        10 => p.set_ep_brand(v),
-        11 => p.set_ep_section(v),
-        12 => p.set_ep_category(v),
-        13 => p.set_ep_item(v),
-        14 => p.set_ep_model(v),
-        ROWS..EDIT_ROWS => {
-            if let Some(r) = l.rows.borrow_mut().get_mut((id - ROWS) as usize) {
-                r.1 = value.to_string();
-            }
-        }
         _ => {
-            if let Some(r) = l.edit_rows.borrow_mut().get_mut((id - EDIT_ROWS) as usize) {
+            if let Some(r) = l.rows.borrow_mut().get_mut((id - ROWS) as usize) {
                 r.1 = value.to_string();
             }
         }
@@ -166,16 +140,14 @@ pub fn show_chips(p: &Products, l: &Lists) {
 }
 
 /// Shows a field's error under it ("" clears it).
-fn set_error(p: &Products, l: &Lists, id: i32, text: &str) {
+fn set_error(p: &Products, id: i32, text: &str) {
     if id >= ROWS {
-        let edit = id >= EDIT_ROWS;
-        let i = (id - if edit { EDIT_ROWS } else { ROWS }) as usize;
-        let model = if edit { p.get_ep_details() } else { p.get_details() };
+        let i = (id - ROWS) as usize;
+        let model = p.get_details();
         if let Some(mut row) = model.row_data(i).filter(|r| r.error != text) {
             row.error = text.into();
             model.set_row_data(i, row);
         }
-        let _ = l;
         return;
     }
     let mut v: Vec<SharedString> = (0..p.get_field_errors().row_count()).filter_map(|r| p.get_field_errors().row_data(r)).collect();
@@ -254,7 +226,7 @@ fn typed(ctx: &Shared, l: &Lists, id: i32, text: &str, limit: usize) {
     p.set_sug_slot(id);
     p.set_sug_add(add.into());
     p.set_sug_note(note.into());
-    set_error(&p, l, id, "");
+    set_error(&p, id, "");
 }
 
 /// "Jockey, Menswear, Innerwear, HSN 6107, sizes S M L XL"
@@ -275,12 +247,10 @@ pub fn template_summary(t: &ProductTemplate, with_brand: bool) -> String {
     parts.join(", ")
 }
 
-/// The details a product of this type starts with when nothing is filled in from an earlier
-/// one: a saree's fabric, weave, and blouse piece; anything else's fabric.
 /// The details a new product starts with: every detail the owner has added (the user,
 /// 2026-11-21: after brand, item, and model it is up to the owner), each left empty; none
 /// for a shop that has added none.
-fn default_rows(ctx: &Shared, _kind: ProductKind) -> Vec<(String, String)> {
+fn default_rows(ctx: &Shared) -> Vec<(String, String)> {
     ctx.store.borrow().detail_kinds().unwrap_or_default().into_iter().map(|k| (k, String::new())).collect()
 }
 
@@ -293,29 +263,21 @@ fn in_shop_order(ctx: &Shared, mut rows: Vec<(String, String)>) -> Vec<(String, 
 }
 
 /// Shows the other details' rows and the menu of details that can be added.
-pub fn show_rows(ctx: &Shared, l: &Lists, edit: bool) {
+pub fn show_rows(ctx: &Shared, l: &Lists) {
     let ui = ctx.ui();
     let p = ui.global::<Products>();
-    let rows = in_shop_order(ctx, if edit { l.edit_rows.borrow().clone() } else { l.rows.borrow().clone() });
-    if edit { *l.edit_rows.borrow_mut() = rows.clone() } else { *l.rows.borrow_mut() = rows.clone() }
+    let rows = in_shop_order(ctx, l.rows.borrow().clone());
+    *l.rows.borrow_mut() = rows.clone();
     let kinds = ctx.store.borrow().detail_kinds().unwrap_or_default();
     let more: Vec<String> = kinds.into_iter().filter(|k| !rows.iter().any(|(r, _)| detail_key(r) == detail_key(k))).collect();
-    let model = fmt::model(rows.iter().map(|(k, v)| DetailRow { name: k.clone().into(), value: v.clone().into(), error: "".into() }).collect());
-    let menu = fmt::strings(std::iter::once("Add a detail…".to_string()).chain(more.iter().cloned()));
-    if edit {
-        p.set_ep_details(model);
-        p.set_ep_more_details(menu);
-        *l.edit_more.borrow_mut() = more;
-    } else {
-        p.set_details(model);
-        p.set_more_details(menu);
-        *l.more.borrow_mut() = more;
-    }
+    p.set_details(fmt::model(rows.iter().map(|(k, v)| DetailRow { name: k.clone().into(), value: v.clone().into(), error: "".into() }).collect()));
+    p.set_more_details(fmt::strings(std::iter::once("Add a detail…".to_string()).chain(more.iter().cloned())));
+    *l.more.borrow_mut() = more;
 }
 
-/// Starts Add product's sizes, colours, and details: from a product filled in from, or the
-/// type's defaults.
-pub fn start_form(ctx: &Shared, l: &Lists, from: Option<&ProductTemplate>, kind: ProductKind) {
+/// Starts Add product's sizes, colours, and details: from a product filled in from, or every
+/// detail the shop keeps, empty.
+pub fn start_form(ctx: &Shared, l: &Lists, from: Option<&ProductTemplate>) {
     let ui = ctx.ui();
     let p = ui.global::<Products>();
     l.colours.borrow_mut().clear();
@@ -325,24 +287,12 @@ pub fn start_form(ctx: &Shared, l: &Lists, from: Option<&ProductTemplate>, kind:
     };
     *l.rows.borrow_mut() = match from {
         Some(t) if !t.attributes.is_empty() => t.attributes.clone(),
-        _ => default_rows(ctx, kind),
+        _ => default_rows(ctx),
     };
     p.set_size_text("".into());
     p.set_colour_text("".into());
     show_chips(&p, l);
-    show_rows(ctx, l, false);
-}
-
-/// When the type changes and no detail has a value yet, its default details.
-pub fn kind_changed(ctx: &Shared, l: &Lists, kind: ProductKind) {
-    if l.rows.borrow().iter().all(|(_, v)| v.trim().is_empty()) {
-        *l.rows.borrow_mut() = default_rows(ctx, kind);
-        show_rows(ctx, l, false);
-    }
-    if kind == ProductKind::Saree {
-        l.sizes.borrow_mut().clear();
-        show_chips(&ctx.ui().global::<Products>(), l);
-    }
+    show_rows(ctx, l);
 }
 
 /// Fills Add product from `t`, the last product of a brand or item just picked. With
@@ -360,9 +310,9 @@ fn fill_from(ctx: &Shared, l: &Lists, t: &ProductTemplate, what: &str, keep: boo
     }
     show_chips(&p, l);
     if !keep || l.rows.borrow().iter().all(|(_, v)| v.trim().is_empty()) {
-        *l.rows.borrow_mut() = if t.attributes.is_empty() { default_rows(ctx, t.kind) } else { t.attributes.clone() };
+        *l.rows.borrow_mut() = if t.attributes.is_empty() { default_rows(ctx) } else { t.attributes.clone() };
     }
-    show_rows(ctx, l, false);
+    show_rows(ctx, l);
     p.set_carried(format!("Filled in from {what}'s last product, {}: {}, {}. Change anything that is different.", t.name, retail_store::items::SoldAs::from_kind(t.kind).label().to_lowercase(), template_summary(t, false)).into());
 }
 
@@ -393,13 +343,8 @@ fn fill_from_item(ctx: &Shared, l: &Lists, item: &str) {
     }
 }
 
-/// After the brand (or the item) changes on Add product (`base` 0) or Edit details (`base`
-/// EDIT): a model (or sub-item) that is not on the new brand's (item's) list is marked under
-/// its box at once.
-fn check_model(ctx: &Shared, l: &Lists, base: i32) {
-    check_child(ctx, l, base + MODEL);
-}
-
+/// After the brand (or the item) changes: a model (or sub-item) that is not on the new
+/// brand's (item's) list is marked under its box at once.
 fn check_child(ctx: &Shared, l: &Lists, id: i32) {
     let ui = ctx.ui();
     let p = ui.global::<Products>();
@@ -411,18 +356,16 @@ fn check_child(ctx: &Shared, l: &Lists, id: i32) {
     } else {
         String::new()
     };
-    set_error(&p, l, id, &text);
+    set_error(&p, id, &text);
 }
 
-/// Marks every field of the form (`edit` false) or Edit details whose value is not on its
-/// list, under the field; true when any is not, or when the item is missing.
-pub fn mark_unlisted(ctx: &Shared, l: &Lists, edit: bool) -> bool {
+/// Marks every field of the form whose value is not on its list, under the field; true when
+/// any is not, or when the item is missing.
+pub fn mark_unlisted(ctx: &Shared, l: &Lists) -> bool {
     let ui = ctx.ui();
     let p = ui.global::<Products>();
-    let base = if edit { EDIT } else { 0 };
-    let rows_base = if edit { EDIT_ROWS } else { ROWS };
-    let n_rows = if edit { l.edit_rows.borrow().len() } else { l.rows.borrow().len() } as i32;
-    let ids: Vec<i32> = [BRAND, ITEM, SUB_ITEM, MODEL].iter().map(|i| base + i).chain((0..n_rows).map(|i| rows_base + i)).collect();
+    let n_rows = l.rows.borrow().len() as i32;
+    let ids: Vec<i32> = [BRAND, ITEM, SUB_ITEM, MODEL].into_iter().chain((0..n_rows).map(|i| ROWS + i)).collect();
     let mut any = false;
     for id in ids {
         let v = text_of(&p, l, id);
@@ -430,7 +373,7 @@ pub fn mark_unlisted(ctx: &Shared, l: &Lists, edit: bool) -> bool {
         let missing = !v.trim().is_empty() && ctx.store.borrow().listed_value(detail.clone(), &v).ok().flatten().is_none();
         // Brand, item, and model must be filled (the user, 2026-11-24); the sub-item may be
         // left empty.
-        let required = id == base + ITEM || id == base + BRAND || id == base + MODEL;
+        let required = id == ITEM || id == BRAND || id == MODEL;
         let text = if required && v.trim().is_empty() {
             let d = detail_of(&p, l, id);
             format!("Pick the {}. Every product has one.", d.noun())
@@ -444,7 +387,7 @@ pub fn mark_unlisted(ctx: &Shared, l: &Lists, edit: bool) -> bool {
             String::new()
         };
         any |= !text.is_empty();
-        set_error(&p, l, id, &text);
+        set_error(&p, id, &text);
     }
     any
 }
@@ -696,11 +639,11 @@ pub fn wire(ctx: &Shared, lists: &Rc<Lists>) {
             }
             _ => {}
         }
-        if id == BRAND || id == EDIT + BRAND {
-            check_model(&c, &l, id - BRAND);
+        if id == BRAND {
+            check_child(&c, &l, MODEL);
         }
-        if id == ITEM || id == EDIT + ITEM {
-            check_child(&c, &l, id - ITEM + SUB_ITEM);
+        if id == ITEM {
+            check_child(&c, &l, SUB_ITEM);
         }
     });
     let (c, l) = (ctx.clone(), lists.clone());
@@ -752,20 +695,16 @@ pub fn wire(ctx: &Shared, lists: &Rc<Lists>) {
                 p.set_sug(fmt::model(vec![]));
                 p.set_sug_add("".into());
                 p.set_sug_note("".into());
-                set_error(&p, &l, id, "");
+                set_error(&p, id, "");
                 if id == BRAND {
                     *l.filled_brand.borrow_mut() = detail_key(&name);
-                }
-                if id == BRAND || id == EDIT + BRAND {
-                    check_model(&c, &l, id - BRAND);
+                    check_child(&c, &l, MODEL);
                 }
                 if id == ITEM {
                     *l.filled_item.borrow_mut() = detail_key(&name);
                     // A new item: the owner says how it is sold.
                     apply_item(&c, &l, &name, true);
-                }
-                if id == ITEM || id == EDIT + ITEM {
-                    check_child(&c, &l, id - ITEM + SUB_ITEM);
+                    check_child(&c, &l, SUB_ITEM);
                 }
                 c.toast(format!("{name} added to your {}", detail.plural()), "success");
             }
@@ -781,22 +720,19 @@ pub fn wire(ctx: &Shared, lists: &Rc<Lists>) {
         show_chips(&c.ui().global::<Products>(), &l);
     });
     let (c, l) = (ctx.clone(), lists.clone());
-    p.on_add_detail_row(move |base, i| {
-        let edit = base == EDIT_ROWS;
-        let kind = if edit { l.edit_more.borrow().get(i as usize).cloned() } else { l.more.borrow().get(i as usize).cloned() };
+    p.on_add_detail_row(move |i| {
+        let kind = l.more.borrow().get(i as usize).cloned();
         if let Some(kind) = kind {
-            if edit { l.edit_rows.borrow_mut().push((kind, String::new())) } else { l.rows.borrow_mut().push((kind, String::new())) }
-            show_rows(&c, &l, edit);
+            l.rows.borrow_mut().push((kind, String::new()));
+            show_rows(&c, &l);
         }
     });
     let (c, l) = (ctx.clone(), lists.clone());
-    p.on_remove_detail_row(move |base, i| {
-        let edit = base == EDIT_ROWS;
-        let rows = if edit { &l.edit_rows } else { &l.rows };
-        if (i as usize) < rows.borrow().len() {
-            rows.borrow_mut().remove(i as usize);
+    p.on_remove_detail_row(move |i| {
+        if (i as usize) < l.rows.borrow().len() {
+            l.rows.borrow_mut().remove(i as usize);
         }
-        show_rows(&c, &l, edit);
+        show_rows(&c, &l);
     });
 
     let (c, l) = (ctx.clone(), lists.clone());
@@ -1069,10 +1005,10 @@ pub fn wire_settings(ctx: &Shared, lists: &Rc<Lists>) {
     let ui = ctx.ui();
     let p = ui.global::<Products>();
     let (c, l) = (ctx.clone(), lists.clone());
-    p.on_item_settings(move |edit| {
+    p.on_item_settings(move || {
         let ui = c.ui();
         let p = ui.global::<Products>();
-        let item = if edit { p.get_ep_item() } else { p.get_item() }.to_string();
+        let item = p.get_item().to_string();
         if !tidy(&item).is_empty() {
             open_setting(&c, &l, &item);
         }

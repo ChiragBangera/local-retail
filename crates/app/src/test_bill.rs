@@ -44,7 +44,6 @@ pub fn open(ctx: &Shared, combo: bool) {
         Err(e) => return if combo { p.set_cb_error(e.into()) } else { p.set_error(e.into()) },
     };
     TB.with(|x| *x.borrow_mut() = TestBill { combo, ..Default::default() });
-    p.set_tb_combo(combo);
     p.set_tb_title(if name.trim().is_empty() { "Try it on a bill".to_string() } else { format!("Try the {} on a bill", name.trim()) }.into());
     p.set_tb_search("".into());
     p.set_tb_results(fmt::model(vec![]));

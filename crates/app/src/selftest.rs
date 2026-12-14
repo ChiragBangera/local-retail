@@ -11,6 +11,17 @@ use crate::ctx::go;
 use crate::products::open_detail;
 use crate::{Bill, Onboard, People, Products, Returns, Shared, SignIn, Stock, Tailor};
 
+/// Signs in as a person does at the sign-in screen: their name, then their PIN.
+fn sign_in_as(c: &Shared, name: &str, pin: &str) {
+    let ui = c.ui();
+    let si = ui.global::<SignIn>();
+    let people = si.get_people();
+    if let Some(i) = (0..people.row_count()).find(|&i| people.row_data(i).is_some_and(|p| p.name == name)) {
+        si.set_chosen(i as i32);
+    }
+    si.invoke_submit(pin.into());
+}
+
 fn check(ok: bool, what: &str, failures: &mut Vec<String>) {
     if ok {
         eprintln!("  ok   {what}");
@@ -373,7 +384,7 @@ fn owner_reports(c: &Shared, a: &crate::Admin, f: &mut Vec<String>) {
 /// brand fills in from its last product, a look-alike is caught, the owner adds a section and
 /// a model while adding a product, sizes and colours are chips from their lists, a detail
 /// such as fabric is picked too, Save and add another keeps the details, the same product
-/// twice and a value not on a list are refused, Edit details picks from the lists, and in
+/// twice and a value not on a list are refused, Edit product picks from the lists, and in
 /// Lists the owner adds, removes, renames, and merges values and adds a detail.
 fn brands_and_sections(c: &Shared, f: &mut Vec<String>) {
     use crate::lists::{BRAND, COLOURS, ITEM, MODEL, ROWS, SIZES};
@@ -1052,7 +1063,8 @@ fn discount_budget(c: &Shared, f: &mut Vec<String>) {
     a.set_report(1);
     a.set_r_group(0);
     a.invoke_report_changed();
-    check(a.get_bud_show() && !a.get_bud_set() && a.get_bud_title().starts_with("No discount budget for "), "Discount Watch tells the owner no budget is set", f);
+    let budget = |a: &crate::Admin| a.get_r_kpis().iter().find(|k| k.label.starts_with("Discount budget "));
+    check(budget(&a).is_some_and(|k| k.value == "Not set" && k.action == "Set a budget"), "Discount Watch tells the owner no budget is set", f);
 
     // A budget the discount so far fills to about 95%.
     let used = c.store.borrow().discount_budget_status(retail_store::clock::today()).map(|s| s.used()).unwrap_or_default();
@@ -1071,7 +1083,7 @@ fn discount_budget(c: &Shared, f: &mut Vec<String>) {
     go(c, "reports");
     a.set_report(1);
     a.invoke_report_changed();
-    check(a.get_bud_show() && a.get_bud_set() && a.get_bud_title().contains(" used of ") && a.get_bud_kind() == "warning" && a.get_bud_used() > 0.9, "Discount Watch shows the budget nearly used, as a warning", f);
+    check(budget(&a).is_some_and(|k| k.value.ends_with(" left") && k.note.contains("% used of ") && k.kind == "warning"), "Discount Watch shows the budget nearly used, as a warning", f);
     match crate::admin::report_doc(c) {
         Ok(doc) => check(doc.note.starts_with("As of ") && doc.note.contains(", discount budget ") && doc.note.contains(" used of "), "the printed Discount Watch carries the budget line", f),
         Err(e) => check(false, &format!("Discount Watch prints: {e}"), f),
@@ -1164,9 +1176,9 @@ fn run(c: &Shared) -> Vec<String> {
 
     eprintln!("selftest: sign in");
     ui.global::<crate::App>().invoke_sign_out();
-    ui.global::<SignIn>().invoke_submit("0000".into());
+    sign_in_as(c, "Owner", "0000");
     check(c.user().is_none(), "wrong PIN refused", &mut f);
-    ui.global::<SignIn>().invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
     check(c.is_owner(), "owner signed in", &mut f);
     // The app opens on New bill, never Home (the user, 2026-12-12).
     check(ui.global::<crate::App>().get_page() == "bill", "signing in opens New bill", &mut f);
@@ -1808,7 +1820,6 @@ fn run(c: &Shared) -> Vec<String> {
     a.set_r_acct(0);
     a.set_r_stock(0);
     a.set_r_sales(0);
-    a.set_r_gst(0);
 
     eprintln!("selftest: bank accounts and UPI QR");
     upi_qr(c, &m, &mut f);
@@ -1921,7 +1932,6 @@ fn run(c: &Shared) -> Vec<String> {
         go(c, "reports");
         let a = ui.global::<crate::Admin>();
         a.set_report(2);
-        a.set_r_gst(0);
         a.set_period(P_LAST_MONTH);
         a.invoke_report_changed();
         let month = c.store.borrow().gst_return(lm_from, lm_to);
@@ -2377,7 +2387,7 @@ fn run(c: &Shared) -> Vec<String> {
         check(c.store.borrow().users().is_ok_and(|u| u.iter().any(|x| x.name == "CA Mehta" && x.is_accountant())), "the owner adds the accountant with their own PIN", &mut f);
         a.set_user_role(0);
         ui.global::<crate::App>().invoke_sign_out();
-        ui.global::<SignIn>().invoke_submit("2468".into());
+        sign_in_as(c, "CA Mehta", "2468");
         let app = ui.global::<crate::App>();
         check(app.get_is_accountant() && !app.get_is_owner() && c.store.borrow().is_read_only(), "the accountant signs in to a session that changes nothing", &mut f);
         check(app.get_page() == "home", "the accountant, who makes no bills, opens on Home", &mut f);
@@ -2391,7 +2401,7 @@ fn run(c: &Shared) -> Vec<String> {
         };
         check(refused, "a change in the accountant's session is refused", &mut f);
         app.invoke_sign_out();
-        ui.global::<SignIn>().invoke_submit("4826".into());
+        sign_in_as(c, "Owner", "4826");
         check(c.is_owner() && !c.store.borrow().is_read_only(), "signing in as the owner again allows changes", &mut f);
     }
 
@@ -3582,7 +3592,7 @@ fn cloud_backup(c: &Shared, f: &mut Vec<String>) {
     let dir = base.join("Local Retail backups");
     let _ = std::fs::remove_dir_all(&base);
     go(c, "backup");
-    check(!cl.get_on(), "cloud backup starts off", f);
+    check(!cl.get_on() && !cl.get_offered(), "cloud backup starts off, and turning it on is not offered until the phone app keeps the key", f);
     cl.invoke_turn_on();
     check(cl.get_setup_open() && cl.get_places().row_count() == 2 && !cl.get_setup_dir().is_empty(), "Turn on cloud backup… lists the OneDrive and Google Drive folders and picks the first", f);
     cl.set_setup_dir(dir.display().to_string().into());
@@ -4063,7 +4073,6 @@ fn old_records(c: &Shared, f: &mut Vec<String>) {
         "Purchases by vendor lists the old vendor bills apart, and the year-end pack leaves them out",
         f,
     );
-    a.set_r_gst(0);
     a.set_report(0);
     a.set_period(0);
     a.invoke_report_changed();
@@ -4452,12 +4461,12 @@ fn bill_photos(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<S
 
     // The accountant looks and changes nothing.
     ui.global::<crate::App>().invoke_sign_out();
-    ui.global::<SignIn>().invoke_submit("2468".into());
+    sign_in_as(c, "CA Mehta", "2468");
     s.invoke_open_bill(draft.id as i32);
     check(c.store.borrow().is_read_only() && s.get_vb_open() && s.get_vb_files().row_count() == 1 && !s.get_vb_can_change(), "the accountant sees the photo and cannot change it", f);
     s.set_vb_open(false);
     ui.global::<crate::App>().invoke_sign_out();
-    ui.global::<SignIn>().invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
 }
 
 /// Leaving Add new item by the menu ends the vendor bill's trip (the user, 2026-12-06: Edit
@@ -5674,7 +5683,6 @@ fn people_pins(c: &Shared, f: &mut Vec<String>) {
     let ui = c.ui();
     let a = ui.global::<crate::Admin>();
     let app = ui.global::<crate::App>();
-    let si = ui.global::<SignIn>();
     go(c, "settings");
     a.set_user_role(0);
     a.set_cashier_name("Meena".into());
@@ -5687,7 +5695,7 @@ fn people_pins(c: &Shared, f: &mut Vec<String>) {
     check(easy_refused && meena.as_ref().is_some_and(|p| p.must_change_pin), "a PIN that is too easy is refused; the first PIN is temporary", f);
     let Some(meena) = meena else { return };
     app.invoke_sign_out();
-    si.invoke_submit("6183".into());
+    sign_in_as(c, "Meena", "6183");
     check(app.get_cp_open() && app.get_cp_mode() == 1 && app.get_user_name() == "Meena", "at her first sign-in Meena is asked to choose her own PIN", f);
     app.set_cp_new("7294".into());
     app.set_cp_again("7249".into());
@@ -5697,7 +5705,7 @@ fn people_pins(c: &Shared, f: &mut Vec<String>) {
     app.invoke_cp_save();
     check(mismatch && !app.get_cp_open() && !c.store.borrow().must_change_pin(meena.user.id).unwrap_or(true), "she chooses her own PIN (the two must match)", f);
     app.invoke_sign_out();
-    si.invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
     go(c, "settings");
     let rows = a.get_users();
     let row = (0..rows.row_count()).filter_map(|i| rows.row_data(i)).find(|r| r.title == "Meena");
@@ -5707,7 +5715,7 @@ fn people_pins(c: &Shared, f: &mut Vec<String>) {
     app.invoke_cp_save();
     check(!app.get_cp_open() && c.store.borrow().must_change_pin(meena.user.id).unwrap_or(false), "the owner gives Meena a new first PIN", f);
     a.invoke_toggle_person(meena.user.id as i32);
-    check(c.store.borrow().sign_in("5307").is_err(), "switched off, her PIN no longer works", f);
+    check(c.store.borrow().sign_in(meena.user.id, "5307").is_err(), "switched off, her PIN no longer works", f);
     app.invoke_change_my_pin();
     check(app.get_cp_open() && app.get_cp_mode() == 0, "Change my PIN opens for the owner", f);
     app.invoke_cp_cancel();
@@ -5740,11 +5748,10 @@ fn employee_session(c: &Shared, f: &mut Vec<String>) {
     eprintln!("selftest: an employee's session");
     let ui = c.ui();
     let app = ui.global::<crate::App>();
-    let si = ui.global::<SignIn>();
     let owner = c.actor();
     let _ = c.store.borrow_mut().add_cashier(&owner, "Kiran", "3907");
     app.invoke_sign_out();
-    si.invoke_submit("3907".into());
+    sign_in_as(c, "Kiran", "3907");
     app.set_cp_new("8316".into());
     app.set_cp_again("8316".into());
     app.invoke_cp_save();
@@ -5767,7 +5774,7 @@ fn employee_session(c: &Shared, f: &mut Vec<String>) {
     go(c, "home");
     check(ui.global::<crate::Home>().get_counter_note().starts_with("Your bills today"), "Home shows Kiran's own bills, not the shop's takings", f);
     app.invoke_sign_out();
-    si.invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
     check(c.is_owner() && !c.store.borrow().is_counter_only() && c.store.borrow().item_sales(t, t, retail_store::cuts::ItemCut::Name, None).is_ok(), "the owner's session reads reports again", f);
 }
 
@@ -5790,7 +5797,7 @@ fn auto_lock(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
 
     // Kiran (from the employee session above) starts a bill and walks away.
     app.invoke_sign_out();
-    si.invoke_submit("8316".into());
+    sign_in_as(c, "Kiran", "8316");
     go(c, "bill");
     b.invoke_scan(m.barcode.clone().into());
     let lines = |c: &Shared| c.bill_state.borrow().as_ref().map(|s| s.borrow().cart.lines.len()).unwrap_or(0);
@@ -5805,9 +5812,17 @@ fn auto_lock(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
         f,
     );
     check(si.get_note().contains("Kiran's bill is held"), "the sign-in screen says why it locked and whose bill is held", f);
+    // Pick your name, then your PIN (Users and Access PRD §8a): everyone is listed, and the
+    // person whose session locked is picked; a PIN opens only the person picked.
+    let people = si.get_people();
+    let names: Vec<String> = (0..people.row_count()).filter_map(|i| people.row_data(i)).map(|p| p.name.to_string()).collect();
+    let picked = people.row_data(si.get_chosen() as usize).map(|p| p.name.to_string()).unwrap_or_default();
+    check(names.contains(&"Owner".to_string()) && names.contains(&"Kiran".to_string()) && picked == "Kiran", &format!("the sign-in screen lists everyone and picks Kiran, whose session locked ({names:?}, {picked})"), f);
+    sign_in_as(c, "Owner", "8316");
+    check(c.user().is_none() && si.get_error().contains("not correct"), "Kiran's PIN with the owner picked opens nothing", f);
 
     // The owner signing in does not get Kiran's bill.
-    si.invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
     check(c.is_owner() && lines(c) == 0 && app.get_page() == "bill" && si.get_note().is_empty(), "the owner signs in to New bill, empty; Kiran's bill stays held", f);
     b.invoke_open_held();
     let rows = b.get_held();
@@ -5816,16 +5831,16 @@ fn auto_lock(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
 
     // Kiran comes back: the bill is on the counter again.
     app.invoke_sign_out();
-    si.invoke_submit("8316".into());
+    sign_in_as(c, "Kiran", "8316");
     check(app.get_page() == "bill" && lines(c) == 1 && c.store.borrow().bill_held_at_lock(c.actor().id).ok().flatten().is_none(), "Kiran signs in again and the bill is back as it was", f);
     // The lock button holds it too; the owner's time is still 5 minutes.
     app.invoke_sign_out();
     check(lines(c) == 0 && c.store.borrow().held_bills().unwrap_or_default().first().is_some_and(|h| h.by == "Kiran"), "the lock button holds the bill as well", f);
-    si.invoke_submit("8316".into());
+    sign_in_as(c, "Kiran", "8316");
     b.invoke_new_bill();
     let _ = c.bill_state.borrow().as_ref().map(|s| s.borrow_mut().cart.lines.clear());
     app.invoke_sign_out();
-    si.invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
     go(c, "settings");
     check(!crate::lock::check(c, Duration::from_secs(4 * 60)) && c.is_owner(), "the owner's session stays open at four minutes", f);
     a.set_lock_counter(4);
@@ -5840,7 +5855,6 @@ fn allowances(c: &Shared, f: &mut Vec<String>) {
     let ui = c.ui();
     let app = ui.global::<crate::App>();
     let a = ui.global::<crate::Admin>();
-    let si = ui.global::<SignIn>();
     let b = ui.global::<Bill>();
     let kiran = c.store.borrow().people().unwrap_or_default().into_iter().find(|p| p.user.name == "Kiran");
     let Some(kiran) = kiran else {
@@ -5853,7 +5867,7 @@ fn allowances(c: &Shared, f: &mut Vec<String>) {
     check(row.is_some_and(|r| r.c == "allow" && r.tag == "Counter staff"), "Settings shows Kiran as Counter staff, with What they may do…", f);
 
     app.invoke_sign_out();
-    si.invoke_submit("8316".into());
+    sign_in_as(c, "Kiran", "8316");
     app.invoke_navigate("tailoring".into());
     check(!app.get_can_stitch() && app.get_page() != "tailoring", "as Counter staff, Kiran has no stitching orders", f);
     check(app.get_discount_note().starts_with("Any discount needs the owner"), "the discount box says any discount needs the owner", f);
@@ -5865,7 +5879,7 @@ fn allowances(c: &Shared, f: &mut Vec<String>) {
     app.invoke_pin_cancelled();
 
     app.invoke_sign_out();
-    si.invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
     go(c, "settings");
     a.invoke_open_allowances(kiran.user.id as i32);
     let opened = a.get_al_open() && a.get_al_preset() == 0 && !a.get_al_stitching();
@@ -5881,7 +5895,7 @@ fn allowances(c: &Shared, f: &mut Vec<String>) {
     check(c.store.borrow().allowances(&kiran.user).is_ok_and(|x| x.preset_name() == "Senior staff"), "Kiran is Senior staff now", f);
 
     app.invoke_sign_out();
-    si.invoke_submit("8316".into());
+    sign_in_as(c, "Kiran", "8316");
     app.invoke_navigate("tailoring".into());
     check(app.get_can_stitch() && app.get_page() == "tailoring" && app.get_discount_note().contains("up to 5%"), "at the next sign-in Kiran has stitching orders and up to 5% off", f);
 
@@ -5912,7 +5926,7 @@ fn allowances(c: &Shared, f: &mut Vec<String>) {
     let rows = h.get_pt_results();
     check(app.get_can_print_tags() && rows.row_count() > 0 && rows.row_data(0).is_some_and(|r| r.a.starts_with("Print")), "Print price tags finds an item by name, with one tag per piece", f);
     app.invoke_sign_out();
-    si.invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
 }
 
 /// Oversight (Users and Access PRD §11): pieces Kiran takes off a bill are recorded; the owner
@@ -5921,12 +5935,11 @@ fn oversight(c: &Shared, f: &mut Vec<String>) {
     eprintln!("selftest: activity log and By person");
     let ui = c.ui();
     let app = ui.global::<crate::App>();
-    let si = ui.global::<SignIn>();
     let b = ui.global::<Bill>();
     let a = ui.global::<crate::Admin>();
     let code = c.store.borrow().search_variants("kurti", 1).unwrap_or_default().first().map(|v| v.barcode.clone()).unwrap_or_default();
     app.invoke_sign_out();
-    si.invoke_submit("8316".into());
+    sign_in_as(c, "Kiran", "8316");
     go(c, "bill");
     b.invoke_scan(code.clone().into());
     b.invoke_scan(code.into());
@@ -5934,7 +5947,7 @@ fn oversight(c: &Shared, f: &mut Vec<String>) {
     b.invoke_remove(0);
     let empty = c.bill_state.borrow().as_ref().is_some_and(|s| s.borrow().cart.lines.is_empty());
     app.invoke_sign_out();
-    si.invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
     go(c, "reports");
     a.set_period(0);
     a.set_report(9);
@@ -5966,7 +5979,6 @@ fn drawer_and_expenses(c: &Shared, f: &mut Vec<String>) {
     eprintln!("selftest: drawer count and small expenses");
     let ui = c.ui();
     let app = ui.global::<crate::App>();
-    let si = ui.global::<SignIn>();
     let a = ui.global::<crate::Admin>();
     let h = ui.global::<crate::Home>();
     let Some(kiran) = c.store.borrow().people().unwrap_or_default().into_iter().find(|p| p.user.name == "Kiran") else {
@@ -5982,7 +5994,7 @@ fn drawer_and_expenses(c: &Shared, f: &mut Vec<String>) {
     check(own && c.store.borrow().allowances(&kiran.user).is_ok_and(|x| x.expense_limit == Paise::from_rupees(100) && x.count_drawer), "the owner allows Kiran ₹100 a day of small expenses (Own choice)", f);
 
     app.invoke_sign_out();
-    si.invoke_submit("8316".into());
+    sign_in_as(c, "Kiran", "8316");
     go(c, "home");
     check(app.get_can_count_drawer() && app.get_can_small_expenses(), "Kiran's Home offers Count the drawer and Small expense", f);
     h.set_dc_amount("2500".into());
@@ -6004,7 +6016,7 @@ fn drawer_and_expenses(c: &Shared, f: &mut Vec<String>) {
     h.set_se_open(false);
 
     app.invoke_sign_out();
-    si.invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
     go(c, "money");
     check(a.get_cl_expected().contains("Kiran counted ₹2,500.00"), "the owner's day closing shows Kiran's count against what was expected then", f);
     check(c.store.borrow().books_balance().unwrap_or(false), "books balance after the small expense", f);
@@ -6060,7 +6072,7 @@ fn owners_4c(c: &Shared, f: &mut Vec<String>) {
 
     // The second owner's first sign-in: their own PIN, then their recovery code.
     app.invoke_sign_out();
-    si.invoke_submit("6391".into());
+    sign_in_as(c, "Arjun", "6391");
     let first = app.get_cp_open() && app.get_cp_mode() == 1;
     app.set_cp_new("5092".into());
     app.set_cp_again("5092".into());
@@ -6082,7 +6094,8 @@ fn owners_4c(c: &Shared, f: &mut Vec<String>) {
     let back = c.user().is_some_and(|u| u.name == "Arjun") && !si.get_fg_open();
     check(refused && back && app.get_rc_open() && app.get_rc_code().as_str() != code, "a wrong code is refused; the right one signs the owner in with a new PIN and a new code", f);
     app.set_rc_open(false);
-    check(c.store.borrow().sign_in("7315").is_ok_and(|u| u.name == "Arjun"), "the new PIN works", f);
+    let arjun = c.store.borrow().users().unwrap_or_default().into_iter().find(|u| u.name == "Arjun").map(|u| u.id).unwrap_or(0);
+    check(c.store.borrow().sign_in(arjun, "7315").is_ok_and(|u| u.name == "Arjun"), "the new PIN works", f);
 
     // Shop hours that leave out now: Kiran's sign-in is marked.
     go(c, "settings");
@@ -6095,10 +6108,10 @@ fn owners_4c(c: &Shared, f: &mut Vec<String>) {
     a.invoke_save_shop_hours();
     let set = c.store.borrow().shop_hours().ok().flatten().is_some();
     app.invoke_sign_out();
-    si.invoke_submit("8316".into());
+    sign_in_as(c, "Kiran", "8316");
     let t = retail_store::clock::today();
     app.invoke_sign_out();
-    si.invoke_submit("4826".into());
+    sign_in_as(c, "Owner", "4826");
     let kiran = c.store.borrow().by_person(t, t).unwrap_or_default().into_iter().find(|p| p.name == "Kiran");
     check(set && kiran.is_some_and(|k| k.outside_hours >= 1 && k.note.contains("outside shop hours")), "a sign-in outside the shop's hours is marked in By person", f);
     go(c, "settings");

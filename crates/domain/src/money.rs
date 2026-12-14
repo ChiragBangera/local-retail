@@ -128,12 +128,6 @@ impl Paise {
         s.strip_suffix(".00").map(str::to_string).unwrap_or(s)
     }
 
-    /// Indian-grouped display without the symbol, e.g. `1,23,456.50`.
-    pub fn format_grouped(self) -> String {
-        let sign = if self.0 < 0 { "-" } else { "" };
-        let v = self.0.unsigned_abs();
-        format!("{sign}{}.{:02}", group_indian(v / 100), v % 100)
-    }
 }
 
 /// Groups an integer the Indian way: last three digits, then pairs (12,34,567).

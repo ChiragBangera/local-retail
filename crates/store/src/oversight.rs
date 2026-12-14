@@ -57,7 +57,7 @@ impl ActivityKind {
     /// The kind of a logged action.
     pub fn of(action: &str) -> ActivityKind {
         let a = action;
-        if matches!(a, "user.sign_in" | "user.sign_in_outside_hours" | "user.wrong_pin") {
+        if matches!(a, "user.sign_in" | "user.sign_in_outside_hours" | "user.wrong_pin" | "user.wrong_owner_pin") {
             ActivityKind::SignIns
         } else if a.starts_with("user.") || a == "settings.auto_lock" {
             ActivityKind::People

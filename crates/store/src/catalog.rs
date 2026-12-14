@@ -132,11 +132,6 @@ impl VariantInfo {
         self.newer_id.is_some()
     }
 
-    /// The name with the price where the size has pieces at another price too
-    /// (`Jockey Brief · M · ₹359`), so the two can be told apart in a list.
-    pub fn priced_name(&self) -> String {
-        if self.other_prices { format!("{} · {}", self.display_name(), self.price.format_inr_short()) } else { self.display_name() }
-    }
 }
 
 /// A size and colour's name as on screens: the product, then the size and colour it has.
@@ -405,16 +400,6 @@ impl Store {
             }
             audit(tx, Some(user.id), "variant.price", "variant", Some(variant_id), &format!("mrp={} price={}", mrp.to_plain(), price.to_plain()))
         })
-    }
-
-    /// Fixes product details (brand, item, model, section, category, other details, HSN,
-    /// reorder level); the name is made again from the brand, item, and model. Bills already
-    /// made keep the name and HSN they were printed with. Every detail comes from the shop's
-    /// lists, spelled as the list spells it (a value the product already has may stay);
-    /// renaming a value everywhere is [`Store::rename_detail`].
-    pub fn update_product(&mut self, user: &User, product_id: i64, e: &ProductEdit) -> StoreResult<()> {
-        check_hsn(&e.hsn)?;
-        self.tx(|tx| edit_product_in(tx, user, product_id, e))
     }
 
     /// Saves Edit product (the user, 2026-11-24: editing works the way adding does) as one

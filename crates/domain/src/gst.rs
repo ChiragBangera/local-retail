@@ -255,9 +255,6 @@ impl GstScheme {
 /// paid quarterly with CMP-08.
 pub const COMPOSITION_TAX_BPS: RateBps = 100;
 
-/// The words a composition shop prints at the top of every bill (CGST Rule 5(1)).
-pub const COMPOSITION_DECLARATION: &str = "COMPOSITION TAXABLE PERSON, NOT ELIGIBLE TO COLLECT TAX ON SUPPLIES";
-
 pub fn pct(bps: RateBps) -> String {
     if bps % 100 == 0 {
         (bps / 100).to_string()

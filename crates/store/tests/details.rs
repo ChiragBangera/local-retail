@@ -6,6 +6,9 @@
 //! spreadsheet adds nothing new without the owner agreeing, and Add product fills in from the
 //! last product, the last of a brand, or the last of an item.
 
+mod common;
+use common::SignInByPin;
+
 use retail_domain::Paise;
 use retail_store::catalog::{ProductEdit, ProductInput, ProductKind, VariantInput};
 use retail_store::details::Detail;
@@ -39,6 +42,11 @@ fn summary(s: &Store, pid: i64) -> retail_store::catalog::ProductSummary {
 
 fn names(list: &[retail_store::details::DetailValue]) -> Vec<&str> {
     list.iter().map(|v| v.name.as_str()).collect()
+}
+
+/// Edit product with only its details changed, as the app saves it.
+fn edit_details(s: &mut Store, owner: &User, product_id: i64, e: &ProductEdit) -> Result<usize, StoreError> {
+    s.save_product_edit(owner, product_id, e, &[], &[], &[])
 }
 
 fn invalid(r: Result<impl std::fmt::Debug, StoreError>) -> String {
@@ -184,7 +192,7 @@ fn other_details_are_lists_the_owner_adds() {
 
     // The owner adds a detail and its values; a cashier cannot; names the app uses are taken.
     s.add_cashier(&owner, "Ravi", "7391").unwrap();
-    let cashier = s.sign_in("7391").unwrap();
+    let cashier = s.sign_in_pin("7391").unwrap();
     assert!(matches!(s.add_detail_kind(&cashier, "Sleeve"), Err(StoreError::NeedsApproval(_))));
     assert_eq!(s.add_detail_kind(&owner, " Sleeve ").unwrap(), "Sleeve");
     assert!(invalid(s.add_detail_kind(&owner, "sleeve")).contains("already one of your details"));
@@ -219,7 +227,7 @@ fn other_details_are_lists_the_owner_adds() {
         reorder_level: 0,
         attributes: vec![("Fabric".into(), "Cotton".into())],
     };
-    s.update_product(&owner, p, &e).unwrap();
+    edit_details(&mut s, &owner, p, &e).unwrap();
     assert_eq!(s.product_attributes(p).unwrap(), [("Fabric".to_string(), "Cotton".to_string())]);
 }
 
@@ -245,7 +253,7 @@ fn products_pick_from_the_lists_in_the_lists_spelling() {
 fn only_the_owner_adds_to_a_list_and_never_twice() {
     let (mut s, owner) = shop();
     s.add_cashier(&owner, "Ravi", "7391").unwrap();
-    let cashier = s.sign_in("7391").unwrap();
+    let cashier = s.sign_in_pin("7391").unwrap();
     assert!(matches!(s.add_detail_value(&cashier, Detail::Brand, "Jockey"), Err(StoreError::NeedsApproval(_))));
     assert!(matches!(s.add_detail_value(&cashier, Detail::Size, "5XL"), Err(StoreError::NeedsApproval(_))));
     assert_eq!(s.add_detail_value(&owner, Detail::Brand, "  Jockey  ").unwrap(), "Jockey");
@@ -308,23 +316,23 @@ fn edit_details_picks_from_the_lists_and_keeps_an_old_value() {
         reorder_level: 3,
         attributes: vec![],
     };
-    s.update_product(&owner, tee.id, &edit("fab  india", "WOMENSWEAR", "")).unwrap();
+    edit_details(&mut s, &owner, tee.id, &edit("fab  india", "WOMENSWEAR", "")).unwrap();
     let after = summary(&s, tee.id);
     assert_eq!((after.name.as_str(), after.brand.as_str(), after.section.as_str(), after.reorder_level), ("Fab India T-Shirt", "Fab India", "Womenswear", 3));
-    assert!(matches!(s.update_product(&owner, tee.id, &edit("Zara", "Womenswear", "")), Err(StoreError::Invalid(_))));
+    assert!(matches!(edit_details(&mut s, &owner, tee.id, &edit("Zara", "Womenswear", "")), Err(StoreError::Invalid(_))));
     assert_eq!(summary(&s, tee.id).brand, "Fab India", "nothing changed");
     // A value saved before the lists existed (not on them) can stay while other details change.
     s.conn().execute("UPDATE products SET category = 'Tees' WHERE id = ?1", [tee.id]).unwrap();
-    s.update_product(&owner, tee.id, &edit("Fab India", "Menswear", "tees")).unwrap();
+    edit_details(&mut s, &owner, tee.id, &edit("Fab India", "Menswear", "tees")).unwrap();
     assert_eq!(summary(&s, tee.id).category, "Tees");
     // Turning it into another product that is already there is refused.
     let linen = ProductEdit { sub_item: String::new(), item: "Shirt".into(), model: "Linen".into(), ..edit("Fab India", "Menswear", "") };
-    assert!(invalid(s.update_product(&owner, tee.id, &linen)).starts_with("Fab India Shirt LINEN is already a product"));
+    assert!(invalid(edit_details(&mut s, &owner, tee.id, &linen)).starts_with("Fab India Shirt LINEN is already a product"));
     // A product saved before names were made from lists keeps its name until an item is picked.
     s.conn().execute("UPDATE products SET item = '', model = '', name = 'Round neck tee' WHERE id = ?1", [tee.id]).unwrap();
     let mut keep = edit("Fab India", "Menswear", "");
     keep.item = String::new();
-    assert!(invalid(s.update_product(&owner, tee.id, &keep)).starts_with("Pick what it is"));
+    assert!(invalid(edit_details(&mut s, &owner, tee.id, &keep)).starts_with("Pick what it is"));
     assert_eq!(summary(&s, tee.id).name, "Round neck tee");
 }
 
@@ -370,7 +378,7 @@ fn only_unused_values_are_removed_and_only_by_the_owner() {
     let (mut s, owner) = shop();
     s.add_detail_value(&owner, Detail::Brand, "Jocky").unwrap();
     s.add_cashier(&owner, "Ravi", "7391").unwrap();
-    let cashier = s.sign_in("7391").unwrap();
+    let cashier = s.sign_in_pin("7391").unwrap();
     assert!(matches!(s.remove_detail_value(&cashier, Detail::Brand, "jocky"), Err(StoreError::NeedsApproval(_))));
     assert!(matches!(s.remove_detail_value(&owner, Detail::Brand, "biba"), Err(StoreError::Invalid(m)) if m.starts_with("2 products use Biba")));
     assert!(matches!(s.remove_detail_value(&owner, Detail::Size, "m"), Err(StoreError::Invalid(m)) if m.starts_with("5 products use M")));
@@ -497,10 +505,10 @@ fn models_belong_to_their_brand_and_the_other_lists_are_shared() {
 
     // Moving a product to another brand: its model must be on the new brand's list.
     let edit = |brand: &str, model: &str| ProductEdit { sub_item: String::new(), item: "Vest".into(), model: model.into(), brand: brand.into(), section: String::new(), category: String::new(), hsn: "620444".into(), reorder_level: 2, attributes: vec![] };
-    let err = invalid(s.update_product(&owner, jv, &edit("Rupa", "8820 Classic")));
+    let err = invalid(edit_details(&mut s, &owner, jv, &edit("Rupa", "8820 Classic")));
     assert!(err.starts_with("8820 Classic is not on your list of Rupa models and designs"), "{err}");
     s.add_detail_value(&owner, rupa(), "9001").unwrap();
-    s.update_product(&owner, jv, &edit("Rupa", "9001")).unwrap();
+    edit_details(&mut s, &owner, jv, &edit("Rupa", "9001")).unwrap();
     assert_eq!(summary(&s, jv).name, "Rupa Vest 9001");
 
     // Renaming a brand takes its models with it; merging two brands joins their models.
@@ -529,7 +537,7 @@ fn the_item_decides_how_it_is_sold() {
     s.add_detail_value(&owner, Detail::Item, "Fabric").unwrap();
     assert!(!s.item_setting("Saree").unwrap().set, "a new item is not set yet");
     s.add_cashier(&owner, "Ravi", "5173").unwrap();
-    let ravi = s.sign_in("5173").unwrap();
+    let ravi = s.sign_in_pin("5173").unwrap();
     assert!(s.set_item_setting(&ravi, "Saree", SoldAs::Pieces, "5007").is_err(), "owner only");
     assert!(invalid(s.set_item_setting(&owner, "Saree", SoldAs::Pieces, "50")).contains("4 to 8 digits"));
     assert!(s.set_item_setting(&owner, "Dhoti", SoldAs::Sizes, "").is_err(), "an item on the list");
@@ -582,7 +590,7 @@ fn sub_items_belong_to_their_item() {
 
     // Edit details: the sub-item must be the item's; changing the item drops one that is not.
     let edit = |sub: &str, item: &str| ProductEdit { item: item.into(), sub_item: sub.into(), hsn: "620444".into(), ..Default::default() };
-    assert!(s.update_product(&owner, plain, &edit("Formal", "Pant")).is_ok(), "Pant has Formal too");
+    assert!(edit_details(&mut s, &owner, plain, &edit("Formal", "Pant")).is_ok(), "Pant has Formal too");
     assert_eq!(summary(&s, plain).name, "Formal Pant");
 
     // Renaming the item takes its sub-items and renames its products.
@@ -670,7 +678,7 @@ fn the_shop_names_the_boxes_in_its_own_words() {
     let (mut s, owner) = shop();
     assert_eq!(s.box_names(), BoxNames::default());
     s.add_cashier(&owner, "Ravi", "5173").unwrap();
-    let ravi = s.sign_in("5173").unwrap();
+    let ravi = s.sign_in_pin("5173").unwrap();
     let words = BoxNames { brand: "Company".into(), item: "Category".into(), sub_item: "Type".into(), model: "Design".into() };
     assert!(s.set_box_names(&ravi, &words).is_err(), "owner only");
     assert!(invalid(s.set_box_names(&owner, &BoxNames { item: "Company".into(), ..words.clone() })).contains("two boxes"));
@@ -725,7 +733,7 @@ fn unused_sizes_and_products_can_go_and_used_ones_stay() {
     // A product nothing used is deleted, by the owner only.
     let vest = s.create_product(&owner, &input("Vest", "", "", "", "", &["85", "90"])).unwrap();
     s.add_cashier(&owner, "Ravi", "5173").unwrap();
-    let ravi = s.sign_in("5173").unwrap();
+    let ravi = s.sign_in_pin("5173").unwrap();
     assert!(s.delete_product(&ravi, vest).is_err());
     assert_eq!(s.delete_product(&owner, vest).unwrap(), "Vest");
     assert!(s.products("vest").unwrap().is_empty());
@@ -780,9 +788,9 @@ fn the_item_tree_holds_through_merges_and_edits() {
 
     // Editing a product to another item: a sub-item that item does not have is refused.
     let edit = |item: &str, sub: &str| ProductEdit { item: item.into(), sub_item: sub.into(), hsn: "610910".into(), ..Default::default() };
-    assert!(invalid(s.update_product(&owner, vneck, &edit("Shirt", "V Neck"))).contains("Shirt sub-items"));
+    assert!(invalid(edit_details(&mut s, &owner, vneck, &edit("Shirt", "V Neck"))).contains("Shirt sub-items"));
     assert_eq!(summary(&s, vneck).item, "T-Shirt", "nothing changed");
-    s.update_product(&owner, vneck, &edit("Shirt", "Formal")).unwrap();
+    edit_details(&mut s, &owner, vneck, &edit("Shirt", "Formal")).unwrap();
     assert_eq!(summary(&s, vneck).name, "Formal Shirt");
 
     // Every product's sub-item is on its item's own list.

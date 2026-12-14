@@ -120,8 +120,8 @@ export global Products {
     // The product's other details shown on the form, and those that can be added.
     in property <[DetailRow]> details;
     in property <[string]> more-details;
-    callback add-detail-row(int, int);
-    callback remove-detail-row(int, int);
+    callback add-detail-row(int);
+    callback remove-detail-row(int);
     in-out property <string> price;
     in-out property <string> mrp;
     // Switch-over (module §2, §3): the pieces are already in the shop, as opening stock.
@@ -140,9 +140,9 @@ export global Products {
     in property <string> error;
     in property <string> hsn-help;
     // Every picker shares one list, shown under the field being typed in (`sug-slot`).
-    // Field ids: on Add product 0 brand, 1 section, 2 category, 3 item, 4 model, 5 sizes,
-    // 6 colours, 100 + n the nth other detail; in Edit details 10 to 14 and 200 + n; in Add
-    // a size or colour 25 size and 26 colour. `field-errors` is indexed by id below 30.
+    // Field ids (lists.rs): 0 brand, 1 section, 2 category, 3 item, 4 model, 5 sizes,
+    // 6 colours, 7 sub-item, 100 + n the nth other detail. `field-errors` is indexed by id
+    // below 30.
     in property <[Suggestion]> sug;
     in property <int> sug-slot: -1;
     in property <string> sug-add;
@@ -162,7 +162,6 @@ export global Products {
     callback save-and-next();
     // Bumped to put the cursor back in Item after Save and add another.
     in property <int> focus-name;
-    callback kind-changed(int);
     callback build-matrix();
     callback edit-draft(int, string, string);
     callback remove-draft(int);
@@ -217,20 +216,8 @@ export global Products {
     callback stop-variant(int);
     // Edit: the Add product page filled in with the product open (Products.editing).
     callback edit-product();
-    in-out property <string> ep-item;
-    in-out property <string> ep-sub-item;
-    in-out property <string> ep-model;
-    in-out property <string> ep-brand;
-    in-out property <string> ep-section;
-    in-out property <string> ep-category;
-    in-out property <string> ep-hsn;
-    in-out property <string> ep-reorder;
     // Stop reordering (Promotion PRD §5.7): What should I order? leaves it out; it stays on sale.
     in-out property <bool> ep-stop-reorder;
-    in property <[DetailRow]> ep-details;
-    in property <[string]> ep-more-details;
-    // Shown for a product saved before names were made from lists.
-    in property <string> ep-note;
     callback print-tags(int);
     // Print tags for every size and colour of the product open, choosing how many.
     callback print-product-tags();
@@ -267,8 +254,8 @@ export global Products {
     in property <string> is-note;
     in property <string> is-error;
     callback is-save();
-    // Opens it for the item on Add product (or Edit details with `edit`).
-    callback item-settings(bool);
+    // Opens it for the item on Add product.
+    callback item-settings();
     callback add-kind();
     callback remove-kind();
     callback open-details();
@@ -307,7 +294,7 @@ export global Products {
 component ListPicker inherits SuggestField {
     // Models in capitals as they are typed, brands, items and the rest in proper case (the
     // user's dad, 2026-11-29); the store writes them so too.
-    caps: root.slot == 4 || root.slot == 14;
+    caps: root.slot == 4;
     proper: !self.caps;
     property <bool> demo: Products.demo-slot == root.slot;
     changed demo => {
@@ -377,9 +364,10 @@ component ChipsPicker inherits ChipsField {
 component DetailPickers inherits HorizontalLayout {
     in property <[DetailRow]> rows;
     in property <[string]> more;
+    // The first row's slot (lists::ROWS).
     in property <int> base;
     spacing: Theme.s3;
-    // Where Enter goes after the last detail (Nav, Add product only).
+    // Where Enter goes after the last detail (Nav).
     in property <string> after;
     in property <string> before;
     for d[i] in root.rows: HorizontalLayout {
@@ -387,14 +375,14 @@ component DetailPickers inherits HorizontalLayout {
         min-width: 160px;
         ListPicker {
             slot: root.base + i; label: d.name; text: d.value; error: d.error; horizontal-stretch: 1;
-            nav-name: root.base == 100 ? "p-detail-" + i : "";
-            nav-next: root.base != 100 ? "" : i == root.rows.length - 1 ? root.after : "p-detail-" + (i + 1);
-            nav-up: root.base != 100 ? "" : i == 0 ? root.before : "p-detail-" + (i - 1);
+            nav-name: "p-detail-" + i;
+            nav-next: i == root.rows.length - 1 ? root.after : "p-detail-" + (i + 1);
+            nav-up: i == 0 ? root.before : "p-detail-" + (i - 1);
         }
         VerticalLayout {
             alignment: start;
             padding-top: 22px;
-            IconButton { icon: Icons.x; label: "Take " + d.name + " off this product"; clicked => { Products.remove-detail-row(root.base, i); } }
+            IconButton { icon: Icons.x; label: "Take " + d.name + " off this product"; clicked => { Products.remove-detail-row(i); } }
         }
     }
     if root.more.length > 1: Select {
@@ -404,7 +392,7 @@ component DetailPickers inherits HorizontalLayout {
         current-index: 0;
         selected(i) => {
             if (i > 0) {
-                Products.add-detail-row(root.base, i - 1);
+                Products.add-detail-row(i - 1);
                 self.current-index = 0;
             }
         }
@@ -684,7 +672,7 @@ export component ProductNewPage inherits Rectangle {
                     if Products.item-sold != "": HorizontalLayout {
                         spacing: Theme.s2;
                         Muted { text: Products.item-sold; vertical-alignment: center; }
-                        if App.is-owner: Button { text: "Change…"; kind: "subtle"; clicked => { Products.item-settings(false); } }
+                        if App.is-owner: Button { text: "Change…"; kind: "subtle"; clicked => { Products.item-settings(); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
                     HorizontalLayout {

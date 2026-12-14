@@ -30,10 +30,6 @@ impl CreditLimit {
         self.own.or(self.usual)
     }
 
-    /// Whether owing `dues` is more than the limit allows.
-    pub fn is_over(&self, dues: Paise) -> bool {
-        self.applies().is_some_and(|l| dues > l)
-    }
 }
 
 /// A bill that would take a customer past their limit.

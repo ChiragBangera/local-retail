@@ -12,6 +12,7 @@ use retail_store::{Store, StoreError};
 use time::{Date, Duration};
 
 mod common;
+use common::SignInByPin;
 use common::Listed;
 
 fn rs(r: i64) -> Paise {
@@ -115,7 +116,7 @@ fn a_vendors_history_and_the_comparison() {
     assert_eq!(s.vendor(metro).unwrap().payment_terms_days, 45);
     assert!(s.set_vendor_terms(&owner, metro, VendorTerms { lead_days: 400, ..Default::default() }).is_err());
     let ravi_id = s.add_cashier(&owner, "Ravi", "5173").unwrap();
-    let ravi = s.sign_in("5173").unwrap();
+    let ravi = s.sign_in_pin("5173").unwrap();
     assert_eq!(ravi.id, ravi_id);
     assert!(s.set_vendor_terms(&ravi, metro, VendorTerms::default()).is_err());
 

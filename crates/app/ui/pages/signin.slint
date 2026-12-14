@@ -1,54 +1,132 @@
+import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { PinPad, Muted, Icons, Icon, Button, Dialog, Field, Banner } from "../components.slint";
 import { App, SignIn } from "../state.slint";
 
+// One person on the sign-in screen: picked with a click or the arrow keys.
+component PersonRow inherits Rectangle {
+    in property <string> name;
+    in property <string> role;
+    in property <bool> chosen;
+    callback picked();
+    min-height: 52px;
+    border-radius: Theme.radius;
+    background: root.chosen ? Theme.accent-soft : touch.has-hover ? Theme.surface-hover : transparent;
+    animate background { duration: Theme.t-fast; }
+    accessible-role: button;
+    accessible-label: root.name + ", " + root.role;
+    accessible-checked: root.chosen;
+    accessible-action-default => { root.picked(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
+    Rectangle {
+        x: 0;
+        width: 4px;
+        border-radius: 2px;
+        background: root.chosen ? Theme.accent : transparent;
+    }
+    HorizontalLayout {
+        padding-left: Theme.s4;
+        padding-right: Theme.s3;
+        padding-top: Theme.s2;
+        padding-bottom: Theme.s2;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.name; font-size: Theme.fs-sub; font-weight: root.chosen ? 700 : 600; color: Theme.text-primary; overflow: elide; }
+            Text { text: root.role; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+        }
+    }
+}
+
+// Signing in (Users and Access PRD §8a): pick your name, then type your PIN. A PIN opens only
+// its own person. The last person to sign in is picked at first, so the usual case is just
+// the PIN; Up and Down pick another while the PIN pad has the keyboard.
 export component SignInPage inherits Rectangle {
     background: Theme.canvas;
-    VerticalLayout {
-        alignment: center;
-        HorizontalLayout {
+    function pick(i: int) {
+        if (i >= 0 && i < SignIn.people.length && i != SignIn.chosen) {
+            SignIn.chosen = i;
+            SignIn.pin = "";
+            SignIn.error = "";
+        }
+        pad.focus();
+    }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow) { root.pick(SignIn.chosen - 1); return accept; }
+            if (e.text == Key.DownArrow) { root.pick(SignIn.chosen + 1); return accept; }
+            return reject;
+        }
+        VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: 360px;
-                background: Theme.surface;
-                border-width: Theme.border-width;
-                border-color: Theme.border;
-                border-radius: Theme.radius-lg;
-                VerticalLayout {
-                    padding: Theme.s8;
-                    spacing: Theme.s4;
-                    HorizontalLayout {
-                        alignment: center;
-                        Icon { source: Icons.lock; width: 28px; height: 28px; colorize: Theme.accent; }
-                    }
-                    Text {
-                        text: App.company-name;
-                        font-size: Theme.fs-section;
-                        font-weight: 600;
-                        color: Theme.text-primary;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
-                    if SignIn.note != "": Muted { text: SignIn.note; horizontal-alignment: center; }
-                    pad := PinPad {
-                        title: "Enter your PIN";
-                        pin <=> SignIn.pin;
-                        error: SignIn.error;
-                        submit(p) => { SignIn.submit(p); }
-                        init => { self.focus(); }
-                    }
-                    Muted { text: "Forgot your PIN? An employee asks the owner for a new one. An owner uses their recovery code."; horizontal-alignment: center; font-size: Theme.fs-small; wrap: word-wrap; }
-                    HorizontalLayout {
-                        alignment: center;
-                        Button { text: "Forgot your PIN?"; kind: "subtle"; clicked => { SignIn.fg-code = ""; SignIn.fg-pin = ""; SignIn.fg-pin2 = ""; SignIn.fg-error = ""; SignIn.fg-open = true; } }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 680px;
+                    background: Theme.surface;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius-lg;
+                    VerticalLayout {
+                        padding: Theme.s6;
+                        spacing: Theme.s4;
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: Theme.s3;
+                            Icon { source: Icons.lock; width: 24px; height: 24px; colorize: Theme.accent; y: (parent.height - self.height) / 2; }
+                            Text {
+                                text: App.company-name;
+                                font-size: Theme.fs-section;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        if SignIn.note != "": Muted { text: SignIn.note; horizontal-alignment: center; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: Theme.s6;
+                            VerticalLayout {
+                                width: 280px;
+                                spacing: Theme.s2;
+                                Text { text: "Who is signing in?"; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; }
+                                Muted { text: "Click your name, or use the ↑ and ↓ keys"; font-size: Theme.fs-small; }
+                                ListView {
+                                    vertical-stretch: 1;
+                                    for p[i] in SignIn.people: PersonRow {
+                                        name: p.name;
+                                        role: p.role;
+                                        chosen: i == SignIn.chosen;
+                                        picked => { root.pick(i); }
+                                    }
+                                }
+                            }
+                            Rectangle { width: 1px; background: Theme.border; }
+                            pad := PinPad {
+                                title: SignIn.people.length > 0 ? "PIN for " + SignIn.people[SignIn.chosen].name : "Enter your PIN";
+                                pin <=> SignIn.pin;
+                                error: SignIn.error;
+                                submit(p) => { SignIn.submit(p); }
+                                init => { self.focus(); }
+                            }
+                        }
+                        if SignIn.people.length > 0 && SignIn.people[SignIn.chosen].owner: HorizontalLayout {
+                            alignment: end;
+                            Button { text: "Forgot your PIN?"; kind: "subtle"; clicked => { SignIn.fg-code = ""; SignIn.fg-pin = ""; SignIn.fg-pin2 = ""; SignIn.fg-error = ""; SignIn.fg-open = true; } }
+                        }
+                        if SignIn.people.length > 0 && !SignIn.people[SignIn.chosen].owner: Muted {
+                            text: "Forgot your PIN? Ask the owner to give you a new one.";
+                            horizontal-alignment: right;
+                            font-size: Theme.fs-small;
+                        }
                     }
                 }
             }
-        }
-        HorizontalLayout {
-            alignment: center;
-            padding-top: Theme.s3;
-            Muted { text: "Local Retail " + App.version; font-size: Theme.fs-small; }
+            HorizontalLayout {
+                alignment: center;
+                padding-top: Theme.s3;
+                Muted { text: "Local Retail " + App.version; font-size: Theme.fs-small; }
+            }
         }
     }
 

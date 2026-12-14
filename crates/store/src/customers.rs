@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use retail_domain::{Paise, Qty};
+use retail_domain::Paise;
 use rusqlite::{Connection, OptionalExtension, params};
 use time::{Date, Month};
 
@@ -562,15 +562,6 @@ impl Store {
         self.tx(|tx| audit(tx, Some(owner.id), "customer.export", "customer", Some(id), what))
     }
 
-    /// Pieces or metres a customer kept of each bill line, for tests and reports.
-    pub fn customer_kept(&self, id: i64) -> StoreResult<Qty> {
-        Ok(Qty(self.conn().query_row(
-            "SELECT COALESCE(SUM(l.qty - COALESCE((SELECT SUM(r.qty) FROM sales_return_lines r WHERE r.invoice_line_id = l.id), 0)), 0)
-             FROM sales_lines l JOIN sales_invoices i ON i.id = l.invoice_id WHERE i.customer_id = ?1 AND i.status = 'final' AND l.is_service = 0",
-            [id],
-            |r| r.get(0),
-        )?))
-    }
 }
 
 #[cfg(test)]

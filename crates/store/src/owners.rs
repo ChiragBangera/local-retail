@@ -68,7 +68,7 @@ impl Store {
             return invalid("The shop already has two owners");
         }
         let name = retail_domain::casing::proper(&crate::posting::required(name, "second owner's name")?);
-        self.check_new_pin(pin, None)?;
+        self.check_new_pin(pin)?;
         let hash = hash_pin(pin)?;
         self.tx(|tx| {
             tx.execute("INSERT INTO users(name, role, pin_hash, created_at, must_change_pin) VALUES (?1, 'owner', ?2, ?3, 1)", params![name, hash, now_string()])?;
@@ -116,7 +116,7 @@ impl Store {
         let Some((user, _)) = owners.into_iter().find(|(_, h)| verify_pin(&key, h)) else {
             return Err(StoreError::Invalid("That recovery code is not right, or it was used already".into()));
         };
-        self.check_new_pin(new_pin, Some(user.id))?;
+        self.check_new_pin(new_pin)?;
         let hash = hash_pin(new_pin)?;
         self.tx(|tx| {
             tx.execute("UPDATE users SET pin_hash = ?1, must_change_pin = 0, recovery_hash = '', recovery_at = NULL WHERE id = ?2", params![hash, user.id])?;

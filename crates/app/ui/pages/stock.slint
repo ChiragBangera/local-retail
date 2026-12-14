@@ -196,6 +196,8 @@ export global Stock {
     in property <string> pieces;
     in property <string> error;
     callback search-changed(string);
+    // Adds a size by its id: the demo's and the self-test's way in (on screen, a search
+    // result or a scan adds it).
     callback add-item(int);
     callback scan(string);
     // What was scanned or typed that matched no item (B2), offering Add new item.

@@ -3,6 +3,9 @@
 //! barcode inside them), and a duplicate old tag or a size without one put on the list of
 //! tags to print. Owner only; a wrong line saves nothing.
 
+mod common;
+use common::SignInByPin;
+
 use retail_domain::accounting::acct;
 use retail_domain::{Paise, Qty};
 use retail_store::catalog::{ProductInput, ProductKind, VariantInput};
@@ -130,7 +133,7 @@ fn a_wrong_line_or_a_cashier_saves_nothing() {
     typed.variants[0].barcode = "A123".into();
     assert!(s.add_from_shelf(&owner, &typed, &[line(1, 250, "")]).is_err());
     s.add_cashier(&owner, "Ravi", "7391").unwrap();
-    let cashier = s.sign_in("7391").unwrap();
+    let cashier = s.sign_in_pin("7391").unwrap();
     assert!(matches!(s.add_from_shelf(&cashier, &vest("Vest", &["M"]), &[line(1, 250, "")]), Err(StoreError::NeedsApproval(_))));
     assert_eq!(s.products("").unwrap().len(), before);
     assert!(s.tags_to_print().unwrap().is_empty());

@@ -157,10 +157,6 @@ impl Detail {
         matches!(self, Detail::Brand | Detail::Item | Detail::SubItem(_) | Detail::Model(_))
     }
 
-    /// Whether each size and colour has its own value rather than the product.
-    pub fn on_variant(&self) -> bool {
-        matches!(self, Detail::Size | Detail::Colour)
-    }
 }
 
 /// The JSON path of a product detail in `products.attributes`.

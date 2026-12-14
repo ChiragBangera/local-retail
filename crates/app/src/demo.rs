@@ -83,6 +83,11 @@ pub fn sample_bill_pdf(title: &str) -> Vec<u8> {
     pdf.into_bytes()
 }
 
+/// A person by name, signed in without their PIN: the demo shows screens as they see them.
+fn person(ctx: &Shared, name: &str) -> Option<retail_store::setup::User> {
+    ctx.store.borrow().users().ok()?.into_iter().find(|u| u.name == name)
+}
+
 fn rs(r: i64) -> Paise {
     Paise::from_rupees(r)
 }
@@ -913,7 +918,10 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
         ("backup", "cloud") | ("backup", "cloudsetup") | ("backup", "cloudnewkey") | ("backup", "cloudcheck") | ("backup", "cloudbehind") | ("backup", "cloudoff") | ("home", "cloudkey") => {
             // Cloud backup (PRD §20.2, B1): on, with a locked copy in a made-up OneDrive folder;
             // the window that turns it on; the key check that worked; a copy ten days behind
-            // and a key not checked for four months; and asking before turning it off.
+            // and a key not checked for four months; and asking before turning it off. Turning
+            // it on is not offered to shops yet (the phone app will keep the key), so these
+            // scenes offer it.
+            ui.global::<crate::Cloud>().set_offered(true);
             let owner = ctx.actor();
             let dir = std::env::temp_dir().join("local-retail-demo").join("OneDrive").join("Local Retail backups");
             let _ = std::fs::remove_dir_all(&dir);
@@ -2080,7 +2088,6 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                     crate::tags::refresh_waiting(ctx);
                     p.invoke_start_empty();
                     p.set_kind(0);
-                    p.invoke_kind_changed(0);
                     p.set_hsn("6205".into());
                     p.set_on_shelf(true);
                     p.set_item("Full sleeve shirt".into());
@@ -2238,7 +2245,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             // The shop's CA signed in: a short sidebar and nothing to change.
             let owner = ctx.actor();
             let _ = ctx.store.borrow_mut().add_accountant(&owner, "CA Mehta", "2468");
-            let ca = ctx.store.borrow().sign_in("2468").ok();
+            let ca = person(ctx, "CA Mehta");
             *ctx.user.borrow_mut() = ca;
             crate::home::apply_user(ctx);
             if page == "customer-detail" {
@@ -2457,7 +2464,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             if let Ok(id) = added {
                 let _ = ctx.store.borrow_mut().set_allowances(&owner, id, retail_store::people::Allowances::SENIOR_STAFF);
             }
-            if let Ok(u) = ctx.store.borrow().sign_in("7294") {
+            if let Some(u) = person(ctx, "Lakshmi") {
                 let _ = ctx.store.borrow().note_sign_in(&u);
                 *ctx.user.borrow_mut() = Some(u);
             }
@@ -2491,7 +2498,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 let limit = if extra == "counter" { retail_domain::Paise::from_rupees(200) } else { retail_domain::Paise::ZERO };
                 let _ = ctx.store.borrow_mut().set_allowances(&owner, id, retail_store::people::Allowances { expense_limit: limit, ..retail_store::people::Allowances::SENIOR_STAFF });
             }
-            if let Ok(u) = ctx.store.borrow().sign_in("7294") {
+            if let Some(u) = person(ctx, "Lakshmi") {
                 *ctx.user.borrow_mut() = Some(u);
             }
             crate::home::apply_user(ctx);
@@ -2514,7 +2521,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             // An employee's session (Users and Access PRD §5, §7): counter work only.
             let owner = ctx.actor();
             let _ = ctx.store.borrow_mut().add_cashier(&owner, "Lakshmi", "7294");
-            if let Ok(u) = ctx.store.borrow().sign_in("7294") {
+            if let Some(u) = person(ctx, "Lakshmi") {
                 *ctx.user.borrow_mut() = Some(u);
             }
             crate::home::apply_user(ctx);
@@ -2583,7 +2590,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             // itself, then the owner looking at Held bills.
             let owner = ctx.actor();
             let _ = ctx.store.borrow_mut().add_cashier(&owner, "Lakshmi", "7294");
-            if let Ok(u) = ctx.store.borrow().sign_in("7294") {
+            if let Some(u) = person(ctx, "Lakshmi") {
                 *ctx.user.borrow_mut() = Some(u);
             }
             crate::home::apply_user(ctx);
@@ -2611,7 +2618,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 }
                 let _ = st.add_cashier(&owner, "Lakshmi", "7294");
             }
-            if let Ok(u) = ctx.store.borrow().sign_in("7294") {
+            if let Some(u) = person(ctx, "Lakshmi") {
                 let _ = ctx.store.borrow().note_sign_in(&u);
             }
             crate::ctx::go(ctx, "settings");
@@ -2646,7 +2653,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                     let _ = st.conn().execute("UPDATE users SET recovery_hash = '' WHERE role = 'owner'", []);
                 }
             }
-            if let Ok(u) = ctx.store.borrow().sign_in("6391") {
+            if let Some(u) = person(ctx, "Arjun") {
                 let _ = ctx.store.borrow().note_sign_in(&u);
             }
             if extra == "forgot" {
@@ -2697,7 +2704,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             if extra == "updatestaff" {
                 let owner = ctx.actor();
                 let _ = ctx.store.borrow_mut().add_cashier(&owner, "Lakshmi", "7294");
-                if let Ok(u) = ctx.store.borrow().sign_in("7294") {
+                if let Some(u) = person(ctx, "Lakshmi") {
                     *ctx.user.borrow_mut() = Some(u);
                 }
                 crate::home::apply_user(ctx);

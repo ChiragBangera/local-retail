@@ -178,10 +178,9 @@ fn stock_on_a_past_day_equals_the_books_on_that_day() {
 
     // Today it is exactly the stock on hand.
     let v = s.stock_valuation(today()).unwrap();
-    let now = s.stock_report("", false).unwrap();
     for r in &v.rows {
-        let on_hand = now.iter().find(|x| x.variant_id == r.variant_id).unwrap();
-        assert_eq!((r.qty, r.value), (on_hand.on_hand, on_hand.value));
+        let (qty, value): (i64, i64) = s.conn().query_row("SELECT qty, value FROM stock_balances WHERE variant_id = ?1", [r.variant_id], |x| Ok((x.get(0)?, x.get(1)?))).unwrap();
+        assert_eq!((r.qty, r.value), (Qty(qty), Paise(value)));
     }
     let row = |id: i64| v.rows.iter().find(|r| r.variant_id == id).unwrap();
     assert_eq!((row(fabric).qty, row(fabric).value), (Qty(10_000), rs(2_000)), "2.5 m sold");

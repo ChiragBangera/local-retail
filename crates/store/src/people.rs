@@ -261,18 +261,15 @@ pub fn weak_pin(pin: &str, shop_phone: &str) -> Option<&'static str> {
 impl Store {
     /// Checks a PIN being set for `for_user` (None for a new person): 4 to 6 digits, not too
     /// easy, and nobody else's.
-    pub(crate) fn check_new_pin(&self, pin: &str, for_user: Option<i64>) -> StoreResult<()> {
+    /// A new PIN's own rules. Nothing about other people's PINs: they may be the same, and
+    /// saying so would tell the person choosing someone else's PIN (Users and Access PRD §8a).
+    pub(crate) fn check_new_pin(&self, pin: &str) -> StoreResult<()> {
         if !(4..=6).contains(&pin.len()) || !pin.chars().all(|c| c.is_ascii_digit()) {
             return invalid("A PIN is 4 to 6 digits");
         }
         let phone: String = self.conn().query_row("SELECT phone FROM company WHERE id = 1", [], |r| r.get(0)).optional()?.unwrap_or_default();
         if let Some(why) = weak_pin(pin, &phone) {
             return invalid(format!("Choose another PIN: {why}"));
-        }
-        if let Ok(u) = self.sign_in(pin)
-            && Some(u.id) != for_user
-        {
-            return invalid("Someone already uses this PIN. Choose a different one");
         }
         Ok(())
     }
@@ -412,9 +409,45 @@ impl Store {
         }
     }
 
-    /// Records a wrong PIN at the sign-in screen.
-    pub fn note_wrong_pin(&self) -> StoreResult<()> {
-        audit(self.conn(), None, "user.wrong_pin", "user", None, "")
+    /// Records a wrong PIN, or a wrong recovery code, at the sign-in screen: for the person
+    /// picked, when there was one.
+    pub fn note_wrong_pin(&self, user_id: Option<i64>) -> StoreResult<()> {
+        let name: String = match user_id {
+            Some(id) => self.conn().query_row("SELECT name FROM users WHERE id = ?1", [id], |r| r.get(0)).optional()?.unwrap_or_default(),
+            None => String::new(),
+        };
+        audit(self.conn(), None, "user.wrong_pin", "user", user_id, &name)
+    }
+
+    /// Records a wrong owner's PIN typed to approve something at the counter, by `by`.
+    pub fn note_wrong_owner_pin(&self, by: Option<&User>) -> StoreResult<()> {
+        audit(self.conn(), by.map(|u| u.id), "user.wrong_owner_pin", "user", None, by.map(|u| u.name.as_str()).unwrap_or_default())
+    }
+
+    /// How much longer PIN entry is paused, if it is (Users and Access PRD §8a). Every fifth
+    /// wrong PIN or recovery code in a row, here or approving at the counter, pauses it for
+    /// longer: 30 seconds, then 2, 10, and 30 minutes. A right PIN at the sign-in screen starts
+    /// the count again. Kept in the activity log, so closing the app does not end a pause.
+    pub fn pin_pause(&self) -> StoreResult<Option<u64>> {
+        let since: String = self
+            .conn()
+            .query_row("SELECT COALESCE(MAX(at), '') FROM audit_events WHERE action IN ('user.sign_in', 'user.sign_in_outside_hours', 'user.recovered_pin')", [], |r| r.get(0))?;
+        let (n, last): (i64, Option<String>) = self.conn().query_row(
+            "SELECT COUNT(*), MAX(at) FROM audit_events WHERE action IN ('user.wrong_pin', 'user.wrong_owner_pin') AND at > ?1",
+            [&since],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let Some(last) = last.filter(|_| n >= 5 && n % 5 == 0) else { return Ok(None) };
+        let pause: i64 = match n / 5 {
+            1 => 30,
+            2 => 120,
+            3 => 600,
+            _ => 1800,
+        };
+        let (Some(then), Some(now)) = (crate::clock::seconds_of(&last), crate::clock::seconds_of(&crate::clock::now_string())) else { return Ok(None) };
+        // A clock set back since then counts as no time passed.
+        let left = pause - (now - then).max(0);
+        Ok((left > 0).then_some(left as u64))
     }
 
     /// Wrong PINs typed at the sign-in screen since `since` (an activity-log time).
@@ -453,7 +486,7 @@ impl Store {
         if current == new {
             return invalid("Choose a PIN different from the one you have");
         }
-        self.check_new_pin(new, Some(user.id))?;
+        self.check_new_pin(new)?;
         let hash = hash_pin(new)?;
         // Allowed in a read-only session too: the accountant changes their own PIN.
         self.conn().execute("UPDATE users SET pin_hash = ?1, must_change_pin = 0 WHERE id = ?2", params![hash, user.id])?;
@@ -472,7 +505,7 @@ impl Store {
         if role == "owner" {
             return invalid("An owner's PIN is not changed by anyone else. A forgotten one is replaced with their recovery code on the sign-in screen");
         }
-        self.check_new_pin(temporary, Some(user_id))?;
+        self.check_new_pin(temporary)?;
         let hash = hash_pin(temporary)?;
         self.tx(|tx| {
             let n = tx.execute("UPDATE users SET pin_hash = ?1, must_change_pin = 1 WHERE id = ?2", params![hash, user_id])?;

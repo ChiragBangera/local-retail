@@ -235,13 +235,10 @@ export global People {
     in-out property <string> c-address;
     callback save-customer();
 
-    // Vendors and workers
+    // Vendors (tailors and cutters are paid in Tailoring, a separate business).
     in property <[ListRow]> vendors;
-    in property <[ListRow]> workers;
     in property <string> vendor-total;
-    in property <string> worker-total;
     callback pay-vendor(int);
-    callback pay-worker(int);
     in-out property <bool> pay-open;
     in property <string> pay-title;
     in-out property <string> pay-amount;
@@ -257,8 +254,6 @@ export global People {
     in property <int> cd-id;
     in property <string> cd-name;
     in property <string> cd-info;
-    in property <string> cd-dues;
-    in property <string> cd-advance;
     in property <[ListRow]> cd-bills;
     in property <[ListRow]> cd-orders;
     in property <[ListRow]> cd-measures;
