@@ -488,6 +488,7 @@ pub fn refresh(ctx: &Shared, st: &State) {
     } else {
         bill_customer(ctx, st).and_then(|id| ctx.store.borrow().open_credits(Some(id)).ok()).unwrap_or_default().into_iter().filter(|c| !s.cart.credits.contains(&c.id)).collect()
     };
+    crate::counter::publish(ctx, &b, preview.as_ref().and_then(|result| result.as_ref().ok()));
     b.set_customer_credit(if theirs.is_empty() {
         "".into()
     } else {

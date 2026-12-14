@@ -5,14 +5,12 @@
 //! through a relay, which forwards encrypted bytes it cannot read. Nothing in between is run
 //! by us, and only a phone holding the shop's invitation can connect.
 //!
-//! This is the link test (L1 in the phone research): the PC shows an invitation as a QR code,
-//! the phone connects with it, and each side measures how long a message takes there and
-//! back, and whether it went direct or through the relay. Nothing here reads or changes shop
-//! data; pairing for good, with the check number and the owner's PIN, comes with L2.
+//! The diagnostic link and the read-only counter use separate listeners. Only the latter
+//! admits a single phone, with a check number and an explicit grant for this session.
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -20,7 +18,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 
 /// The protocol's name in every connection: a phone or PC speaking another version is refused
 /// before anything is read.
@@ -218,7 +216,7 @@ fn from_base32(text: &str) -> Option<Vec<u8>> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Request {
-    Hello { code: String, phone: String },
+    Hello { code: String, phone: String, #[serde(default)] counter: bool },
     Ping { n: u32 },
 }
 
@@ -226,7 +224,7 @@ enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Reply {
-    Welcome { shop: String },
+    Welcome { shop: String, #[serde(default)] counter: bool, #[serde(default)] demo: bool },
     Refused { why: String },
     Pong { n: u32 },
 }
@@ -301,16 +299,80 @@ fn is_local(ip: IpAddr) -> bool {
     }
 }
 
-fn one_time_code() -> String {
+fn one_time_code() -> Result<String, LinkError> {
     let mut b = [0u8; 12];
-    let _ = getrandom::fill(&mut b);
-    B64.encode(b)
+    getrandom::fill(&mut b).map_err(|e| LinkError::Start(e.to_string()))?;
+    Ok(B64.encode(b))
+}
+
+/// Formatted on the PC by the same preview that fills the till. No customer contact data,
+/// payment identifiers, database IDs or editable fields cross this boundary.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LiveBill {
+    pub state: String,
+    pub cashier: String,
+    pub customer: String,
+    pub items: String,
+    pub total: String,
+    pub lines: Vec<LiveLine>,
+    pub summary: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LiveLine {
+    pub name: String,
+    pub detail: String,
+    pub qty: String,
+    pub price: String,
+    pub discount: String,
+    pub amount: String,
+    pub note: String,
+}
+
+const MAX_BILL: usize = 4 * 1024 * 1024;
+
+fn check_number(shop: iroh::PublicKey, phone: iroh::PublicKey) -> String {
+    let mut hash = blake3::Hasher::new_derive_key("Local Retail counter session v1");
+    hash.update(shop.as_bytes());
+    hash.update(phone.as_bytes());
+    let digits = u32::from_be_bytes(hash.finalize().as_bytes()[..4].try_into().unwrap()) % 1_000_000;
+    format!("{digits:06}")
+}
+
+struct Counter {
+    demo: bool,
+    claimed: AtomicBool,
+    latest: watch::Sender<Option<Arc<LiveBill>>>,
+}
+
+// A slow phone skips superseded drafts. At most one complete snapshot is in flight.
+async fn stream_bills(conn: Connection, mut bills: watch::Receiver<Option<Arc<LiveBill>>>) {
+    loop {
+        let current = bills.borrow_and_update().clone();
+        if let Some(bill) = current {
+            let Ok(bytes) = serde_json::to_vec(&*bill) else { break };
+            if bytes.len() > MAX_BILL { break; }
+            let sent = async {
+                let mut stream = conn.open_uni().await.ok()?;
+                stream.write_all(&bytes).await.ok()?;
+                stream.finish().ok()?;
+                stream.stopped().await.ok()
+            };
+            if !matches!(tokio::time::timeout(REPLY_TIME, sent).await, Ok(Some(None))) { break; }
+        }
+        tokio::select! {
+            _ = conn.closed() => return,
+            result = bills.changed() => if result.is_err() { break; },
+        }
+    }
+    conn.close(1u32.into(), b"counter stopped");
 }
 
 /// What the shop PC's link tells its screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Connected { phone: String, route: Route },
+    Check { number: String },
     Refused { why: String },
     Pinged { phone: String, n: u32, route: Route, rtt: Option<Duration> },
     Gone { phone: String },
@@ -336,13 +398,34 @@ pub struct Shop {
     made: Instant,
     phones: Arc<Mutex<Vec<(String, Connection)>>>,
     next_ask: AtomicU64,
+    counter: Option<Counter>,
 }
 
 impl Shop {
     /// Starts listening. Events go to the returned receiver until the link is closed.
     pub async fn start(shop: &str, net: Net, system_roots: bool) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
+        Self::listen(shop, net, system_roots, None).await
+    }
+
+    pub async fn start_counter(demo: bool) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
+        let counter = Counter { demo, claimed: AtomicBool::new(false), latest: watch::channel(None).0 };
+        Self::listen("Local Retail", Net::LocalOnly, false, Some(counter)).await
+    }
+
+    /// Called only after the desktop has verified the owner's PIN for this exact listener.
+    pub fn publish(&self, bill: LiveBill) {
+        if let Some(counter) = &self.counter {
+            counter.latest.send_if_modified(|last| {
+                if last.as_deref() == Some(&bill) { return false; }
+                *last = Some(Arc::new(bill));
+                true
+            });
+        }
+    }
+
+    async fn listen(shop: &str, net: Net, system_roots: bool, counter: Option<Counter>) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
         let endpoint = bind(net, vec![ALPN.to_vec()], system_roots).await?;
-        let s = Arc::new(Shop { endpoint, net, shop: shop.to_string(), code: one_time_code(), made: Instant::now(), phones: Arc::default(), next_ask: AtomicU64::new(1) });
+        let s = Arc::new(Shop { endpoint, net, shop: shop.to_string(), counter, code: one_time_code()?, made: Instant::now(), phones: Arc::default(), next_ask: AtomicU64::new(1) });
         let (tx, rx) = mpsc::unbounded_channel();
         let me = s.clone();
         tokio::spawn(async move {
@@ -370,11 +453,19 @@ impl Shop {
     /// One phone's connection: its hello, then its pings, until it goes.
     async fn serve(&self, conn: Connection, tx: mpsc::UnboundedSender<Event>) {
         let Ok(Ok((mut send_s, mut recv_s))) = tokio::time::timeout(REPLY_TIME, conn.accept_bi()).await else { return };
-        let Ok(Request::Hello { code, phone }) = receive(&mut recv_s, REPLY_TIME).await else { return };
+        let Ok(Request::Hello { code, phone, counter: supported }) = receive(&mut recv_s, REPLY_TIME).await else { return };
         let why = if code != self.code {
             Some("this code is not the one on the shop PC now")
         } else if self.made.elapsed() > INVITE_LIFE {
             Some("the code on the shop PC is more than 10 minutes old; close the link test and open it again")
+        } else if let Some(counter) = &self.counter {
+            if !supported {
+                Some("update the phone app first")
+            } else if counter.claimed.swap(true, Ordering::AcqRel) {
+                Some("that code has already been used")
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -386,11 +477,23 @@ impl Shop {
             conn.close(1u32.into(), b"refused");
             return;
         }
-        if send(&mut send_s, &Reply::Welcome { shop: self.shop.clone() }).await.is_err() {
+        let welcome = Reply::Welcome {
+            shop: self.shop.clone(),
+            counter: self.counter.is_some(),
+            demo: self.counter.as_ref().is_some_and(|c| c.demo),
+        };
+        if send(&mut send_s, &welcome).await.is_err() {
+            if self.counter.is_some() { let _ = tx.send(Event::Gone { phone }); }
             return;
         }
-        self.phones.lock().await.push((phone.clone(), conn.clone()));
-        let _ = tx.send(Event::Connected { phone: phone.clone(), route: route_of(&conn).0 });
+        if let Some(counter) = &self.counter {
+            let number = check_number(self.endpoint.id(), conn.remote_id());
+            let _ = tx.send(Event::Check { number });
+            tokio::spawn(stream_bills(conn.clone(), counter.latest.subscribe()));
+        } else {
+            self.phones.lock().await.push((phone.clone(), conn.clone()));
+            let _ = tx.send(Event::Connected { phone: phone.clone(), route: route_of(&conn).0 });
+        }
         while let Ok((mut send_s, mut recv_s)) = conn.accept_bi().await {
             if let Ok(Request::Ping { n }) = receive(&mut recv_s, REPLY_TIME).await {
                 let _ = send(&mut send_s, &Reply::Pong { n }).await;
@@ -451,6 +554,8 @@ pub struct Phone {
     endpoint: Endpoint,
     conn: Connection,
     pub shop: String,
+    pub check: Option<String>,
+    pub demo: bool,
     n: AtomicU32,
 }
 
@@ -462,9 +567,12 @@ impl Phone {
             .map_err(|_| LinkError::Unreachable("no answer in 30 seconds".into()))?
             .map_err(|e| LinkError::Unreachable(e.to_string()))?;
         let (mut send_s, mut recv_s) = conn.open_bi().await.map_err(lost)?;
-        send(&mut send_s, &Request::Hello { code: invite.code.clone(), phone: phone.to_string() }).await?;
+        send(&mut send_s, &Request::Hello { code: invite.code.clone(), phone: phone.to_string(), counter: true }).await?;
         match receive(&mut recv_s, REPLY_TIME).await? {
-            Reply::Welcome { shop } => Ok(Phone { endpoint, conn, shop, n: AtomicU32::new(0) }),
+            Reply::Welcome { shop, counter, demo } => {
+                let check = counter.then(|| check_number(conn.remote_id(), endpoint.id()));
+                Ok(Phone { endpoint, conn, shop, check, demo, n: AtomicU32::new(0) })
+            }
             Reply::Refused { why } => Err(LinkError::Refused(why)),
             Reply::Pong { .. } => Err(lost("an unexpected reply")),
         }
@@ -483,6 +591,12 @@ impl Phone {
             }
             _ => Err(lost("an unexpected reply")),
         }
+    }
+
+    pub async fn next_bill(&self) -> Result<LiveBill, LinkError> {
+        let mut stream = self.conn.accept_uni().await.map_err(lost)?;
+        let bytes = tokio::time::timeout(REPLY_TIME, stream.read_to_end(MAX_BILL)).await.map_err(lost)?.map_err(lost)?;
+        serde_json::from_slice(&bytes).map_err(lost)
     }
 
     /// Waits for the next question from the counter.
@@ -509,7 +623,7 @@ mod tests {
     #[test]
     fn an_invitation_reads_back_and_nothing_else_is_one() {
         let addr = EndpointAddr::new(iroh::SecretKey::generate().public()).with_ip_addr("192.168.1.20:4433".parse().unwrap());
-        let invite = Invite { shop: "Demo Silks".into(), addr, code: one_time_code() };
+        let invite = Invite { shop: "Demo Silks".into(), addr, code: one_time_code().unwrap() };
         let text = invite.to_text();
         assert!(text.starts_with("LR1.") && text.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '.'), "capitals and digits, which QR codes hold most compactly: {text}");
         assert_eq!(Invite::from_text(&format!(" {text}\n")).unwrap(), invite);
@@ -523,7 +637,7 @@ mod tests {
         for a in ["[fe80::1c2b:3a4d:5e6f:7081]:51234", "192.168.1.20:51234", "[2409:4042:2d10::1]:51234", "10.0.0.5:51234", "172.17.0.1:51234"] {
             addr = addr.with_ip_addr(a.parse().unwrap());
         }
-        let big = Invite { shop: "Shop PC (DESKTOP-7Q2KD1M)".into(), addr, code: one_time_code() };
+        let big = Invite { shop: "Shop PC (DESKTOP-7Q2KD1M)".into(), addr, code: one_time_code().unwrap() };
         let back = Invite::from_text(&big.to_text()).unwrap();
         assert_eq!(back.addr.relay_urls().count(), 1);
         assert_eq!(back.addr.ip_addrs().filter(|a| a.is_ipv4()).count(), 3);
@@ -542,6 +656,36 @@ mod tests {
         for ip in ["49.36.10.1", "2409:4042::1"] {
             assert!(!is_local(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn counter_is_single_use_and_silent_until_the_pc_grants_access() {
+        let (shop, mut events) = Shop::start_counter(true).await.unwrap();
+        let invite = shop.invite().await;
+        let mut wrong = invite.clone();
+        wrong.code.clear();
+        assert!(matches!(Phone::connect(&wrong, "Other", Net::LocalOnly).await, Err(LinkError::Refused(_))));
+        assert!(matches!(events.recv().await, Some(Event::Refused { .. })));
+        let phone = Phone::connect(&invite, "Reader", Net::LocalOnly).await.unwrap();
+        let Some(Event::Check { number }) = events.recv().await else { panic!("missing check") };
+        assert_eq!(number.len(), 6);
+        assert_eq!(phone.check.as_ref(), Some(&number));
+        assert!(phone.demo);
+        assert!(tokio::time::timeout(Duration::from_millis(100), phone.next_bill()).await.is_err());
+        assert!(matches!(Phone::connect(&invite, "Other", Net::LocalOnly).await, Err(LinkError::Refused(_))));
+        assert!(matches!(shop.ask("Test", "Test").await, Err(LinkError::NoPhone)));
+        let line = LiveLine { name: "Cotton kurti".into(), detail: "Blue".into(), qty: "2".into(), price: "₹500".into(), discount: "10%".into(), amount: "₹900".into(), note: "".into() };
+        let bill = LiveBill { lines: vec![line; 600], state: "Live".into(), ..Default::default() };
+        for next in [bill, LiveBill::default()] {
+            shop.publish(next.clone());
+            let received = tokio::time::timeout(Duration::from_secs(5), phone.next_bill()).await.unwrap().unwrap();
+            assert_eq!(received, next);
+            shop.publish(next);
+            assert!(tokio::time::timeout(Duration::from_millis(100), phone.next_bill()).await.is_err());
+        }
+        shop.close().await;
+        assert!(tokio::time::timeout(Duration::from_secs(3), phone.next_bill()).await.unwrap().is_err());
+        phone.close().await;
     }
 
     /// The whole link on this computer: the right code gets in, pings come back, a question

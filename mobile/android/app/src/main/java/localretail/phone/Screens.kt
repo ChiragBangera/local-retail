@@ -100,9 +100,9 @@ import localretail.phone.ui.IconTile
 import localretail.phone.ui.StatusLabel
 import localretail.phone.ui.colours
 
-/** The phone link test: one screen at a time, and the counter's question over them. */
+/** Live bills and test questions travel on separate sessions. */
 @Composable
-fun LinkTestApp(model: LinkModel) {
+fun OwnerApp(model: LinkModel) {
     val state by model.state.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize().background(colours.canvas)) {
         AnimatedContent(
@@ -120,10 +120,14 @@ fun LinkTestApp(model: LinkModel) {
                     BackHandler(onBack = model::startOver)
                     ConnectingScreen(state.shop, onCancel = model::startOver)
                 }
+                Step.Counter -> {
+                    BackHandler(onBack = model::startOver)
+                    if (state.step == Step.Counter) CounterScreen(state, onLeave = model::startOver)
+                }
                 Step.Connected -> ConnectedScreen(state, onPing = model::pingNow, onLeave = model::startOver)
                 Step.Lost -> {
                     BackHandler(onBack = model::startOver)
-                    LostScreen(state.ended, onTryAgain = model::tryAgain, onNewCode = model::startOver)
+                    LostScreen(state.ended, state.check == null, onTryAgain = model::tryAgain, onNewCode = model::startOver)
                 }
             }
         }
@@ -143,7 +147,7 @@ private fun Title(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun StartScreen(badCode: Boolean, onEdit: () -> Unit, onScan: () -> Unit, onCode: (String) -> Unit) {
-    var code by rememberSaveable { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var typing by rememberSaveable { mutableStateOf(false) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -462,7 +466,7 @@ private fun RowScope.Answer(icon: Int, word: String, color: Color, enabled: Bool
 }
 
 @Composable
-private fun LostScreen(ended: Ended, onTryAgain: () -> Unit, onNewCode: () -> Unit) {
+private fun LostScreen(ended: Ended, reusable: Boolean, onTryAgain: () -> Unit, onNewCode: () -> Unit) {
     FullPage(
         top = {
             IconTile(R.drawable.ic_unplug, colours.dangerSoft, colours.danger)
@@ -476,13 +480,13 @@ private fun LostScreen(ended: Ended, onTryAgain: () -> Unit, onNewCode: () -> Un
             )
         },
     ) {
-        if (ended != Ended.CodeRefused) {
+        if (reusable && ended != Ended.CodeRefused) {
             ActionButton(onTryAgain, colours.accent, colours.onAccent, Modifier.fillMaxWidth(), icon = R.drawable.ic_refresh_cw) {
                 Text("Reconnect")
             }
             Spacer(Modifier.height(20.dp))
         }
-        ActionButton(onNewCode, colours.surface, colours.textPrimary, Modifier.fillMaxWidth(), icon = R.drawable.ic_scan_qr_code, height = 56.dp) {
+        ActionButton(onNewCode, if (reusable && ended != Ended.CodeRefused) colours.surface else colours.accent, if (reusable && ended != Ended.CodeRefused) colours.textPrimary else colours.onAccent, Modifier.fillMaxWidth(), icon = R.drawable.ic_scan_qr_code, height = 56.dp) {
             Text("New code")
         }
     }

@@ -15,7 +15,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             OwnerTheme {
-                LinkTestApp(model)
+                OwnerApp(model)
             }
         }
     }

@@ -7135,6 +7135,7 @@ name = "retail_link"
 version = "1.0.22"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "getrandom 0.4.3",
  "iroh",
  "serde",

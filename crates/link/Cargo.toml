@@ -20,3 +20,4 @@ serde_json.workspace = true
 thiserror.workspace = true
 getrandom.workspace = true
 base64 = "0.22"
+blake3 = "1"

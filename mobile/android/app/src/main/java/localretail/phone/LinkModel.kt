@@ -13,14 +13,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import localretail.core.CounterBill
 import localretail.core.Path
 import localretail.core.PhoneException
 import localretail.core.Question
 import localretail.core.ShopLink
 import localretail.core.readInvite
 
-/** Where the owner is in the link test. */
-enum class Step { Start, Scan, Connecting, Connected, Lost }
+/** Pairing, a live counter or the separate connection test. */
+enum class Step { Start, Scan, Connecting, Connected, Counter, Lost }
 
 /** Why the link ended, said in a word or two on the screen. */
 enum class Ended { Closed, NotFound, CodeRefused }
@@ -34,6 +35,9 @@ data class LinkState(
     val step: Step = Step.Start,
     /** The code typed, pasted or scanned was not a shop PC's. */
     val badCode: Boolean = false,
+    val check: String? = null,
+    val demo: Boolean = false,
+    val bill: CounterBill? = null,
     val shop: String = "",
     val path: Path = Path.FINDING,
     /** The last messages there and back, in milliseconds, oldest first. */
@@ -45,11 +49,7 @@ data class LinkState(
     val ended: Ended = Ended.Closed,
 )
 
-/**
- * The link test (PRD §24 Phase 5, L1): connect to the shop PC with its code, time a message
- * there and back every few seconds, and answer the PC's test question. Nothing here reads or
- * changes shop data; the Rust core does the link, this only keeps the screen's state.
- */
+/** Only the latest bill is held in memory. A counter session has no answer or edit path. */
 class LinkModel : ViewModel() {
     private val _state = MutableStateFlow(LinkState())
     val state: StateFlow<LinkState> = _state
@@ -73,6 +73,7 @@ class LinkModel : ViewModel() {
 
     /** A code typed, pasted or scanned: connect if it is a shop PC's, else mark it as wrong. */
     fun useCode(text: String) {
+        if (_state.value.step !in listOf(Step.Start, Step.Scan, Step.Lost)) return
         val code = text.trim()
         val shop = try {
             readInvite(code).shop
@@ -93,8 +94,26 @@ class LinkModel : ViewModel() {
             return
         }
         link = l
+        val check = l.checkNumber()
+        if (check != null) {
+            lastCode = null
+            _state.value = LinkState(step = Step.Counter, check = check, demo = l.isDemo(), path = l.path())
+            work = work + viewModelScope.launch { pingEvery(l) } + viewModelScope.launch { follow(l) }
+            return
+        }
         _state.update { it.copy(step = Step.Connected, shop = l.shop(), path = l.path(), done = listOf(Done(nextId++, now(), Done.Kind.Connected))) }
         work = work + viewModelScope.launch { pingEvery(l) } + viewModelScope.launch { listen(l) }
+    }
+
+    private suspend fun follow(l: ShopLink) {
+        try {
+            while (link === l) {
+                val bill = l.nextBill()
+                if (link === l) _state.update { it.copy(bill = bill) }
+            }
+        } catch (e: PhoneException) {
+            if (link === l) end(e)
+        }
     }
 
     /** A message there and back every 3 seconds keeps the link open and times it. */
@@ -109,10 +128,13 @@ class LinkModel : ViewModel() {
     private suspend fun ping(l: ShopLink): Boolean {
         return try {
             val p = l.ping()
-            _state.update { it.copy(path = p.path, times = (it.times + p.tookMs.toLong()).takeLast(MAX_TIMES)) }
+            if (link !== l) return false
+            if (_state.value.step == Step.Connected) {
+                _state.update { it.copy(path = p.path, times = (it.times + p.tookMs.toLong()).takeLast(MAX_TIMES)) }
+            }
             true
         } catch (e: PhoneException) {
-            end(e)
+            if (link === l) end(e)
             false
         }
     }
@@ -138,6 +160,7 @@ class LinkModel : ViewModel() {
     fun answer(approve: Boolean) {
         val l = link ?: return
         val q = _state.value.question ?: return
+        if (_state.value.answering || _state.value.step != Step.Connected) return
         _state.update { it.copy(answering = true) }
         viewModelScope.launch {
             val kind = try {
@@ -157,6 +180,7 @@ class LinkModel : ViewModel() {
 
     fun startOver() {
         stop()
+        lastCode = null
         _state.value = LinkState()
     }
 
@@ -168,7 +192,7 @@ class LinkModel : ViewModel() {
             words.contains("did not answer") -> Ended.NotFound
             else -> Ended.Closed
         }
-        _state.update { it.copy(step = Step.Lost, ended = ended, question = null, answering = false) }
+        _state.value = LinkState(step = Step.Lost, ended = ended, check = _state.value.check)
     }
 
     private fun stop() {

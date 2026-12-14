@@ -26,6 +26,7 @@ pub struct Ctx {
     pub pending_barcode: RefCell<Option<String>>,
     /// After creating that product, go back to the bill and add it.
     pub return_to_bill: Cell<bool>,
+    pub counter: RefCell<Option<crate::counter::Session>>,
     pub bill_state: RefCell<Option<crate::bill::State>>,
     /// Wrong PIN attempts in a row, and when entry is allowed again.
     /// When the window was last used (a key, click, or pointer movement), for auto-lock.
@@ -75,6 +76,7 @@ impl Ctx {
             background: Timer::default(),
             pending_barcode: RefCell::new(None),
             return_to_bill: Cell::new(false),
+            counter: RefCell::new(None),
             bill_state: RefCell::new(None),
             last_use: Cell::new(std::time::Instant::now()),
             lock_timer: Timer::default(),

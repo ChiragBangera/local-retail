@@ -4,6 +4,7 @@ import { ScrollView, ListView, LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { TextBox, Button, IconButton, Field, Select, Segmented, Check, CheckChip, SuggestField, Suggestion, Banner, Pill, Muted, Icons, Icon, Divider, VDivider, Panel, EmptyState, TableHeader, Th, Td, Dialog, PageTitle, Nav } from "../components.slint";
 import { App, Choice, ListRow } from "../state.slint";
+import { Phones } from "phones.slint";
 import { Upi, WaitingStrip } from "upi.slint";
 
 export struct BillRow {
@@ -319,6 +320,7 @@ component CustomerBar inherits Rectangle {
                             Bill.customer-typed("");
                             Nav.go("bill-scan");
                         }
+                        Bill.payment-changed();
                     }
                 }
             }
@@ -811,7 +813,7 @@ export component BillPage inherits Rectangle {
 
                     VerticalLayout {
                         spacing: 0;
-                        SummaryLine { label: "Items"; value: Bill.item-count; strong: true; }
+                        SummaryLine { label: Phones.mode == "live" ? "Items · Phone linked" : "Items"; value: Bill.item-count; strong: true; }
                         SummaryLine { label: "Price before discount"; value: Bill.gross; }
                         SummaryLine { label: "Discount"; value: Bill.discount; }
                         if Bill.charges-gst: SummaryLine { label: "Value before GST"; value: Bill.taxable; }

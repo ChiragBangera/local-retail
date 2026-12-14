@@ -6,6 +6,7 @@ import { OpeningPanel, OpeningDialog, Opening } from "opening.slint";
 import { SalesPanel, SaleCalendarPanel, SaleDialog, SaleReviewDialog, ComboDialog, TestBillDialog, PairsDialog, CompareDialog, GoalDialog, FestivalDialog, Promo } from "campaigns.slint";
 import { TagDesignDialog, Tags } from "tags.slint";
 import { OldRecordsPanel, OldRecordsDialog, OldRecordsUi } from "old.slint";
+import { Phones, PhonesPanel } from "phones.slint";
 import { Theme } from "../theme.slint";
 import { DateField, Button, IconButton, HelpTip, Field, FieldLabel, Select, Segmented, Check, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, Metric, NavItem, Chip, Kpi, KpiBand } from "../components.slint";
 import { App, ListRow } from "../state.slint";
@@ -1030,6 +1031,7 @@ export component SettingsPage inherits Rectangle {
             NavItem { icon: Icons.file; text: "GST rates"; active: Admin.settings-section == 5; clicked => { Admin.settings-section = 5; Admin.settings-scroll = 0; } }
             if App.is-owner: NavItem { icon: Icons.clipboard-check; text: "Starting out"; active: Admin.settings-section == 6; clicked => { Admin.settings-section = 6; Admin.settings-scroll = 0; } }
             NavItem { icon: Icons.info; text: "Easier to see"; active: Admin.settings-section == 7; clicked => { Admin.settings-section = 7; Admin.settings-scroll = 0; } }
+            if App.is-owner: NavItem { icon: Icons.qr; text: "Phones"; badge: Phones.mode == "live" ? "1" : ""; active: Admin.settings-section == 9; clicked => { Admin.settings-section = 9; Admin.settings-scroll = 0; } }
             NavItem { icon: Icons.rotate; text: "Updates"; badge: App.update-version != "" ? "1" : ""; active: Admin.settings-section == 8; clicked => { Admin.settings-section = 8; Admin.settings-scroll = 0; } }
             Rectangle { height: Theme.s6; }
             Muted { text: "Local Retail " + App.version; font-size: Theme.fs-small; }
@@ -1042,6 +1044,7 @@ export component SettingsPage inherits Rectangle {
                 spacing: Theme.s4;
                 alignment: start;
                 if Admin.s-message != "": Banner { kind: Admin.s-message-kind; text: Admin.s-message; }
+                if App.is-owner && Admin.settings-section == 9: PhonesPanel { }
                 if Admin.settings-section == 0: VerticalLayout {
                     spacing: Theme.s4;
                     Panel {

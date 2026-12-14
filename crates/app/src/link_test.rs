@@ -107,6 +107,7 @@ pub fn run(snapshot: Option<std::path::PathBuf>) -> Result<(), Box<dyn std::erro
 
 fn on_event(lt: &LinkTest<'_>, e: Event) {
     match e {
+        Event::Check { .. } => return,
         Event::Connected { phone, route } => {
             lt.set_connected(true);
             lt.set_status(format!("{phone} is connected").into());

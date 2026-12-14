@@ -1,0 +1,79 @@
+import { Theme } from "../theme.slint";
+import { Button, SectionTitle, Muted, Panel, Icon, Icons } from "../components.slint";
+
+export global Phones {
+    in property <string> mode;
+    in property <string> message;
+    in property <image> qr;
+    in property <string> invite;
+    in property <string> number;
+    callback start();
+    callback confirm();
+    callback stop();
+}
+
+export component PhonesPanel inherits Panel {
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        alignment: start;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            alignment: start;
+            Icon { source: Icons.qr; colorize: Theme.accent; }
+            SectionTitle { text: "Live bills"; }
+        }
+        if Phones.message != "": Muted { text: Phones.message; }
+        if Phones.mode == "": Muted { text: "Owner only · Same Wi-Fi · View only"; }
+        if Phones.mode == "starting": Muted { text: "Starting…"; }
+        if Phones.mode == "scan": VerticalLayout {
+            spacing: Theme.s3;
+            Muted { text: "Scan with Local Retail · 10 minutes"; }
+            HorizontalLayout {
+                alignment: start;
+                Image {
+                    width: 280px; height: 280px;
+                    source: Phones.qr;
+                    image-rendering: pixelated;
+                    accessible-role: image;
+                    accessible-label: "Scan to link the owner's phone";
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Rectangle {
+                    border-width: Theme.border-width;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    clip: true;
+                    code := TextInput {
+                        x: Theme.s2;
+                        width: parent.width - 2 * Theme.s2;
+                        vertical-alignment: center;
+                        text: Phones.invite;
+                        read-only: true;
+                        single-line: true;
+                        font-size: Theme.fs-small;
+                        color: Theme.text-secondary;
+                        accessible-label: "Phone invitation";
+                    }
+                }
+                Button { text: "Copy code"; clicked => { code.select-all(); code.copy(); code.clear-selection(); } }
+            }
+        }
+        if Phones.mode == "check": VerticalLayout {
+            spacing: Theme.s2;
+            Muted { text: "Same number on your phone?"; }
+            Text { text: Phones.number; font-size: Theme.fs-total; font-weight: 700; color: Theme.accent; accessible-role: text; accessible-label: Phones.number; }
+            Muted { text: "Shares live bills across cashier changes until disconnected."; }
+        }
+        if Phones.mode == "live": Muted { text: "Connected · View only · Same Wi-Fi"; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: Theme.s3;
+            if Phones.mode == "": Button { text: "Link phone"; kind: "primary"; clicked => { Phones.start(); } }
+            if Phones.mode == "check": Button { text: "Match and share"; kind: "primary"; clicked => { Phones.confirm(); } }
+            if Phones.mode != "": Button { text: Phones.mode == "live" ? "Disconnect" : "Cancel"; clicked => { Phones.stop(); } }
+        }
+    }
+}

@@ -1,0 +1,193 @@
+package localretail.phone
+
+import android.app.Activity
+import android.app.KeyguardManager
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import localretail.core.CounterBill
+import localretail.core.CounterLine
+import localretail.phone.ui.ActionButton
+import localretail.phone.ui.ActionIcon
+import localretail.phone.ui.Figures
+import localretail.phone.ui.IconTile
+import localretail.phone.ui.StatusLabel
+import localretail.phone.ui.colours
+
+@Composable
+fun CounterScreen(state: LinkState, onLeave: () -> Unit) {
+    val activity = LocalActivity.current ?: return
+    var unlocked by remember(state.check) { mutableStateOf(state.demo) }
+    if (!state.demo) {
+        DisposableEffect(activity) {
+            val flag = WindowManager.LayoutParams.FLAG_SECURE
+            activity.window.addFlags(flag)
+            onDispose { activity.window.clearFlags(flag) }
+        }
+        LifecycleStartEffect(activity) {
+            onStopOrDispose { unlocked = false }
+        }
+        val prompt = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            unlocked = it.resultCode == Activity.RESULT_OK
+        }
+        // System device credentials work all the way back to the minimum API (26).
+        @Suppress("DEPRECATION")
+        val intent = remember(activity) {
+            activity.getSystemService(KeyguardManager::class.java)
+                .createConfirmDeviceCredentialIntent("Local Retail", "Live bills")
+        }
+        LaunchedEffect(state.check) { intent?.let { prompt.launch(it) } }
+        if (!unlocked) {
+            Centered {
+                if (intent == null) Text("Set a phone screen lock", style = MaterialTheme.typography.titleLarge)
+                else ActionButton({ prompt.launch(intent) }, colours.accent, colours.onAccent) { Text("Unlock") }
+                TextButton(onClick = onLeave) { Text("Disconnect") }
+            }
+            return
+        }
+    }
+    val bill = state.bill
+    if (bill == null) {
+        Centered {
+            IconTile(R.drawable.ic_monitor_smartphone, colours.accentSoft, colours.accent)
+            Text("Match on PC", style = MaterialTheme.typography.headlineSmall)
+            Text(state.check.orEmpty(), style = MaterialTheme.typography.displaySmall.merge(Figures), color = colours.accent)
+            TextButton(onClick = onLeave) { Text("Cancel") }
+        }
+    } else {
+        BillView(bill, state.demo, onLeave)
+    }
+}
+
+@Composable
+private fun Centered(content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) { content() }
+}
+
+@Composable
+private fun BillView(bill: CounterBill, demo: Boolean, onLeave: () -> Unit) {
+    val c = colours
+    val type = MaterialTheme.typography
+    var details by remember(bill.state) { mutableStateOf(false) }
+    LazyColumn(
+        Modifier.fillMaxSize().systemBarsPadding(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (demo) "Demo counter" else "Counter", style = type.headlineSmall, modifier = Modifier.semantics { heading() })
+                    if (bill.cashier.isNotBlank()) Text(bill.cashier, style = type.bodyMedium, color = c.textSecondary)
+                }
+                ActionIcon(onLeave, R.drawable.ic_log_out, "Disconnect", c.surface, c.textPrimary, size = 48.dp)
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+        if (bill.lines.isEmpty()) {
+            item {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val saved = bill.state == "Saved"
+                    IconTile(if (saved) R.drawable.ic_check else R.drawable.ic_monitor, if (saved) c.successSoft else c.accentSoft, if (saved) c.success else c.accent)
+                    Text(when (bill.state) {
+                        "Ready" -> "Waiting for items"
+                        "Locked" -> "Counter locked"
+                        "Saved" -> "Bill saved"
+                        else -> bill.state
+                    }, style = type.headlineSmall, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    if (saved) {
+                        Text(bill.total, style = type.displaySmall.merge(Figures))
+                        Text(bill.summary.firstOrNull()?.amount.orEmpty(), color = c.textSecondary)
+                    }
+                }
+            }
+        } else {
+            item {
+                Column(Modifier.fillMaxWidth().background(c.accentSoft, MaterialTheme.shapes.large).padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("To pay", style = type.titleMedium, modifier = Modifier.weight(1f))
+                        StatusLabel(R.drawable.ic_wifi, bill.state, c.successSoft, c.success)
+                    }
+                    Text(bill.total, style = type.displaySmall.merge(Figures), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    if (bill.customer.isNotBlank()) Text(bill.customer, style = type.bodyLarge)
+                    TextButton(onClick = { details = !details }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (details) "Hide breakdown" else "Breakdown", style = type.labelLarge)
+                    }
+                    if (details) {
+                        bill.summary.forEach { row ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(row.label, Modifier.weight(1f), style = type.bodyMedium)
+                                Text(row.amount, style = type.bodyMedium.merge(Figures))
+                            }
+                        }
+                    }
+                }
+                Text("Items · ${bill.items}", style = type.titleMedium, modifier = Modifier.padding(vertical = 16.dp).semantics { heading() })
+            }
+            itemsIndexed(bill.lines) { i, line ->
+                Line(line)
+                if (i != bill.lines.lastIndex) HorizontalDivider(color = c.border)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Line(line: CounterLine) {
+    val c = colours
+    val type = MaterialTheme.typography
+    Column(Modifier.fillMaxWidth().background(c.surface).padding(16.dp).semantics(mergeDescendants = true) {}) {
+        Text(line.name, style = type.titleMedium)
+        if (line.detail.isNotBlank()) Text(line.detail, style = type.bodyMedium, color = c.textSecondary)
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("${line.qty} × ${line.price}", style = type.bodyLarge.merge(Figures), modifier = Modifier.weight(1f))
+            Text(line.amount, style = type.titleMedium.merge(Figures))
+        }
+        if (line.discount.isNotBlank()) Text("${line.discount} off", color = c.success, style = type.bodyMedium)
+        if (line.note.isNotBlank()) Text(line.note, color = c.warning, style = type.bodyMedium)
+    }
+}

@@ -3,6 +3,7 @@
 
 mod access;
 mod link_test;
+mod counter;
 mod vendors;
 mod owners;
 mod startup;
@@ -237,6 +238,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tags::wire(&ctx);
     labels::wire(&ctx);
     old_records::wire(&ctx);
+    counter::wire(&ctx, args.demo && args.data.is_none());
     update::wire(&ctx);
     timing::mark("screens wired");
 
@@ -277,6 +279,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         snapshot::schedule(&ctx, page, out);
     }
     ui.run()?;
+    ctx.counter.borrow_mut().take();
     // A bill sent to the printer just before closing still prints.
     print::finish(std::time::Duration::from_secs(20));
     timing::save();

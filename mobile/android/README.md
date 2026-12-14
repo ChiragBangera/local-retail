@@ -5,9 +5,19 @@ Kotlin and Jetpack Compose on Material 3, with the product's colours, flat contr
 icons and short labels (UI/UX foundation §18). The link to the PC is the same Rust code the PC uses (`crates/link`),
 given to Kotlin through UniFFI by `crates/phone`.
 
-For now the app is the **phone link test**: it connects to a shop PC running
-`local-retail --link-test`, times messages there and back, and answers the PC's test
-question. It reads no shop data and changes nothing.
+## Live counter
+
+Open the desktop demo with `cargo run -p retail_app -- --demo`. Sign in as the
+demo owner (2580) and choose **Settings → Phones → Link phone**. On the same
+network, scan the invitation or enter the copied code. Compare the six digits
+on both screens. Only if they match, choose **Match and share** and enter the
+owner PIN on the PC. Add, discount, hold or finish items at the till.
+
+The phone shows the current bill, read-only. Tap **Breakdown** for tax, rounding
+and credits. Locking the till hides the bill until sign-in. Disconnect from
+either screen to stop sharing. A new session requires a fresh invitation.
+Use a phone with a screen lock for shop data. The disposable demo skips the
+device credential prompt. The live counter has no remote approval controls.
 
 ## Building
 
@@ -34,7 +44,7 @@ into `app/build` before compiling the app, so nothing generated is kept in the r
 An emulator on an Intel computer also needs `x86_64`: add the Rust target
 `x86_64-linux-android` and build with `-PrustAbis=arm64-v8a,x86_64`.
 
-## Trying it
+## Connection test only
 
 1. On the computer: `cargo run -p retail_app -- --link-test` opens the PC's side, a
    window with a QR code. Or `cargo run -p retail_link --example shop` does the same in

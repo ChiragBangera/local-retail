@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.16 |
+| Version | 0.17 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1121,10 +1121,22 @@ Each screen is checked on the Android emulator in light and in dark, at the larg
 font size, and with the camera refused. Before a phase is done, it is checked on the
 owner's real phone, on the shop's Wi-Fi and on mobile data.
 
+### 18.9 Live counter
+
+The live bill opens directly after pairing. Lead with the amount to pay and the
+items. Keep variant, quantity × price, net and discount visible together. Show
+the cashier and the chosen customer. Keep tax, rounding and credits under a
+single Breakdown control. The connection test retains its separate timing view.
+
+Use short, explicit states for a locked counter, an invalid bill, no items and a
+saved sale. Drop the previous draft on every transition. Only a pending check
+shows the matching digits. Keep the invitation out of history.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-15 | 0.17 | Live counter (§18.9). Show the itemised bill first and put details behind one tap. |
 | 2026-12-15 | 0.16 | Design trial for review. Flatter phone controls, direct code entry, labelled activity, visible desktop navigation overflow, a highlighted amount due and shared table headers. |
 | 2026-12-15 | 0.15 | The owner's phone app (§18), from the user ("too many words", "use claymorphism"): pictures and a few words on every screen, the next step as a big button at the bottom, state as icons, colours and figures; a soft clay style for the phone only (the PC stays flat); a question in two short parts; the product's own colours on Material 3, not wallpaper colours; light and dark follow the phone (a dark set checked in `scripts/palette.py`); the phone's font size respected; 48 dp targets, 88 dp Approve and Refuse |
 | 2026-12-13 | 0.14 | Control dimensions (§7.3) and buttons (§8.1), from the user (a long vendor bill took too much height for each line): vendor bill lines are one 40 px row each with 32 px boxes, a deliberate exception, taking a second row only where the screen is too narrow; a three-way choice repeated on every line of a table is one box that says it in words, changed with ← → |

@@ -91,6 +91,34 @@ impl From<retail_link::Route> for Path {
     }
 }
 
+#[derive(uniffi::Record)]
+pub struct CounterLine {
+    pub name: String,
+    pub detail: String,
+    pub qty: String,
+    pub price: String,
+    pub discount: String,
+    pub amount: String,
+    pub note: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct SummaryRow {
+    pub label: String,
+    pub amount: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct CounterBill {
+    pub state: String,
+    pub cashier: String,
+    pub customer: String,
+    pub items: String,
+    pub total: String,
+    pub lines: Vec<CounterLine>,
+    pub summary: Vec<SummaryRow>,
+}
+
 /// The phone's connection to one shop PC.
 #[derive(uniffi::Object)]
 pub struct ShopLink {
@@ -111,6 +139,32 @@ impl ShopLink {
     /// The shop PC's name, as it gave it.
     pub fn shop(&self) -> String {
         self.phone.shop.clone()
+    }
+
+    /// Absent on the diagnostic link.
+    pub fn check_number(&self) -> Option<String> {
+        self.phone.check.clone()
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.phone.demo
+    }
+
+    pub async fn next_bill(&self) -> Result<CounterBill, PhoneError> {
+        let phone = self.phone.clone();
+        let b = on_runtime(async move { phone.next_bill().await }).await??;
+        Ok(CounterBill {
+            state: b.state,
+            cashier: b.cashier,
+            customer: b.customer,
+            items: b.items,
+            total: b.total,
+            lines: b.lines.into_iter().map(|l| CounterLine {
+                name: l.name, detail: l.detail, qty: l.qty, price: l.price,
+                discount: l.discount, amount: l.amount, note: l.note,
+            }).collect(),
+            summary: b.summary.into_iter().map(|(label, amount)| SummaryRow { label, amount }).collect(),
+        })
     }
 
     /// Sends a message and times the reply.
