@@ -999,6 +999,7 @@ fn activity_label(action: &str) -> String {
         "user.sign_in" => "Signed in".into(),
         "user.wrong_pin" => "Wrong PIN at the sign-in screen".into(),
         "user.wrong_owner_pin" => "Wrong owner's PIN typed to approve".into(),
+        "user.owner_pin_right" => "Owner's PIN right again after wrong ones".into(),
         "user.allowances" => "What a person may do changed".into(),
         "settings.auto_lock" => "Lock times changed".into(),
         "settings.update_checks" => "Looking for updates switched".into(),

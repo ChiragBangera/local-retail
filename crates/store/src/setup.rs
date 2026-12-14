@@ -214,7 +214,8 @@ impl Store {
 
     /// Owner approval at the counter: the PIN must be an owner's. The signed-in person's own
     /// PIN never approves for them, even when an owner happens to have the same one, so
-    /// choosing a PIN and trying it here cannot find out an owner's.
+    /// choosing a PIN and trying it here cannot find out an owner's. A right one after wrong
+    /// ones starts the counter's wrong-PIN count again (Users and Access PRD §8a).
     pub fn verify_owner_pin(&self, pin: &str, asking: Option<&User>) -> StoreResult<User> {
         if let Some(a) = asking.filter(|a| !a.is_owner())
             && self.sign_in(a.id, pin).is_ok()
@@ -225,7 +226,9 @@ impl Store {
             let mut st = self.conn().prepare("SELECT id FROM users WHERE role = 'owner' AND active = 1 ORDER BY id")?;
             st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
-        owners.into_iter().find_map(|id| self.sign_in(id, pin).ok()).ok_or(StoreError::WrongPin)
+        let owner = owners.into_iter().find_map(|id| self.sign_in(id, pin).ok()).ok_or(StoreError::WrongPin)?;
+        self.note_owner_pin_right(&owner)?;
+        Ok(owner)
     }
 
     pub fn add_cashier(&mut self, owner: &User, name: &str, pin: &str) -> StoreResult<i64> {

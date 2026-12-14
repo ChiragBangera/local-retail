@@ -409,14 +409,11 @@ impl Store {
         }
     }
 
-    /// Records a wrong PIN, or a wrong recovery code, at the sign-in screen: for the person
-    /// picked, when there was one.
-    pub fn note_wrong_pin(&self, user_id: Option<i64>) -> StoreResult<()> {
-        let name: String = match user_id {
-            Some(id) => self.conn().query_row("SELECT name FROM users WHERE id = ?1", [id], |r| r.get(0)).optional()?.unwrap_or_default(),
-            None => String::new(),
-        };
-        audit(self.conn(), None, "user.wrong_pin", "user", user_id, &name)
+    /// Records a wrong PIN, or a wrong recovery code, at the sign-in screen, against the person
+    /// picked: it counts toward that name's pause only.
+    pub fn note_wrong_pin(&self, user_id: i64) -> StoreResult<()> {
+        let name: String = self.conn().query_row("SELECT name FROM users WHERE id = ?1", [user_id], |r| r.get(0)).optional()?.unwrap_or_default();
+        audit(self.conn(), None, "user.wrong_pin", "user", Some(user_id), &name)
     }
 
     /// Records a wrong owner's PIN typed to approve something at the counter, by `by`.
@@ -424,30 +421,53 @@ impl Store {
         audit(self.conn(), by.map(|u| u.id), "user.wrong_owner_pin", "user", None, by.map(|u| u.name.as_str()).unwrap_or_default())
     }
 
-    /// How much longer PIN entry is paused, if it is (Users and Access PRD §8a). Every fifth
-    /// wrong PIN or recovery code in a row, here or approving at the counter, pauses it for
-    /// longer: 30 seconds, then 2, 10, and 30 minutes. A right PIN at the sign-in screen starts
-    /// the count again. Kept in the activity log, so closing the app does not end a pause.
-    pub fn pin_pause(&self) -> StoreResult<Option<u64>> {
-        let since: String = self
-            .conn()
-            .query_row("SELECT COALESCE(MAX(at), '') FROM audit_events WHERE action IN ('user.sign_in', 'user.sign_in_outside_hours', 'user.recovered_pin')", [], |r| r.get(0))?;
+    /// How much longer PIN entry for one person is paused, if it is (Users and Access PRD §8a;
+    /// the user, 2026-12-14: counted for each person). Every fifth wrong PIN or recovery code
+    /// in a row typed for that name pauses it for longer: 30 seconds, then 2, 10, and 30
+    /// minutes. Only that person's own right PIN or recovery code starts the count again, so
+    /// signing in as somebody else clears nothing, and other names are not held up. Kept in
+    /// the activity log, so closing the app does not end a pause.
+    pub fn pin_pause(&self, user_id: i64) -> StoreResult<Option<u64>> {
+        let since: i64 = self.conn().query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM audit_events WHERE action IN ('user.sign_in', 'user.sign_in_outside_hours', 'user.recovered_pin') AND entity_id = ?1",
+            [user_id],
+            |r| r.get(0),
+        )?;
         let (n, last): (i64, Option<String>) = self.conn().query_row(
-            "SELECT COUNT(*), MAX(at) FROM audit_events WHERE action IN ('user.wrong_pin', 'user.wrong_owner_pin') AND at > ?1",
-            [&since],
+            "SELECT COUNT(*), MAX(at) FROM audit_events WHERE action = 'user.wrong_pin' AND entity_id = ?1 AND id > ?2",
+            params![user_id, since],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let Some(last) = last.filter(|_| n >= 5 && n % 5 == 0) else { return Ok(None) };
-        let pause: i64 = match n / 5 {
-            1 => 30,
-            2 => 120,
-            3 => 600,
-            _ => 1800,
-        };
-        let (Some(then), Some(now)) = (crate::clock::seconds_of(&last), crate::clock::seconds_of(&crate::clock::now_string())) else { return Ok(None) };
-        // A clock set back since then counts as no time passed.
-        let left = pause - (now - then).max(0);
-        Ok((left > 0).then_some(left as u64))
+        Ok(pause_left(n, last))
+    }
+
+    /// The same for the owner's PIN box at the counter: wrong owner's PINs typed to approve
+    /// count together, whoever typed them, until an owner's PIN is right again (an owner signs
+    /// in, or approves). Signing in as an employee clears nothing.
+    pub fn owner_pin_pause(&self) -> StoreResult<Option<u64>> {
+        let (n, last) = self.wrong_owner_pins()?;
+        Ok(pause_left(n, last))
+    }
+
+    /// Wrong owner's PINs at the counter since an owner's PIN was last right, and the time of
+    /// the latest.
+    fn wrong_owner_pins(&self) -> StoreResult<(i64, Option<String>)> {
+        let since: i64 = self.conn().query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM audit_events WHERE action = 'user.owner_pin_right'
+             OR (action IN ('user.sign_in', 'user.sign_in_outside_hours', 'user.recovered_pin') AND entity_id IN (SELECT id FROM users WHERE role = 'owner'))",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(self.conn().query_row("SELECT COUNT(*), MAX(at) FROM audit_events WHERE action = 'user.wrong_owner_pin' AND id > ?1", [since], |r| Ok((r.get(0)?, r.get(1)?)))?)
+    }
+
+    /// An owner's PIN was right at the counter: after wrong ones, the activity log says so,
+    /// which starts the counter's count again. Nothing is written when there were none.
+    pub(crate) fn note_owner_pin_right(&self, owner: &User) -> StoreResult<()> {
+        if self.wrong_owner_pins()?.0 > 0 {
+            audit(self.conn(), None, "user.owner_pin_right", "user", Some(owner.id), &owner.name)?;
+        }
+        Ok(())
     }
 
     /// Wrong PINs typed at the sign-in screen since `since` (an activity-log time).
@@ -572,4 +592,21 @@ impl Store {
             audit(tx, Some(owner.id), if active { "user.switch_on" } else { "user.switch_off" }, "user", Some(user_id), "")
         })
     }
+}
+
+/// Seconds left of a pause after `n` wrong PINs in a row, the latest at `last`: every fifth
+/// pauses, for 30 seconds, then 2, 10, and 30 minutes.
+fn pause_left(n: i64, last: Option<String>) -> Option<u64> {
+    let last = last.filter(|_| n >= 5 && n % 5 == 0)?;
+    let pause: i64 = match n / 5 {
+        1 => 30,
+        2 => 120,
+        3 => 600,
+        _ => 1800,
+    };
+    let then = crate::clock::seconds_of(&last)?;
+    let now = crate::clock::seconds_of(&crate::clock::now_string())?;
+    // A clock set back since then counts as no time passed.
+    let left = pause - (now - then).max(0);
+    (left > 0).then_some(left as u64)
 }

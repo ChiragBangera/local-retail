@@ -103,17 +103,24 @@ impl Store {
             .flatten())
     }
 
-    /// An owner who forgot their PIN types their recovery code and a new PIN on the sign-in
-    /// screen. The code works once; the owner is signed in and must make a new one.
-    pub fn recover_owner_pin(&mut self, code: &str, new_pin: &str) -> StoreResult<User> {
+    /// An owner who forgot their PIN picks their name, then types their recovery code and a
+    /// new PIN on the sign-in screen. Only that owner's own code works, once; the owner is
+    /// signed in and must make a new one. A wrong code counts against that owner's name like a
+    /// wrong PIN (Users and Access PRD §8a), so codes cannot be tried quickly one after another;
+    /// a right code with a new PIN that is too easy is no wrong try.
+    pub fn recover_owner_pin(&mut self, owner_id: i64, code: &str, new_pin: &str) -> StoreResult<User> {
         let key = code_key(code);
         if key.len() != 12 {
             return invalid("A recovery code has 12 letters and digits, like K7QM-4PXR-9TWD");
         }
-        let mut st = self.conn().prepare("SELECT id, name, role, recovery_hash FROM users WHERE role = 'owner' AND active = 1 AND recovery_hash != ''")?;
-        let owners: Vec<(User, String)> = st.query_map([], |r| Ok((User { id: r.get(0)?, name: r.get(1)?, role: r.get(2)? }, r.get(3)?)))?.collect::<Result<_, _>>()?;
-        drop(st);
-        let Some((user, _)) = owners.into_iter().find(|(_, h)| verify_pin(&key, h)) else {
+        let owner: Option<(User, String)> = self
+            .conn()
+            .query_row("SELECT id, name, role, recovery_hash FROM users WHERE id = ?1 AND role = 'owner' AND active = 1 AND recovery_hash != ''", [owner_id], |r| {
+                Ok((User { id: r.get(0)?, name: r.get(1)?, role: r.get(2)? }, r.get(3)?))
+            })
+            .optional()?;
+        let Some((user, _)) = owner.filter(|(_, h)| verify_pin(&key, h)) else {
+            self.note_wrong_pin(owner_id)?;
             return Err(StoreError::Invalid("That recovery code is not right, or it was used already".into()));
         };
         self.check_new_pin(new_pin)?;

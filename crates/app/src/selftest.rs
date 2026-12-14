@@ -13,13 +13,18 @@ use crate::{Bill, Onboard, People, Products, Returns, Shared, SignIn, Stock, Tai
 
 /// Signs in as a person does at the sign-in screen: their name, then their PIN.
 fn sign_in_as(c: &Shared, name: &str, pin: &str) {
+    choose(c, name);
+    c.ui().global::<SignIn>().invoke_submit(pin.into());
+}
+
+/// Picks a person's name on the sign-in screen.
+fn choose(c: &Shared, name: &str) {
     let ui = c.ui();
     let si = ui.global::<SignIn>();
     let people = si.get_people();
     if let Some(i) = (0..people.row_count()).find(|&i| people.row_data(i).is_some_and(|p| p.name == name)) {
         si.set_chosen(i as i32);
     }
-    si.invoke_submit(pin.into());
 }
 
 fn check(ok: bool, what: &str, failures: &mut Vec<String>) {
@@ -6083,6 +6088,7 @@ fn owners_4c(c: &Shared, f: &mut Vec<String>) {
 
     // Forgot your PIN?: the code and a new PIN sign them in, and a new code is shown.
     app.invoke_sign_out();
+    choose(c, "Arjun");
     si.set_fg_open(true);
     si.set_fg_code("ABCD-EFGH-JKMN".into());
     si.set_fg_pin("7315".into());
@@ -6096,6 +6102,18 @@ fn owners_4c(c: &Shared, f: &mut Vec<String>) {
     app.set_rc_open(false);
     let arjun = c.store.borrow().users().unwrap_or_default().into_iter().find(|u| u.name == "Arjun").map(|u| u.id).unwrap_or(0);
     check(c.store.borrow().sign_in(arjun, "7315").is_ok_and(|u| u.name == "Arjun"), "the new PIN works", f);
+
+    // Five wrong PINs for Arjun pause his name only (the user, 2026-12-14: counted for each
+    // person); even his right PIN waits, and the owner signs in at once.
+    app.invoke_sign_out();
+    for _ in 0..5 {
+        sign_in_as(c, "Arjun", "2222");
+    }
+    sign_in_as(c, "Arjun", "7315");
+    let said = si.get_error().to_string();
+    let paused = c.user().is_none() && said.starts_with("Too many wrong PINs for Arjun. Try again in ");
+    sign_in_as(c, "Owner", "4826");
+    check(paused && c.user().is_some_and(|u| u.name == "Owner"), &format!("five wrong PINs pause that name only ({said})"), f);
 
     // Shop hours that leave out now: Kiran's sign-in is marked.
     go(c, "settings");

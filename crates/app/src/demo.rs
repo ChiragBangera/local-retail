@@ -2585,6 +2585,15 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             crate::ctx::go(ctx, "signin");
             ui.global::<crate::SignIn>().set_pin("258025".into());
         }
+        ("signin", "paused") => {
+            // Five wrong PINs for the owner's name pause it (Users and Access PRD §8a); the
+            // sixth try is told how long to wait.
+            crate::ctx::go(ctx, "signin");
+            let si = ui.global::<crate::SignIn>();
+            for _ in 0..6 {
+                si.invoke_submit("1111".into());
+            }
+        }
         ("signin", "locked") | ("bill", "lockheld") => {
             // Auto-lock (Users and Access PRD §8): Lakshmi's bill held when the app locked by
             // itself, then the owner looking at Held bills.

@@ -192,12 +192,12 @@ pub fn wire(ctx: &Shared) {
     si.on_submit(move |pin| {
         let ui = c.ui();
         let si = ui.global::<SignIn>();
-        if let Some(msg) = c.pin_paused() {
+        let Some(person) = si.get_people().row_data(si.get_chosen().max(0) as usize) else { return };
+        if let Some(msg) = c.pin_paused(person.id as i64, &person.name) {
             si.set_pin("".into());
             si.set_error(msg.into());
             return;
         }
-        let Some(person) = si.get_people().row_data(si.get_chosen().max(0) as usize) else { return };
         let result = c.store.borrow().sign_in(person.id as i64, &pin);
         match result {
             Ok(user) => {
@@ -213,7 +213,7 @@ pub fn wire(ctx: &Shared) {
                 }
             }
             Err(_) => {
-                let _ = c.store.borrow().note_wrong_pin(Some(person.id as i64));
+                let _ = c.store.borrow().note_wrong_pin(person.id as i64);
                 si.set_pin("".into());
                 si.set_error("That PIN is not correct. Try again.".into());
             }

@@ -160,14 +160,11 @@ impl Ctx {
         ui.global::<App>().set_today_label(format!("{}, {}", today.weekday(), retail_store::clock::display_date(today)).into());
     }
 
-    /// While PIN entry is paused after wrong PINs (Users and Access PRD §8a), what to say.
-    pub fn pin_paused(&self) -> Option<String> {
-        let left = self.store.borrow().pin_pause().ok().flatten()?;
-        Some(if left <= 90 {
-            format!("Too many wrong PINs. Try again in {left} seconds.")
-        } else {
-            format!("Too many wrong PINs. Try again in {} minutes.", left.div_ceil(60))
-        })
+    /// While PIN entry for this person is paused after wrong PINs typed for their name (Users
+    /// and Access PRD §8a), what to say. Other names are not held up.
+    pub fn pin_paused(&self, person: i64, name: &str) -> Option<String> {
+        let left = self.store.borrow().pin_pause(person).ok().flatten()?;
+        Some(format!("Too many wrong PINs for {name}. {}", try_again(left)))
     }
 
     /// Asks for the owner's PIN (and optionally a reason), then runs `then`.
@@ -307,8 +304,9 @@ pub fn wire(ctx: &Shared) {
             app.set_pin_error("Write why above first".into());
             return;
         }
-        if let Some(msg) = c.pin_paused() {
-            app.set_pin_error(msg.into());
+        let paused = c.store.borrow().owner_pin_pause().ok().flatten();
+        if let Some(left) = paused {
+            app.set_pin_error(format!("Too many wrong owner's PINs. {}", try_again(left)).into());
             return;
         }
         let result = c.store.borrow().verify_owner_pin(&pin, c.user().as_ref());
@@ -336,4 +334,9 @@ pub fn wire(ctx: &Shared) {
     // Every page change refreshes the shell's attention badges.
     ctx.on_page("*", |c| home::refresh_badges(c));
     let _ = fmt::plural;
+}
+
+/// "Try again in …" for a PIN pause of `left` seconds.
+fn try_again(left: u64) -> String {
+    if left <= 90 { format!("Try again in {left} seconds.") } else { format!("Try again in {} minutes.", left.div_ceil(60)) }
 }

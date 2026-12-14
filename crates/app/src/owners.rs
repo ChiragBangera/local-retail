@@ -4,7 +4,7 @@
 //! hours so sign-ins outside them are marked.
 
 use retail_store::owners::{ShopHours, time_words};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 
 use crate::ctx::go;
 use crate::{Admin, App, Shared, SignIn, fmt};
@@ -122,18 +122,20 @@ pub fn print_secret_note(ctx: &Shared, note: retail_docs::NoteData, name: &'stat
     });
 }
 
-/// Forgot your PIN?: the recovery code and a new PIN sign the owner in, and a new code is made.
+/// Forgot your PIN?: the owner picked types their recovery code and a new PIN, which signs
+/// them in, and a new code is made.
 fn recover(ctx: &Shared) {
     let ui = ctx.ui();
     let si = ui.global::<SignIn>();
-    if let Some(msg) = ctx.pin_paused() {
+    let Some(owner) = si.get_people().row_data(si.get_chosen().max(0) as usize) else { return };
+    if let Some(msg) = ctx.pin_paused(owner.id as i64, &owner.name) {
         return si.set_fg_error(msg.into());
     }
     let (code, pin) = (si.get_fg_code().to_string(), si.get_fg_pin().to_string());
     if pin != si.get_fg_pin2().as_str() {
         return si.set_fg_error("The two new PINs are not the same".into());
     }
-    let r = ctx.store.borrow_mut().recover_owner_pin(&code, &pin);
+    let r = ctx.store.borrow_mut().recover_owner_pin(owner.id as i64, &code, &pin);
     match r {
         Ok(user) => {
             si.set_fg_open(false);
@@ -147,12 +149,7 @@ fn recover(ctx: &Shared) {
             crate::lock::give_back(ctx);
             ctx.toast("Your new PIN is saved. Keep the new recovery code at home", "success");
         }
-        Err(e) => {
-            // A wrong code counts like a wrong PIN, so codes cannot be tried quickly one after
-            // another.
-            let _ = ctx.store.borrow().note_wrong_pin(None);
-            si.set_fg_error(e.to_string().into());
-        }
+        Err(e) => si.set_fg_error(e.to_string().into()),
     }
 }
 

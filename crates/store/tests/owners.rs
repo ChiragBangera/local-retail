@@ -38,15 +38,18 @@ fn a_second_owner_and_recovery_codes() {
     assert!(code.chars().all(|c| c == '-' || c.is_ascii_uppercase() || c.is_ascii_digit()) && !code.contains(['0', 'O', '1', 'I']));
     assert!(s.recovery_code_made(dad.id).unwrap().is_some());
     assert!(s.make_recovery_code(&ravi).is_err());
-    assert!(s.recover_owner_pin("AAAA-BBBB-CCCC", "3071").is_err());
-    assert!(s.recover_owner_pin(&code, "1234").is_err(), "a too-easy PIN is refused");
+    assert!(s.recover_owner_pin(dad.id, "AAAA-BBBB-CCCC", "3071").is_err());
+    assert!(s.recover_owner_pin(dad.id, &code, "1234").is_err(), "a too-easy PIN is refused");
+    assert!(s.recover_owner_pin(son_id, &code, "3071").is_err(), "only the picked owner's own code works");
+    let wrong: i64 = s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action = 'user.wrong_pin' AND entity_id = ?1", [dad.id], |r| r.get(0)).unwrap();
+    assert_eq!(wrong, 1, "a wrong code counts against the owner picked; a too-easy new PIN is no wrong try");
     // Typed in small letters, without the dashes.
-    let back = s.recover_owner_pin(&code.replace('-', " ").to_lowercase(), "3071").unwrap();
+    let back = s.recover_owner_pin(dad.id, &code.replace('-', " ").to_lowercase(), "3071").unwrap();
     assert_eq!(back.id, dad.id);
     assert_eq!(s.sign_in_pin("3071").unwrap().id, dad.id);
     assert!(s.sign_in_pin("4826").is_err(), "the old PIN no longer works");
     assert_eq!(s.recovery_code_made(dad.id).unwrap(), None, "the code is used up");
-    assert!(s.recover_owner_pin(&code, "5038").is_err());
+    assert!(s.recover_owner_pin(dad.id, &code, "5038").is_err());
     let t = retail_store::clock::today();
     let log = s.activity_between(t, t, Some(dad.id), Some(ActivityKind::People), 50).unwrap();
     assert!(log.iter().any(|a| a.action == "user.recovered_pin") && log.iter().any(|a| a.action == "user.recovery_code"));

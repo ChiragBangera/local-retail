@@ -132,7 +132,7 @@ export component SignInPage inherits Rectangle {
 
     // An owner chooses a new PIN with their recovery code (Users and Access PRD §15 Q7).
     if SignIn.fg-open: Dialog {
-        title: "Choose a new owner's PIN";
+        title: SignIn.people.length > 0 ? "Choose a new PIN for " + SignIn.people[SignIn.chosen].name : "Choose a new owner's PIN";
         dialog-width: 480px;
         close => { SignIn.fg-open = false; }
         Muted { text: "Type the recovery code you kept at home, then a new PIN. Without the code, the only way back in is restoring a backup."; wrap: word-wrap; }

@@ -51,7 +51,7 @@ fn pins_are_each_persons_own_and_not_too_easy() {
     assert!(s.sign_in_pin("7419").is_ok());
 
     // Wrong PINs are counted for the owner.
-    s.note_wrong_pin(Some(ravi)).unwrap();
+    s.note_wrong_pin(ravi).unwrap();
     assert_eq!(s.wrong_pins_since("2000-01-01").unwrap(), 1);
     let actions: i64 = s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action IN ('user.sign_in', 'user.change_pin', 'user.reset_pin', 'user.switch_off', 'user.switch_on')", [], |r| r.get(0)).unwrap();
     assert_eq!(actions, 5);
@@ -81,13 +81,17 @@ fn a_pin_opens_only_its_own_person() {
     assert_eq!(s.verify_owner_pin("4826", Some(&ravi)).unwrap().id, owner.id);
     assert!(s.verify_owner_pin("6082", Some(&ravi)).is_err(), "only an owner's PIN approves");
 
-    // Wrong PINs: every fifth in a row pauses entry, for longer each time.
+    // Wrong PINs: every fifth in a row typed for one name pauses that name, for longer each
+    // time (the user, 2026-12-14: counted for each person).
     for _ in 0..4 {
-        s.note_wrong_pin(Some(ravi_id)).unwrap();
+        s.note_wrong_pin(owner.id).unwrap();
     }
-    assert_eq!(s.pin_pause().unwrap(), None, "four wrong PINs do not pause");
-    s.note_wrong_owner_pin(Some(&ravi)).unwrap();
-    assert!(s.pin_pause().unwrap().is_some_and(|left| left > 25 && left <= 30), "the fifth, at the counter too, pauses for 30 seconds");
+    assert_eq!(s.pin_pause(owner.id).unwrap(), None, "four wrong PINs do not pause");
+    // Ravi signing in himself clears nothing on the owner's name.
+    s.note_sign_in(&ravi).unwrap();
+    s.note_wrong_pin(owner.id).unwrap();
+    assert!(s.pin_pause(owner.id).unwrap().is_some_and(|left| left > 25 && left <= 30), "the fifth on the owner's name pauses it for 30 seconds");
+    assert_eq!(s.pin_pause(ravi_id).unwrap(), None, "other names are not held up");
     // Time passing: every logged time moved back by `secs`.
     let back = |s: &Store, secs: i64| {
         let rows: Vec<(i64, String)> = s.conn().prepare("SELECT id, at FROM audit_events").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
@@ -100,25 +104,50 @@ fn a_pin_opens_only_its_own_person() {
         }
     };
     back(&s, 31);
-    assert_eq!(s.pin_pause().unwrap(), None, "after 30 seconds the PIN pad works again");
+    assert_eq!(s.pin_pause(owner.id).unwrap(), None, "after 30 seconds the PIN pad works again");
     for _ in 0..5 {
-        s.note_wrong_pin(None).unwrap();
+        s.note_wrong_pin(owner.id).unwrap();
     }
-    assert!(s.pin_pause().unwrap().is_some_and(|left| left > 100 && left <= 120), "the tenth pauses for 2 minutes");
+    assert!(s.pin_pause(owner.id).unwrap().is_some_and(|left| left > 100 && left <= 120), "the tenth pauses for 2 minutes");
     back(&s, 121);
     for _ in 0..5 {
-        s.note_wrong_pin(None).unwrap();
+        s.note_wrong_pin(owner.id).unwrap();
     }
-    assert!(s.pin_pause().unwrap().is_some_and(|left| left > 590), "the fifteenth for 10 minutes");
-    // A right PIN starts the count again.
+    assert!(s.pin_pause(owner.id).unwrap().is_some_and(|left| left > 590), "the fifteenth for 10 minutes");
+    // Only the owner's own right PIN starts the count again.
     back(&s, 601);
-    s.note_sign_in(&ravi).unwrap();
+    s.note_sign_in(&owner).unwrap();
     for _ in 0..4 {
-        s.note_wrong_pin(None).unwrap();
+        s.note_wrong_pin(owner.id).unwrap();
     }
-    assert_eq!(s.pin_pause().unwrap(), None);
-    let named: i64 = s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action = 'user.wrong_pin' AND entity_id = ?1 AND detail = 'Ravi'", [ravi_id], |r| r.get(0)).unwrap();
-    assert_eq!(named, 4, "a wrong PIN names the person picked");
+    assert_eq!(s.pin_pause(owner.id).unwrap(), None);
+    let named: i64 = s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action = 'user.wrong_pin' AND entity_id = ?1 AND detail = 'O'", [owner.id], |r| r.get(0)).unwrap();
+    assert_eq!(named, 19, "a wrong PIN names the person picked");
+
+    // The owner's PIN box at the counter counts its own wrong PINs, whoever types them; an
+    // employee signing in clears nothing, an owner's right PIN does.
+    for _ in 0..4 {
+        s.note_wrong_owner_pin(Some(&ravi)).unwrap();
+    }
+    s.note_sign_in(&ravi).unwrap();
+    s.note_wrong_owner_pin(Some(&ravi)).unwrap();
+    assert!(s.owner_pin_pause().unwrap().is_some_and(|left| left > 25 && left <= 30), "five wrong owner's PINs at the counter pause the box");
+    assert_eq!(s.pin_pause(ravi_id).unwrap(), None, "and nobody's sign-in");
+    back(&s, 31);
+    for _ in 0..3 {
+        s.note_wrong_owner_pin(Some(&ravi)).unwrap();
+    }
+    assert_eq!(s.verify_owner_pin("4826", Some(&ravi)).unwrap().id, owner.id);
+    s.note_wrong_owner_pin(Some(&ravi)).unwrap();
+    s.note_wrong_owner_pin(Some(&ravi)).unwrap();
+    assert_eq!(s.owner_pin_pause().unwrap(), None, "an owner's right PIN at the counter starts the count again");
+    let right: i64 = s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action = 'user.owner_pin_right'", [], |r| r.get(0)).unwrap();
+    assert_eq!(right, 1);
+    assert_eq!(s.verify_owner_pin("4826", Some(&ravi)).unwrap().id, owner.id);
+    s.note_sign_in(&owner).unwrap();
+    assert_eq!(s.verify_owner_pin("4826", Some(&ravi)).unwrap().id, owner.id);
+    let right: i64 = s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action = 'user.owner_pin_right'", [], |r| r.get(0)).unwrap();
+    assert_eq!(right, 2, "a right PIN is written only after wrong ones");
 }
 
 /// Users and Access PRD §5.2, §12: in an employee's session the store refuses reports and the

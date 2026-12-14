@@ -2148,6 +2148,7 @@ export component PinPad inherits Rectangle {
             color: root.error != "" ? Theme.danger : Theme.text-muted;
             font-size: Theme.fs-small;
             horizontal-alignment: center;
+            wrap: word-wrap;
         }
         GridLayout {
             spacing: Theme.s2;
