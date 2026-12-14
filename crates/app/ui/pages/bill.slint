@@ -2,7 +2,7 @@
 
 import { ScrollView, ListView, LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { TextBox, Button, IconButton, Field, Select, Segmented, Check, CheckChip, SuggestField, Suggestion, Banner, Pill, Muted, Icons, Icon, Divider, VDivider, Panel, EmptyState, Th, Td, Dialog, PageTitle, Nav } from "../components.slint";
+import { TextBox, Button, IconButton, Field, Select, Segmented, Check, CheckChip, SuggestField, Suggestion, Banner, Pill, Muted, Icons, Icon, Divider, VDivider, Panel, EmptyState, TableHeader, Th, Td, Dialog, PageTitle, Nav } from "../components.slint";
 import { App, Choice, ListRow } from "../state.slint";
 import { Upi, WaitingStrip } from "upi.slint";
 
@@ -242,7 +242,7 @@ component CustomerBar inherits Rectangle {
     property <bool> asking: Bill.ask-who && !Bill.has-customer && !Bill.walk-in;
     border-radius: Theme.radius;
     border-width: Bill.has-customer || root.asking ? 2px : Theme.border-width;
-    border-color: root.asking ? Theme.warning : Bill.has-customer ? Theme.accent : Theme.border-strong;
+    border-color: root.asking ? Theme.warning : Bill.has-customer ? Theme.accent : Theme.border;
     background: Bill.has-customer ? Theme.accent-soft : Theme.surface;
     accessible-role: groupbox;
     accessible-label: Bill.has-customer ? "Customer: " + Bill.customer-label : "Customer";
@@ -258,7 +258,7 @@ component CustomerBar inherits Rectangle {
                 width: 40px;
                 height: 40px;
                 y: Bill.has-customer ? (parent.height - self.height) / 2 : parent.height - self.height;
-                border-radius: 20px;
+                border-radius: Theme.radius-lg;
                 background: Bill.has-customer ? Theme.accent : Theme.surface-sunken;
                 Icon { source: Icons.user; colorize: Bill.has-customer ? Theme.on-accent : Theme.text-secondary; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
             }
@@ -267,8 +267,8 @@ component CustomerBar inherits Rectangle {
             if !Bill.has-customer: find := SuggestField {
                 width: 260px * Theme.scale;
                 list-width: 440px * Theme.scale;
-                label: "Customer's mobile number";
-                placeholder: "Type to find the customer";
+                label: "Customer's mobile number  ·  F4";
+                placeholder: "Mobile number or name";
                 has-list: false;
                 nav-name: "bill-customer";
                 // A search by mobile or name.
@@ -511,7 +511,7 @@ export component BillPage inherits Rectangle {
                     }
                     VerticalLayout {
                         spacing: Theme.s1;
-                        Text { text: "Scan barcode, or type item name or code"; font-size: Theme.fs-table; font-weight: 600; color: Theme.text-primary; }
+                        Text { text: "Scan barcode or search by name or code"; font-size: Theme.fs-table; font-weight: 600; color: Theme.text-primary; }
                         Rectangle {
                             height: 48px;
                             border-radius: Theme.radius;
@@ -528,7 +528,7 @@ export component BillPage inherits Rectangle {
                                     if Bill.scan-text == "": Text {
                                         width: parent.width;
                                         height: parent.height;
-                                        text: "Waiting for scanner…";
+                                        text: "Search, e.g. kurti teal";
                                         color: Theme.text-muted;
                                         font-size: Theme.fs-sub;
                                         vertical-alignment: center;
@@ -543,7 +543,7 @@ export component BillPage inherits Rectangle {
                                         single-line: true;
                                         enabled: !Bill.finished;
                                         accessible-role: text-input;
-                                        accessible-label: "Scan barcode, or type item name or code";
+                                        accessible-label: "Scan barcode or search by name or code";
                                         edited => { Bill.search-changed(self.text); }
                                         key-pressed(e) => {
                                             return root.scan-keys(e);
@@ -627,15 +627,12 @@ export component BillPage inherits Rectangle {
                 Panel {
                     vertical-stretch: 1;
                     if Bill.results.length > 0: VerticalLayout {
-                        HorizontalLayout {
-                            padding-left: Theme.s4;
-                            padding-right: Theme.s4;
-                            height: 36px;
-                            Th { text: "Matching items · ↑ ↓ to choose, Enter to add"; horizontal-stretch: 1; }
+                        TableHeader {
+                            gap: 0px;
+                            Th { text: "Matching items · ↑ ↓ Select    Enter Add    Esc Clear"; horizontal-stretch: 1; }
                             Th { text: "In stock"; width: 90px; horizontal-alignment: right; }
                             Th { text: "Price"; width: 110px; horizontal-alignment: right; }
                         }
-                        Divider { }
                         // Every item found, drawn as it scrolls into view; the row ↓ ↑ are on
                         // stays in view.
                         ListView {
@@ -670,14 +667,12 @@ export component BillPage inherits Rectangle {
                     if Bill.results.length == 0 && Bill.rows.length == 0: EmptyState {
                         icon: Icons.scan;
                         title: "Scan the first item";
-                        text: "Point the scanner at the price tag. Scanning the same item again adds one more. You can also type part of the name, like \"kurti teal\".";
+                        text: "Scan the same tag again to add another piece.";
                     }
                     if Bill.results.length == 0 && Bill.rows.length > 0: VerticalLayout {
-                        HorizontalLayout {
-                            padding-left: Theme.s4;
-                            padding-right: Theme.s2;
-                            height: 36px;
-                            spacing: Theme.s2;
+                        TableHeader {
+                            gap: Theme.s2;
+                            end-padding: Theme.s2;
                             Th { text: "#"; width: 24px; }
                             Th { text: "Item"; horizontal-stretch: 1; }
                             Th { text: "Quantity"; width: 136px; horizontal-alignment: center; }
@@ -686,14 +681,13 @@ export component BillPage inherits Rectangle {
                             Th { text: "Amount"; width: 104px; horizontal-alignment: right; }
                             Rectangle { width: 40px; }
                         }
-                        Divider { }
                         ScrollView {
                             VerticalLayout {
                                 for row in Bill.rows: Rectangle {
                                     // A long item name takes a second line rather than being cut off
                                     // (2026-11-28: the counter could not see which Jockey vest it was).
                                     min-height: Theme.bill-row + (row.note != "" ? 22px : 0px);
-                                    background: row.index == Bill.flash-index ? Theme.flash : transparent;
+                                    background: row.index == Bill.flash-index ? (Theme.high-contrast ? Theme.flash : Theme.accent-soft) : transparent;
                                     animate background { duration: Theme.t-flash; }
                                     accessible-role: list-item;
                                     accessible-label: row.name + ", " + row.detail + ", quantity " + row.qty + ", amount " + row.amount;
@@ -708,7 +702,7 @@ export component BillPage inherits Rectangle {
                                             padding-top: 6px;
                                             padding-bottom: 6px;
                                             Td { text: row.name; font-weight: 600; wrap: word-wrap; }
-                                            Text { text: row.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                                            Text { text: row.detail; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
                                             // A short chip under the item: warnings need the owner (the banner below
                                             // says so), a sale on the line is good news, anything else is a plain note.
                                             if row.note != "": HorizontalLayout {
@@ -716,7 +710,7 @@ export component BillPage inherits Rectangle {
                                                 Rectangle {
                                                     horizontal-stretch: 0;
                                                     height: 18px;
-                                                    border-radius: 9px;
+                                                    border-radius: Theme.radius;
                                                     background: row.warn ? Theme.warning-soft : row.sale ? Theme.success-soft : Theme.surface-sunken;
                                                     accessible-role: text;
                                                     accessible-label: row.note;
@@ -817,7 +811,7 @@ export component BillPage inherits Rectangle {
 
                     VerticalLayout {
                         spacing: 0;
-                        SummaryLine { label: "Items"; value: Bill.item-count; }
+                        SummaryLine { label: "Items"; value: Bill.item-count; strong: true; }
                         SummaryLine { label: "Price before discount"; value: Bill.gross; }
                         SummaryLine { label: "Discount"; value: Bill.discount; }
                         if Bill.charges-gst: SummaryLine { label: "Value before GST"; value: Bill.taxable; }
@@ -834,10 +828,18 @@ export component BillPage inherits Rectangle {
                         if Bill.paid-before != "": SummaryLine { label: "Paid before"; value: Bill.paid-before; }
                     }
                     if Bill.credit-left != "": Text { text: Bill.credit-left; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
-                    Divider { }
-                    HorizontalLayout {
-                        Text { text: "To pay"; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
-                        Text { text: Bill.total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; horizontal-alignment: right; }
+                    Rectangle {
+                        height: Theme.control-lg + Theme.s2;
+                        background: Theme.accent-soft;
+                        border-radius: Theme.radius;
+                        border-width: Theme.high-contrast ? Theme.border-width : 0px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s3;
+                            Text { text: "To pay"; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: Bill.total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; horizontal-alignment: right; vertical-alignment: center; }
+                        }
                     }
 
                     if !Bill.discount-open && Bill.exchanges.length == 0: Button {

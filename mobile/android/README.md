@@ -1,8 +1,8 @@
 # The owner's phone app (Android)
 
 The shop owner's phone is a remote control for the one shop PC. This is its Android app:
-Kotlin and Jetpack Compose on Material 3, with the product's own colours in a soft clay
-style, pictures, and a few words (UI/UX foundation §18). The link to the PC is the same Rust code the PC uses (`crates/link`),
+Kotlin and Jetpack Compose on Material 3, with the product's colours, flat controls,
+icons and short labels (UI/UX foundation §18). The link to the PC is the same Rust code the PC uses (`crates/link`),
 given to Kotlin through UniFFI by `crates/phone`.
 
 For now the app is the **phone link test**: it connects to a shop PC running
@@ -40,7 +40,7 @@ An emulator on an Intel computer also needs `x86_64`: add the Rust target
    window with a QR code. Or `cargo run -p retail_link --example shop` does the same in
    a terminal and asks the phone a question each time Enter is pressed.
 2. Install the app (`./gradlew installDebug`) and open Local Retail on the phone.
-3. Scan the code, or paste its text (the emulator cannot scan; with adb,
+3. Scan the code, paste its text, or choose Enter code (the emulator cannot scan; with adb,
    `adb shell input text <code>` types it into the box).
 
 ## Look

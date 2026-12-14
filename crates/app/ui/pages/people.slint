@@ -3,7 +3,7 @@
 import { ScrollView, ListView } from "std-widgets.slint";
 import { OldBillDialog, OldRecordsUi } from "old.slint";
 import { Theme } from "../theme.slint";
-import { Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, Metric, Check, RowButton } from "../components.slint";
+import { Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, TableHeader, Th, Td, Dialog, PageTitle, SectionTitle, Metric, Check, RowButton } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { Crm, RemindersTab, ListsTab } from "crm.slint";
 import { Stock, VendorBillDialog } from "stock.slint";
@@ -54,11 +54,7 @@ export component ListTable inherits Panel {
     callback open(int);
     if root.rows.length == 0: EmptyState { icon: root.empty-icon; title: root.empty-title; text: root.empty-text; }
     if root.rows.length > 0: VerticalLayout {
-        HorizontalLayout {
-            padding-left: Theme.s4;
-            padding-right: Theme.s4;
-            height: 36px;
-            spacing: Theme.s3;
+        TableHeader {
             Th { text: root.h-title; horizontal-stretch: 1; }
             if root.bars: Rectangle { width: 160px; }
             if root.h-a != "": Th { text: root.h-a; width: 130px; horizontal-alignment: right; }
@@ -70,7 +66,6 @@ export component ListTable inherits Panel {
             if root.action != "" || root.action2 != "": Rectangle { width: 230px; }
             if root.drill: Rectangle { width: 16px; }
         }
-        Divider { }
         // Only the rows on screen are made (2026-11-28): a report can have thousands of rows,
         // such as a month's day book or stock by size and colour.
         ListView {

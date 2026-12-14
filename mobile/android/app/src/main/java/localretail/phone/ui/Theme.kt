@@ -18,14 +18,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// The phone app's look (UI/UX foundation §18): the product's own colours on Material 3, in soft
-// clay shapes (Clay.kt), with big icons and few words. Light or dark follows the phone; the
-// phone's own font, and its font size setting, are used as they are.
+// The phone app's look (UI/UX foundation §18): the product's own colours on Material 3, with big
+// icons and short labels. Follow the system theme, typeface and font size.
 
 val LocalColours = staticCompositionLocalOf { Light }
-
-/** True when the phone is in dark mode. */
-val LocalDark = staticCompositionLocalOf { false }
 
 /** The product's colours by their own names, for what Material's roles do not cover. */
 val colours: Colours
@@ -80,7 +76,7 @@ private val shapes = Shapes(
 @Composable
 fun OwnerTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val c = if (dark) Dark else Light
-    CompositionLocalProvider(LocalColours provides c, LocalDark provides dark) {
+    CompositionLocalProvider(LocalColours provides c) {
         MaterialTheme(colorScheme = scheme(c, dark), typography = type, shapes = shapes) {
             // Words drawn straight on the page, not in a Material surface, take the text colour too.
             CompositionLocalProvider(LocalContentColor provides c.textPrimary, content = content)

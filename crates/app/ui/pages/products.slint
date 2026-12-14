@@ -2,7 +2,7 @@
 
 import { ScrollView, ListView, LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { TextBox, Button, IconButton, Field, SuggestField, ChipsField, Suggestion, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, FieldLabel, Check, CountButton, RowButton, Nav } from "../components.slint";
+import { TextBox, Button, IconButton, Field, SuggestField, ChipsField, Suggestion, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, TableHeader, Th, Td, Dialog, PageTitle, SectionTitle, FieldLabel, Check, CountButton, RowButton, Nav } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { ListTable } from "people.slint";
 
@@ -556,11 +556,7 @@ export component ProductsPage inherits Rectangle {
                 if App.is-owner: Button { text: "Get the spreadsheet template"; kind: "subtle"; clicked => { Products.save-template(); } }
             }
             if Products.rows.length > 0: VerticalLayout {
-                HorizontalLayout {
-                    padding-left: Theme.s4;
-                    padding-right: Theme.s4;
-                    height: 36px;
-                    spacing: Theme.s3;
+                TableHeader {
                     Th { text: "Product"; horizontal-stretch: 1; }
                     Th { text: Products.item-label; width: 170px; }
                     Th { text: "Sizes / pieces"; width: 110px; horizontal-alignment: right; }
@@ -569,7 +565,6 @@ export component ProductsPage inherits Rectangle {
                     Th { text: "Price"; width: 140px; horizontal-alignment: right; }
                     Rectangle { width: 16px; }
                 }
-                Divider { }
                 // Only the rows on screen are made (2026-11-28: all 3,333 products of a big
                 // shop took 125 MB and a third of a second to draw).
                 ListView {

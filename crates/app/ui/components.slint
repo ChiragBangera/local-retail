@@ -1862,6 +1862,24 @@ export component EmptyState inherits VerticalLayout {
     HorizontalLayout { alignment: center; spacing: Theme.s2; @children }
 }
 
+// Keep the column labels distinct from the first record, even on a long list.
+export component TableHeader inherits Rectangle {
+    in property <length> gap: Theme.s3;
+    in property <length> end-padding: Theme.s4;
+    height: 36px * Theme.scale;
+    background: Theme.surface-sunken;
+    border-top-left-radius: Theme.radius-lg;
+    border-top-right-radius: Theme.radius-lg;
+    border-color: Theme.border;
+    border-width: Theme.border-width;
+    HorizontalLayout {
+        padding-left: Theme.s4;
+        padding-right: root.end-padding;
+        spacing: root.gap;
+        @children
+    }
+}
+
 // Table header cell and body cell.
 export component Th inherits Text {
     font-size: Theme.fs-small;
@@ -1912,10 +1930,11 @@ export component NavItem inherits Rectangle {
     in property <bool> active;
     in property <string> badge;
     in property <bool> compact: false;
+    callback reveal(length, length);
     // In the dark sidebar; Settings' own list of sections is on the light page.
     in property <bool> on-dark: false;
     callback clicked();
-    height: 40px;
+    height: Theme.nav-row-height;
     border-radius: Theme.radius;
     background: root.on-dark ? (root.active ? Theme.nav-active : t.has-hover ? Theme.nav-hover : transparent) : (root.active ? Theme.accent-soft : t.has-hover ? Theme.surface-hover : transparent);
     animate background { duration: Theme.t-fast; easing: ease-out; }
@@ -1925,6 +1944,9 @@ export component NavItem inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     forward-focus: fs;
     fs := FocusScope {
+        changed has-focus => {
+            if (self.has-focus) { root.reveal(root.y, root.height); }
+        }
         // Passed over by Enter's move (Nav.next).
         focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {

@@ -19,23 +19,24 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
@@ -45,7 +46,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -54,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -66,6 +67,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -90,27 +93,25 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import localretail.core.Path
 import localretail.core.Question
-import localretail.phone.ui.ClayBadge
-import localretail.phone.ui.ClayButton
-import localretail.phone.ui.ClayChip
-import localretail.phone.ui.ClayIconButton
+import localretail.phone.ui.ActionButton
+import localretail.phone.ui.ActionIcon
 import localretail.phone.ui.Figures
-import localretail.phone.ui.clay
-import localretail.phone.ui.clayBackground
+import localretail.phone.ui.IconTile
+import localretail.phone.ui.StatusLabel
 import localretail.phone.ui.colours
 
 /** The phone link test: one screen at a time, and the counter's question over them. */
 @Composable
 fun LinkTestApp(model: LinkModel) {
     val state by model.state.collectAsStateWithLifecycle()
-    Box(Modifier.fillMaxSize().background(clayBackground())) {
+    Box(Modifier.fillMaxSize().background(colours.canvas)) {
         AnimatedContent(
             targetState = state.step,
             transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.97f)) togetherWith fadeOut(tween(120)) },
             label = "step",
         ) { step ->
             when (step) {
-                Step.Start -> StartScreen(state.badCode, onScan = model::scan, onCode = model::useCode)
+                Step.Start -> StartScreen(state.badCode, onEdit = model::clearCodeError, onScan = model::scan, onCode = model::useCode)
                 Step.Scan -> {
                     BackHandler(onBack = model::closeScan)
                     ScanScreen(onCode = model::useCode, onClose = model::closeScan)
@@ -141,30 +142,31 @@ private fun Title(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun StartScreen(badCode: Boolean, onScan: () -> Unit, onCode: (String) -> Unit) {
+private fun StartScreen(badCode: Boolean, onEdit: () -> Unit, onScan: () -> Unit, onCode: (String) -> Unit) {
     var code by rememberSaveable { mutableStateOf("") }
     var typing by rememberSaveable { mutableStateOf(false) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     FullPage(
         top = {
-            ClayBadge(R.drawable.ic_scan_qr_code, colours.surface, colours.accent, size = 168.dp)
-            Spacer(Modifier.height(40.dp))
+            IconTile(R.drawable.ic_monitor_smartphone, colours.accentSoft, colours.accent)
+            Spacer(Modifier.height(24.dp))
+            Text("Local Retail", style = MaterialTheme.typography.titleMedium, color = colours.accent)
+            Spacer(Modifier.height(8.dp))
             Title("Connect to your shop")
         },
     ) {
-        ClayButton(onScan, colours.accent, colours.onAccent, Modifier.fillMaxWidth(), icon = R.drawable.ic_scan_qr_code) {
-            Text("Scan")
+        ActionButton(onScan, colours.accent, colours.onAccent, Modifier.fillMaxWidth(), icon = R.drawable.ic_scan_qr_code) {
+            Text("Scan QR code")
         }
-        Spacer(Modifier.height(20.dp))
-        ClayButton(
+        Spacer(Modifier.height(12.dp))
+        ActionButton(
             onClick = {
                 scope.launch {
                     val pasted = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim()
                     if (pasted.isNullOrEmpty()) {
                         typing = true
                     } else {
-                        code = pasted
                         onCode(pasted)
                     }
                 }
@@ -175,25 +177,39 @@ private fun StartScreen(badCode: Boolean, onScan: () -> Unit, onCode: (String) -
             icon = R.drawable.ic_clipboard_paste,
             height = 56.dp,
         ) { Text("Paste code") }
+        if (!typing && !badCode) {
+            TextButton(onClick = { typing = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Enter code", style = MaterialTheme.typography.labelLarge)
+            }
+        }
         AnimatedVisibility(badCode, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            ClayChip(R.drawable.ic_circle_alert, "Not a shop code", colours.dangerSoft, colours.danger, Modifier.padding(top = 24.dp))
+            StatusLabel(R.drawable.ic_circle_alert, "Not a shop code", colours.dangerSoft, colours.danger, Modifier.padding(top = 16.dp).semantics { liveRegion = LiveRegionMode.Polite })
         }
         AnimatedVisibility(typing || badCode, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Row(Modifier.fillMaxWidth().padding(top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                val input = remember { FocusRequester() }
+                LaunchedEffect(typing) { if (typing) input.requestFocus() }
                 OutlinedTextField(
                     value = code,
-                    onValueChange = { code = it },
+                    onValueChange = {
+                        code = it
+                        if (badCode) {
+                            typing = true
+                            onEdit()
+                        }
+                    },
                     placeholder = { Text("LR1.…") },
                     singleLine = true,
-                    shape = RoundedCornerShape(20.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    label = { Text("Shop code") },
                     colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = colours.surface, focusedContainerColor = colours.surface),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { if (code.isNotBlank()) onCode(code) }),
                     textStyle = MaterialTheme.typography.bodyLarge.merge(Figures),
-                    modifier = Modifier.weight(1f).semantics { contentDescription = "Code from the shop PC" },
+                    modifier = Modifier.weight(1f).focusRequester(input),
                 )
                 Spacer(Modifier.width(12.dp))
-                ClayIconButton({ onCode(code) }, R.drawable.ic_check, "Connect", colours.accent, colours.onAccent, enabled = code.isNotBlank())
+                ActionIcon({ onCode(code) }, R.drawable.ic_check, "Connect", colours.accent, colours.onAccent, enabled = code.isNotBlank())
             }
         }
     }
@@ -222,21 +238,21 @@ private fun FullPage(top: @Composable () -> Unit, bottom: @Composable () -> Unit
 @Composable
 private fun ConnectingScreen(shop: String, onCancel: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().systemBarsPadding().padding(28.dp),
+        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            ClayBadge(R.drawable.ic_smartphone, colours.surface, colours.accent, size = 96.dp)
+            IconTile(R.drawable.ic_smartphone, colours.surface, colours.accent, size = 80.dp)
             Dots(Modifier.padding(horizontal = 16.dp))
-            ClayBadge(R.drawable.ic_monitor, colours.surface, colours.accent, size = 96.dp)
+            IconTile(R.drawable.ic_monitor, colours.surface, colours.accent, size = 80.dp)
         }
         Spacer(Modifier.height(48.dp))
         Title("Connecting", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Spacer(Modifier.height(8.dp))
         Text(shop, style = MaterialTheme.typography.bodyLarge, color = colours.textSecondary, textAlign = TextAlign.Center)
         Spacer(Modifier.height(56.dp))
-        ClayButton(onCancel, colours.surface, colours.textPrimary, height = 56.dp) { Text("Cancel") }
+        ActionButton(onCancel, colours.surface, colours.textPrimary, height = 56.dp) { Text("Cancel") }
     }
 }
 
@@ -258,10 +274,10 @@ private fun Dots(modifier: Modifier = Modifier) {
 private fun PathChip(path: Path) {
     val c = colours
     when (path) {
-        Path.SAME_WIFI -> ClayChip(R.drawable.ic_wifi, "Same Wi-Fi", c.successSoft, c.success)
-        Path.INTERNET -> ClayChip(R.drawable.ic_globe, "Internet", c.infoSoft, c.info)
-        Path.RELAY -> ClayChip(R.drawable.ic_cloud, "Relay", c.warningSoft, c.warning)
-        Path.FINDING -> ClayChip(R.drawable.ic_refresh_cw, "Finding", c.surfaceSunken, c.textSecondary)
+        Path.SAME_WIFI -> StatusLabel(R.drawable.ic_wifi, "Same Wi-Fi", c.successSoft, c.success)
+        Path.INTERNET -> StatusLabel(R.drawable.ic_globe, "Internet", c.infoSoft, c.info)
+        Path.RELAY -> StatusLabel(R.drawable.ic_cloud, "Relay", c.warningSoft, c.warning)
+        Path.FINDING -> StatusLabel(R.drawable.ic_refresh_cw, "Finding", c.surfaceSunken, c.textSecondary)
     }
 }
 
@@ -289,10 +305,15 @@ private fun ConnectedScreen(state: LinkState, onPing: () -> Unit, onLeave: () ->
                     }
                     Text(state.shop, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
                 }
-                ClayIconButton(onLeave, R.drawable.ic_log_out, "End the test", colours.surface, colours.textSecondary, size = 52.dp)
+                ActionIcon(onLeave, R.drawable.ic_log_out, "End the test", colours.surface, colours.textSecondary, size = 52.dp)
             }
         }
         item(key = "speed") { SpeedCard(state, onPing) }
+        if (state.done.isNotEmpty()) {
+            item(key = "activity") {
+                Text("Activity", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+            }
+        }
         items(state.done, key = { it.id }) { DoneRow(it, state.shop) }
     }
 }
@@ -300,11 +321,11 @@ private fun ConnectedScreen(state: LinkState, onPing: () -> Unit, onLeave: () ->
 @Composable
 private fun SpeedCard(state: LinkState, onPing: () -> Unit) {
     val last = state.times.lastOrNull()
-    Column(Modifier.fillMaxWidth().clay(colours.surface).padding(24.dp)) {
+    Column(Modifier.fillMaxWidth().background(colours.surface, MaterialTheme.shapes.large).border(1.dp, colours.border, MaterialTheme.shapes.large).padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             PathChip(state.path)
             Spacer(Modifier.weight(1f))
-            ClayIconButton(onPing, R.drawable.ic_refresh_cw, "Send a message now", colours.accent, colours.onAccent, size = 52.dp)
+            ActionIcon(onPing, R.drawable.ic_refresh_cw, "Send a message now", colours.accent, colours.onAccent, size = 52.dp)
         }
         Spacer(Modifier.height(12.dp))
         Row(
@@ -331,7 +352,7 @@ private fun Bars(times: List<Long>, modifier: Modifier) {
     val words = if (times.isEmpty()) "No messages yet" else "Last ${times.size} messages, ${times.min()} to ${times.max()} ms"
     Canvas(modifier.semantics { contentDescription = words }) {
         val slots = 24
-        val gap = 6.dp.toPx()
+        val gap = minOf(6.dp.toPx(), size.width / (slots * 2))
         val w = (size.width - gap * (slots - 1)) / slots
         val r = CornerRadius(w / 2, w / 2)
         for (i in 0 until slots) {
@@ -340,7 +361,7 @@ private fun Bars(times: List<Long>, modifier: Modifier) {
         }
         times.forEachIndexed { j, ms ->
             val i = slots - times.size + j
-            val h = (size.height * (ms / top)).coerceIn(w, size.height)
+            val h = (size.height * (ms / top)).coerceIn(minOf(w, size.height), size.height)
             drawRoundRect(if (j == times.lastIndex) accent else accent.copy(alpha = 0.45f), Offset(i * (w + gap), size.height - h), Size(w, h), r)
         }
     }
@@ -356,21 +377,31 @@ private fun DoneRow(done: Done, shop: String) {
         Done.Kind.Refused -> Triple(R.drawable.ic_x, c.danger, c.dangerSoft)
         Done.Kind.Failed -> Triple(R.drawable.ic_circle_alert, c.warning, c.warningSoft)
     }
-    val (word, said) = when (done.kind) {
-        Done.Kind.Connected -> "Connected" to "Connected to $shop"
-        Done.Kind.Approved -> done.title to "Approved ${done.title}"
-        Done.Kind.Refused -> done.title to "Refused ${done.title}"
-        Done.Kind.Failed -> "Not sent" to "The answer for ${done.title} was not sent"
+    val (word, outcome, said) = when (done.kind) {
+        Done.Kind.Connected -> Triple("Connected", "", "Connected to $shop")
+        Done.Kind.Approved -> Triple(done.title, "Approved", "Approved ${done.title}")
+        Done.Kind.Refused -> Triple(done.title, "Refused", "Refused ${done.title}")
+        Done.Kind.Failed -> Triple("Not sent", done.title, "The answer for ${done.title} was not sent")
     }
     Row(
-        Modifier.fillMaxWidth().clay(c.surface, RoundedCornerShape(24.dp), lift = 4.dp).padding(14.dp).clearAndSetSemantics { contentDescription = "$said at ${done.time}" },
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).clearAndSetSemantics {
+            contentDescription = listOf(said, done.detail, "at ${done.time}").filter { it.isNotBlank() }.joinToString(", ")
+        },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(40.dp).background(soft, CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(40.dp).background(soft, MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
             Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(14.dp))
-        Text(word, style = MaterialTheme.typography.titleMedium.merge(Figures), modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(word, style = MaterialTheme.typography.titleMedium.merge(Figures))
+            if (done.kind != Done.Kind.Connected) {
+                Text(outcome, style = MaterialTheme.typography.bodyMedium, color = tint)
+                if (done.detail.isNotBlank()) {
+                    Text(done.detail, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                }
+            }
+        }
         Text(done.time, style = MaterialTheme.typography.bodyMedium.merge(Figures), color = c.textMuted)
     }
 }
@@ -399,19 +430,20 @@ private fun QuestionSheet(question: Question?, answering: Boolean, onAnswer: (Bo
         ) {
             val q = shown ?: return@AnimatedVisibility
             Column(
-                Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp)
-                    .clay(colours.surfaceRaised, RoundedCornerShape(40.dp), lift = 16.dp)
+                Modifier.fillMaxWidth().systemBarsPadding().padding(12.dp)
+                    .background(colours.surfaceRaised, MaterialTheme.shapes.extraLarge)
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 32.dp)
                     .semantics { liveRegion = LiveRegionMode.Assertive },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                ClayBadge(R.drawable.ic_monitor, colours.accentSoft, colours.accent, size = 64.dp)
+                IconTile(R.drawable.ic_monitor, colours.accentSoft, colours.accent, size = 64.dp)
                 Spacer(Modifier.height(20.dp))
                 Text(q.title, style = MaterialTheme.typography.displaySmall.merge(Figures), textAlign = TextAlign.Center)
                 Spacer(Modifier.height(4.dp))
                 Text(q.detail, style = MaterialTheme.typography.bodyLarge, color = colours.textSecondary, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(36.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Answer(R.drawable.ic_x, "Refuse", colours.refuse, !answering) { onAnswer(false) }
                     Answer(R.drawable.ic_check, "Approve", colours.approve, !answering) { onAnswer(true) }
                 }
@@ -421,11 +453,11 @@ private fun QuestionSheet(question: Question?, answering: Boolean, onAnswer: (Bo
 }
 
 @Composable
-private fun Answer(icon: Int, word: String, color: Color, enabled: Boolean, size: Dp = 88.dp, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        ClayIconButton(onClick, icon, word, color, colours.onColour, size = size, enabled = enabled)
+private fun RowScope.Answer(icon: Int, word: String, color: Color, enabled: Boolean, size: Dp = 88.dp, onClick: () -> Unit) {
+    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+        ActionIcon(onClick, icon, word, color, colours.onColour, size = size, enabled = enabled)
         Spacer(Modifier.height(12.dp))
-        Text(word, style = MaterialTheme.typography.labelLarge, modifier = Modifier.clearAndSetSemantics {})
+        Text(word, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -433,7 +465,7 @@ private fun Answer(icon: Int, word: String, color: Color, enabled: Boolean, size
 private fun LostScreen(ended: Ended, onTryAgain: () -> Unit, onNewCode: () -> Unit) {
     FullPage(
         top = {
-            ClayBadge(R.drawable.ic_unplug, colours.dangerSoft, colours.danger, size = 152.dp)
+            IconTile(R.drawable.ic_unplug, colours.dangerSoft, colours.danger)
             Spacer(Modifier.height(40.dp))
             Title(
                 when (ended) {
@@ -445,12 +477,12 @@ private fun LostScreen(ended: Ended, onTryAgain: () -> Unit, onNewCode: () -> Un
         },
     ) {
         if (ended != Ended.CodeRefused) {
-            ClayButton(onTryAgain, colours.accent, colours.onAccent, Modifier.fillMaxWidth(), icon = R.drawable.ic_refresh_cw) {
+            ActionButton(onTryAgain, colours.accent, colours.onAccent, Modifier.fillMaxWidth(), icon = R.drawable.ic_refresh_cw) {
                 Text("Reconnect")
             }
             Spacer(Modifier.height(20.dp))
         }
-        ClayButton(onNewCode, colours.surface, colours.textPrimary, Modifier.fillMaxWidth(), icon = R.drawable.ic_scan_qr_code, height = 56.dp) {
+        ActionButton(onNewCode, colours.surface, colours.textPrimary, Modifier.fillMaxWidth(), icon = R.drawable.ic_scan_qr_code, height = 56.dp) {
             Text("New code")
         }
     }

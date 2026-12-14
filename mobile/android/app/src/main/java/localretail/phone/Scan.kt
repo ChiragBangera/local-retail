@@ -22,8 +22,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,7 +32,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,10 +61,10 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executors
 import kotlinx.coroutines.awaitCancellation
-import localretail.phone.ui.ClayBadge
-import localretail.phone.ui.ClayButton
-import localretail.phone.ui.ClayChip
-import localretail.phone.ui.ClayIconButton
+import localretail.phone.ui.ActionButton
+import localretail.phone.ui.ActionIcon
+import localretail.phone.ui.IconTile
+import localretail.phone.ui.StatusLabel
 import localretail.phone.ui.colours
 
 /**
@@ -97,30 +98,30 @@ fun ScanScreen(onCode: (String) -> Unit, onClose: () -> Unit) {
     Box(Modifier.fillMaxSize().background(if (allowed) Color.Black else Color.Transparent)) {
         if (allowed) Camera(onCode)
         Column(
-            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp),
+            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().then(if (refused) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(Modifier.fillMaxWidth()) {
-                ClayIconButton(onClose, R.drawable.ic_x, "Close", colours.surface, colours.textPrimary, size = 52.dp)
+                ActionIcon(onClose, R.drawable.ic_x, "Close", colours.surface, colours.textPrimary, size = 52.dp)
             }
             Spacer(Modifier.weight(1f))
             if (allowed) {
                 // Where to hold the code: a frame only, the camera finds the code by itself.
                 Box(
                     Modifier.fillMaxWidth(0.78f).aspectRatio(1f)
-                        .border(BorderStroke(4.dp, Color.White.copy(alpha = 0.9f)), RoundedCornerShape(40.dp)),
+                        .border(BorderStroke(4.dp, Color.White.copy(alpha = 0.9f)), MaterialTheme.shapes.large),
                 )
                 Spacer(Modifier.height(28.dp))
-                ClayChip(R.drawable.ic_monitor, "Point at the PC's code", colours.surface, colours.textPrimary)
+                StatusLabel(R.drawable.ic_monitor, "Point at the PC's code", colours.surface, colours.textPrimary)
             } else if (refused) {
-                ClayBadge(R.drawable.ic_camera_off, colours.surface, colours.textSecondary, size = 152.dp)
+                IconTile(R.drawable.ic_camera_off, colours.surface, colours.textSecondary)
                 Spacer(Modifier.height(40.dp))
                 Text("Camera is off", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
             }
             Spacer(Modifier.weight(1f))
             Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxWidth()) {
                 if (refused) {
-                    ClayButton(
+                    ActionButton(
                         onClick = {
                             if (canAsk) {
                                 ask.launch(Manifest.permission.CAMERA)
@@ -134,8 +135,8 @@ fun ScanScreen(onCode: (String) -> Unit, onClose: () -> Unit) {
                         icon = R.drawable.ic_scan_qr_code,
                     ) { Text(if (canAsk) "Allow camera" else "Open settings") }
                 }
-                ClayButton(onClose, colours.surface, colours.textPrimary, Modifier.fillMaxWidth(), icon = R.drawable.ic_clipboard_paste, height = 56.dp) {
-                    Text("Paste code")
+                ActionButton(onClose, colours.surface, colours.textPrimary, Modifier.fillMaxWidth(), icon = R.drawable.ic_clipboard_paste, height = 56.dp) {
+                    Text("Back to codes")
                 }
             }
         }

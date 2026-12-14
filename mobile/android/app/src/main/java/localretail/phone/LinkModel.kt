@@ -26,7 +26,7 @@ enum class Step { Start, Scan, Connecting, Connected, Lost }
 enum class Ended { Closed, NotFound, CodeRefused }
 
 /** Something that happened, newest first: shown as an icon, a word, and the time. */
-data class Done(val id: Long, val time: String, val kind: Kind, val title: String = "") {
+data class Done(val id: Long, val time: String, val kind: Kind, val title: String = "", val detail: String = "") {
     enum class Kind { Connected, Approved, Refused, Failed }
 }
 
@@ -66,6 +66,8 @@ class LinkModel : ViewModel() {
     }
 
     fun scan() = _state.update { it.copy(step = Step.Scan, badCode = false) }
+
+    fun clearCodeError() = _state.update { it.copy(badCode = false) }
 
     fun closeScan() = _state.update { it.copy(step = Step.Start) }
 
@@ -144,7 +146,7 @@ class LinkModel : ViewModel() {
             } catch (e: PhoneException) {
                 Done.Kind.Failed
             }
-            _state.update { it.copy(question = null, answering = false, done = (listOf(Done(nextId++, now(), kind, q.title)) + it.done).take(MAX_DONE)) }
+            _state.update { it.copy(question = null, answering = false, done = (listOf(Done(nextId++, now(), kind, q.title, q.detail)) + it.done).take(MAX_DONE)) }
         }
     }
 
