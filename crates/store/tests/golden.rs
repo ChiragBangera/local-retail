@@ -577,3 +577,53 @@ fn owner_margins_follow_the_actual_discounted_preview_and_approval_floor() {
     assert_eq!((margin.floor, margin.margin_bps(), margin.below), (rs(630), Some(1000), false));
     assert_healthy(&s);
 }
+
+#[test]
+fn phone_review_is_bound_to_the_bill_tender_and_active_owner() {
+    use std::time::{Duration, Instant};
+    let (mut s, owner) = setup();
+    let id = tshirt(&mut s, &owner)[0];
+    s.post_opening_stock(&owner, id, Qty::units(6), rs(400)).unwrap();
+    let staff_id = s.add_cashier(&owner, "Staff", "5173").unwrap();
+    let staff = s.sign_in(staff_id, "5173").unwrap();
+    s.change_own_pin(&staff, "5173", "6082").unwrap();
+    s.pair_phone(&owner, "Demo phone", 4101, &[4; 64], false).unwrap();
+    let phone = s.paired_phones().unwrap().remove(0);
+    let cart = Cart { lines: vec![cart_line(&s, id, 2, CartDiscount::Percent(1000))], discount_reason: "Price match".into(), ..Default::default() };
+    let co = cash(s.preview_sale(&cart).unwrap().totals.grand_total);
+    let quote = |s: &Store| s.quote_for_phone(&staff, &cart, &co).unwrap();
+    assert!(matches!(s.finalize_sale(&staff, &cart, &co), Err(StoreError::NeedsApproval(_))));
+    assert_eq!(quote(&s).alerts().len(), 1);
+    let until = Instant::now() + Duration::from_secs(240);
+    let approve = |s: &mut Store| s.decide_review(quote(s), &phone, true, "Price match", until).unwrap().unwrap();
+    assert!(s.decide_review(quote(&s), &phone, true, "Expired", Instant::now()).is_err());
+    assert!(s.decide_review(quote(&s), &phone, true, "", until).is_err());
+    assert!(s.decide_review(quote(&s), &phone, false, "Check price", until).unwrap().is_none());
+    let mut changed = cart.clone();
+    changed.lines[0].discount = CartDiscount::Amount(15_980);
+    let grant = approve(&mut s);
+    assert!(s.finish_reviewed(&staff, &changed, &co, grant).is_err());
+    let mut card = co.clone();
+    card.payments[0].0 = PaymentMode::Card;
+    let grant = approve(&mut s);
+    assert!(s.finish_reviewed(&staff, &cart, &card, grant).is_err());
+    assert!(s.invoices("", None, None, 1).unwrap().is_empty());
+    assert_eq!(s.variant(id).unwrap().on_hand, Qty::units(6));
+    let grant = approve(&mut s);
+    let sale = s.finish_reviewed(&staff, &cart, &co, grant).unwrap();
+    assert_eq!(s.invoice(sale.invoice_id).unwrap().cashier, staff.name);
+    let by: i64 = s.conn().query_row("SELECT override_by FROM sales_invoices WHERE id=?1 AND override_reason LIKE '%Price match%'", [sale.invoice_id], |r| r.get(0)).unwrap();
+    assert_eq!(by, owner.id);
+    let applied: i64 = s.conn().query_row(
+        "SELECT count(*) FROM audit_events WHERE action='sale.phone_applied' AND entity_id=?1 AND user_id=?2",
+        [sale.invoice_id, owner.id], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(applied, 1);
+    let next = cash(co.payments[0].1);
+    let q = s.quote_for_phone(&staff, &cart, &next).unwrap();
+    let grant = s.decide_review(q, &phone, true, "Match", until).unwrap().unwrap();
+    s.remove_phone(&owner, owner.id).unwrap();
+    assert!(s.finish_reviewed(&staff, &cart, &next, grant).is_err());
+    assert_eq!(s.variant(id).unwrap().on_hand, Qty::units(4));
+    assert_healthy(&s);
+}

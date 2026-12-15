@@ -14,7 +14,7 @@ Compare the six digits
 on both screens. Only if they match, choose **Match and share** and enter the
 owner PIN on the PC. Add, discount, hold or finish items at the till.
 
-The phone shows the current bill, read-only. Tap **Breakdown** for tax, rounding
+The phone follows the current bill. Tap **Breakdown** for tax, rounding
 and credits. **Margins** shows the discounted unit price, safe price and
 estimated contribution margin from the till. The bill percentage uses revenue
 after discounts and tax, stock cost and the configured allowance. A missing
@@ -28,8 +28,25 @@ The phone reads each receipt on demand. Viewing a hold uses the till's current
 preview and leaves the cart in place. A completed receipt uses the saved prices
 and payments. Back returns to the list, then to the live counter.
 
-Locking the till hides the bills until sign-in. The live counter
-has no remote approval controls.
+Locking the till hides the bills until sign-in.
+
+### Ask the owner
+
+Select the customer or Walk-in customer. With an updated owner phone connected,
+use **Ask owner** to request a price decision before entering a discount. If
+Finish needs approval, choose **Ask owner's phone** or use the owner's PIN.
+
+On the unlocked phone, review the items, exceptions and payment breakdown.
+**Discount** on an eligible line lets the owner preview a percentage or a fixed
+rupee amount off that whole line. The PC recalculates the proposal. Exchanges
+keep their existing discount restrictions. Scroll to **Approve** or **Reject**,
+choose a reason or type one and confirm. Only an approved proposal changes the
+counter. The cashier checks the payment and finishes the bill on the PC.
+
+The five-minute window starts when the cashier asks. Cancelling, holding or
+locking ends the request. A changed checkout needs a fresh decision if it still
+requires an override. Only the connected counter supports these decisions.
+The separate link test cannot approve a sale.
 
 Each owner can pair one phone. Use **Disconnect** on Android to leave the
 counter and **Reconnect** to return. Use a phone with a screen lock for shop

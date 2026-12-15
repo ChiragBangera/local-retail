@@ -6,6 +6,7 @@ export struct PhoneRow { owner-id: int, owner: string, device: string, status: s
 export global Phones {
     in property <[PhoneRow]> devices;
     in property <int> online;
+    in property <int> reviewers;
     in property <bool> can-add;
     in property <string> device;
     callback remove(int);
@@ -31,7 +32,7 @@ export component PhonesPanel inherits Panel {
             SectionTitle { text: "Live bills"; }
         }
         if Phones.message != "": Muted { text: Phones.message; }
-        if Phones.mode == "": Muted { text: "Owner only · Same Wi-Fi · View only"; }
+        if Phones.mode == "": Muted { text: "Owner only · Same Wi-Fi"; }
         if Phones.mode == "starting": Muted { text: "Starting…"; }
         if Phones.mode == "scan": VerticalLayout {
             spacing: Theme.s3;

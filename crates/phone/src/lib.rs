@@ -115,6 +115,7 @@ pub struct SummaryRow {
 
 #[derive(uniffi::Record)]
 pub struct CounterBill {
+    pub review: Option<BillReview>,
     pub held: i32,
     pub margin: String,
     pub state: String,
@@ -124,6 +125,13 @@ pub struct CounterBill {
     pub total: String,
     pub lines: Vec<CounterLine>,
     pub summary: Vec<SummaryRow>,
+}
+
+#[derive(uniffi::Record)]
+pub struct BillReview {
+    pub version: String,
+    pub alerts: Vec<String>,
+    pub discounts: Vec<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -144,6 +152,7 @@ pub struct DayBills {
 impl From<retail_link::LiveBill> for CounterBill {
     fn from(b: retail_link::LiveBill) -> Self {
         Self {
+            review: b.review.map(|r| BillReview { version: r.version, alerts: r.alerts, discounts: r.discounts }),
             state: b.state,
             cashier: b.cashier,
             held: b.held,
@@ -207,6 +216,19 @@ impl ShopLink {
         let phone = self.phone.clone();
         let b = on_runtime(async move { phone.next_bill().await }).await??;
         Ok(b.into())
+    }
+
+    pub async fn discount(&self, version: String, line: u32, value: String) -> Result<String, PhoneError> {
+        let phone = self.phone.clone();
+        let edit = retail_link::ReviewAction::Discount { line, value };
+        Ok(on_runtime(async move { phone.review(version, edit).await }).await??)
+    }
+
+    pub async fn decide(&self, version: String, approve: bool, reason: String) -> Result<String, PhoneError> {
+        use retail_link::ReviewAction;
+        let phone = self.phone.clone();
+        let action = if approve { ReviewAction::Approve { reason } } else { ReviewAction::Reject { reason } };
+        Ok(on_runtime(async move { phone.review(version, action).await }).await??)
     }
 
     pub async fn today(&self, key: Option<String>) -> Result<DayBills, PhoneError> {

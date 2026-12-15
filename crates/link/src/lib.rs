@@ -5,7 +5,7 @@
 //! through a relay, which forwards encrypted bytes it cannot read. Nothing in between is run
 //! by us, and only a phone holding the shop's invitation can connect.
 //!
-//! The diagnostic link and the read-only counter use separate listeners. Only the latter
+//! The diagnostic link and the paired counter use separate listeners. Only the latter
 //! admits one phone per listener, first by check number and grant, then by its pinned key.
 
 use std::net::IpAddr;
@@ -216,9 +216,10 @@ fn from_base32(text: &str) -> Option<Vec<u8>> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Request {
-    Hello { code: String, phone: String, #[serde(default)] counter: bool, #[serde(default)] remember: bool },
+    Hello { code: String, phone: String, #[serde(default)] counter: bool, #[serde(default)] remember: bool, #[serde(default)] reviews: bool },
     Ping { n: u32 },
     Today { key: Option<String> },
+    Review { version: String, action: ReviewAction },
 }
 
 /// The PC's reply to a request.
@@ -307,9 +308,11 @@ fn one_time_code() -> Result<String, LinkError> {
 }
 
 /// Formatted on the PC by the same preview that fills the till. No customer contact data,
-/// payment identifiers, database IDs or editable fields cross this boundary.
+/// payment identifiers or database IDs cross this boundary.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LiveBill {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
     #[serde(default)]
     pub held: i32,
     #[serde(default)]
@@ -343,6 +346,25 @@ pub struct LiveLine {
     pub amount: String,
     pub note: String,
 }
+
+/// Every proposal receives a fresh, opaque version. No cart, price, owner ID
+/// or permission supplied by the phone is ever used to post a sale.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Review {
+    pub version: String,
+    pub alerts: Vec<String>,
+    /// Manual discount inputs only. Empty for exchange bills.
+    pub discounts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ReviewAction {
+    Discount { line: u32, value: String },
+    Approve { reason: String },
+    Reject { reason: String },
+}
+
+type ReviewHandler = Box<dyn Fn(String, ReviewAction, tokio::sync::oneshot::Sender<String>) + Send + Sync>;
 
 /// The index contains only display fields. Opening a ticket fetches its lines separately.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -385,6 +407,8 @@ struct Counter {
     claimed: AtomicBool,
     active: Mutex<Option<Connection>>,
     reader: OnceLock<TodayReader>,
+    reviews: AtomicBool,
+    handler: OnceLock<ReviewHandler>,
     latest: watch::Sender<Option<Arc<LiveBill>>>,
 }
 
@@ -479,7 +503,7 @@ impl Shop {
         if let Some(keys) = saved {
             let _ = paired.set(keys.phone);
         }
-        let counter = Counter { demo, paired, reader: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
+        let counter = Counter { demo, paired, reviews: AtomicBool::new(false), handler: OnceLock::new(), reader: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
         Self::listen(shop, Net::LocalOnly, endpoint, Some(counter))
     }
 
@@ -501,6 +525,30 @@ impl Shop {
         let read = counter.reader.get()?.clone();
         let result = tokio::task::spawn_blocking(move || read(key)).await.ok()??;
         allowed().then_some(result)
+    }
+
+    pub fn on_review(&self, handler: impl Fn(String, ReviewAction, tokio::sync::oneshot::Sender<String>) + Send + Sync + 'static) {
+        if let Some(c) = &self.counter {
+            let _ = c.handler.set(Box::new(handler));
+        }
+    }
+
+    pub fn supports_reviews(&self) -> bool {
+        self.counter.as_ref().is_some_and(|c| c.reviews.load(Ordering::Acquire))
+    }
+
+    async fn review(&self, conn: &Connection, version: String, action: ReviewAction) -> Option<String> {
+        let c = self.counter.as_ref()?;
+        if !self.supports_reviews() || c.paired.get() != Some(conn.remote_id().as_bytes())
+            || version.is_empty() || version.len() > 96
+            || c.active.lock().await.as_ref()?.stable_id() != conn.stable_id()
+            || c.latest.borrow().as_ref()?.review.as_ref()?.version != version
+        {
+            return None;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        c.handler.get()?(version, action, tx);
+        tokio::time::timeout(REPLY_TIME, rx).await.ok()?.ok()
     }
 
     pub fn keys(&self, phone: [u8; 32]) -> Option<CounterKeys> {
@@ -555,7 +603,7 @@ impl Shop {
     /// One phone's connection: its hello, then its pings, until it goes.
     async fn serve(&self, conn: Connection, tx: mpsc::UnboundedSender<Event>) {
         let Ok(Ok((mut send_s, mut recv_s))) = tokio::time::timeout(REPLY_TIME, conn.accept_bi()).await else { return };
-        let Ok(Request::Hello { code, phone, counter: supported, remember }) = receive(&mut recv_s, REPLY_TIME).await else { return };
+        let Ok(Request::Hello { code, phone, counter: supported, remember, reviews }) = receive(&mut recv_s, REPLY_TIME).await else { return };
         let paired = self.counter.as_ref().and_then(|c| c.paired.get());
         let resume = paired.is_some();
         let why = if let Some(key) = paired {
@@ -597,6 +645,7 @@ impl Shop {
                 previous.close(0u32.into(), b"reconnected");
             }
             // A returning connection never inherits the last draft from a previous connection.
+            counter.reviews.store(reviews, Ordering::Release);
             counter.latest.send_replace(None);
             if resume {
                 let _ = tx.send(Event::Connected { phone: phone.clone(), route: route_of(&conn).0 });
@@ -615,6 +664,10 @@ impl Shop {
                     let _ = send(&mut send_s, &Reply::Pong { n }).await;
                     let (route, rtt) = route_of(&conn);
                     let _ = tx.send(Event::Pinged { phone: phone.clone(), n, route, rtt });
+                }
+                Ok(Request::Review { version, action }) => {
+                    let reply = self.review(&conn, version, action).await.unwrap_or_else(|| "Request closed".into());
+                    let _ = send(&mut send_s, &reply).await;
                 }
                 Ok(Request::Today { key }) => {
                     let reply = self.today(&conn, key).await;
@@ -722,7 +775,7 @@ impl Phone {
             .map_err(|_| LinkError::Unreachable("connection timed out".into()))?
             .map_err(|e| LinkError::Unreachable(e.to_string()))?;
         let (mut send_s, mut recv_s) = conn.open_bi().await.map_err(lost)?;
-        send(&mut send_s, &Request::Hello { code: invite.code.clone(), phone: phone.to_string(), counter: true, remember: true }).await?;
+        send(&mut send_s, &Request::Hello { code: invite.code.clone(), phone: phone.to_string(), counter: true, remember: true, reviews: true }).await?;
         match receive(&mut recv_s, REPLY_TIME).await? {
             Reply::Welcome { shop, counter, demo } => {
                 if resume && !counter { return Err(lost("wrong counter")); }
@@ -747,6 +800,12 @@ impl Phone {
             }
             _ => Err(lost("an unexpected reply")),
         }
+    }
+
+    pub async fn review(&self, version: String, action: ReviewAction) -> Result<String, LinkError> {
+        let (mut out, mut input) = self.conn.open_bi().await.map_err(lost)?;
+        send(&mut out, &Request::Review { version, action }).await?;
+        receive(&mut input, REPLY_TIME).await
     }
 
     pub async fn today(&self, key: Option<String>) -> Result<Today, LinkError> {
@@ -862,6 +921,31 @@ mod tests {
         shop.close().await;
         assert!(tokio::time::timeout(Duration::from_secs(3), phone.next_bill()).await.unwrap().is_err());
         phone.close().await;
+    }
+
+    #[tokio::test]
+    async fn reviews_require_the_paired_key_and_the_exact_open_version() {
+        let (shop, mut events) = Shop::start_counter("Demo", true, None).await.unwrap();
+        let phone = Phone::connect(&shop.invite().await, "Reader", Net::LocalOnly).await.unwrap();
+        let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
+        let action = ReviewAction::Approve { reason: "Price match".into() };
+        let expected = action.clone();
+        shop.on_review(move |v, a, tx| {
+            assert_eq!(v, "v1");
+            assert_eq!(a, expected);
+            tx.send("OK".into()).unwrap();
+        });
+        let request = LiveBill { review: Some(Review { version: "v1".into(), ..Default::default() }), ..Default::default() };
+        shop.publish(request.clone());
+        assert_eq!(phone.next_bill().await.unwrap(), request);
+        assert_eq!(phone.review("v1".into(), action.clone()).await.unwrap(), "Request closed");
+        shop.remember(key);
+        assert_eq!(phone.review("v0".into(), action.clone()).await.unwrap(), "Request closed");
+        assert_eq!(phone.review("v1".into(), action.clone()).await.unwrap(), "OK");
+        shop.publish(LiveBill::default());
+        assert_eq!(phone.review("v1".into(), action).await.unwrap(), "Request closed");
+        phone.close().await;
+        shop.close().await;
     }
 
     #[tokio::test]

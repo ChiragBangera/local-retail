@@ -20,15 +20,22 @@ pub struct PairedPhone {
 }
 
 impl PairedPhone {
+    pub(crate) fn active_owner(&self, conn: &rusqlite::Connection) -> StoreResult<User> {
+        conn.query_row(
+            "SELECT u.id,u.name,u.role FROM paired_phones p JOIN users u ON u.id=p.owner_id
+             WHERE p.owner_id=?1 AND p.key_id=?2 AND u.active AND NOT u.removed AND u.role='owner' AND NOT u.must_change_pin",
+            params![self.owner_id, self.key_id],
+            |r| Ok(User { id: r.get(0)?, name: r.get(1)?, role: r.get(2)? }),
+        ).optional()?.ok_or_else(|| crate::StoreError::NotFound("Paired owner".into()))
+    }
+
     /// One read transaction on a separate connection. Recheck the exact grant in the
     /// same snapshot as the receipts, even if this owner has since paired another phone.
     pub fn read_snapshot<T>(&self, path: &Path, read: impl FnOnce(&Store) -> StoreResult<T>) -> StoreResult<T> {
         let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let store = Store { conn, path: None, read_only: true, counter_only: true };
         let _snapshot = store.conn().unchecked_transaction()?;
-        if !store.paired_phones()?.iter().any(|row| row.owner_id == self.owner_id && row.key_id == self.key_id) {
-            return invalid("Phone removed");
-        }
+        self.active_owner(store.conn())?;
         read(&store)
     }
 }

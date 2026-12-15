@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.20 |
+| Version | 0.21 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1103,7 +1103,7 @@ The same shapes and spacing apply in both modes.
 
 ### 18.6 Approvals
 
-A question from the counter is the phone's most important moment. It rises from the
+A diagnostic question in the link test rises from the
 bottom over whatever is on screen, on a raised sheet: the PC's icon, the title large, the
 detail under it, then a red cross (Refuse) and a green tick (Approve), side by side at
 the same size, each with its word under it, Refuse on the left. The phone gives a short
@@ -1159,10 +1159,22 @@ item rows as the live counter. Keep the back and refresh actions in reach
 while the items scroll. Back returns to the list at the same position.
 The next Back returns to the current sale.
 
+### 18.13 Owner decisions
+
+Show Ask owner on a new bill while a compatible owner phone is connected.
+Keep the original checkout visible behind a waiting dialog with cancel, hold
+and PIN actions. On Android, open the complete bill with the customer, cashier,
+exceptions, every line, margins, totals and proposed payment. A line's Discount
+action opens a focused editor with presets and exact entry. Show the recalculated
+bill before any decision. Put Reject on the left and Approve on the right after
+the receipt. Confirm the total and reason in a dialog. The cashier finishes on
+the PC.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-15 | 0.21 | Review complete bills and preview discounts before an owner decision (§18.13). |
 | 2026-12-15 | 0.20 | Today and read-only receipts on Android (§18.12). |
 | 2026-12-15 | 0.19 | Aligned code entry (§18.2), live margins and held count (§18.11). |
 | 2026-12-15 | 0.18 | Remembered phones (§18.10). Reconnect on Android and remove access on the PC. |

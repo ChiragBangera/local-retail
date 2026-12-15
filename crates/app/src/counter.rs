@@ -1,4 +1,4 @@
-//! An owner has one read-only phone. Only the PIN-confirmed peer may come back.
+//! An owner has one paired phone. Only the PIN-confirmed peer may come back.
 //! Each listener has its own key and lifetime, including while it is starting.
 pub(crate) mod today;
 
@@ -70,6 +70,7 @@ pub fn refresh(c: &Shared) {
     p.set_can_add(available);
     let mut sessions = c.counter.borrow_mut();
     sessions.retain(|s| s.owner.is_none_or(|id| rows.iter().any(|r| r.owner_id == id)));
+    p.set_reviewers(sessions.iter().filter(|s| s.online && s.shop.as_ref().is_some_and(|shop| shop.supports_reviews())).count() as i32);
     p.set_online(sessions.iter().filter(|s| s.online).count() as i32);
     let devices = rows
         .into_iter()
@@ -90,11 +91,22 @@ pub fn refresh(c: &Shared) {
     p.set_devices(crate::fmt::model(devices));
 }
 
-fn enable_today(c: &Shared, session: &Session) {
+fn enable_owner(c: &Shared, session: &Session) {
     let (Some(owner), Some(shop)) = (session.owner, &session.shop) else { return };
     let store = c.store.borrow();
     let Some(path) = store.path().map(|p| p.to_owned()) else { return };
     let Some(phone) = store.paired_phones().unwrap_or_default().into_iter().find(|r| r.owner_id == owner) else { return };
+    let id = session.id;
+    let paired = phone.clone();
+    shop.on_review(move |version, action, reply| {
+        let phone = paired.clone();
+        ctx::later(move |c| {
+            if reply.is_closed() { return; }
+            let valid = c.counter.borrow().iter().any(|s| s.id == id && s.online && s.owner == Some(phone.owner_id));
+            let message = if valid { crate::bill::review::answer(c, &phone, version, action) } else { "Request closed".into() };
+            let _ = reply.send(message);
+        });
+    });
     shop.on_today(move |key| phone.read_snapshot(&path, |s| today::read(s, key.as_deref())).ok());
 }
 
@@ -206,7 +218,7 @@ async fn listen(
             return;
         };
         session.shop = Some(listener);
-        enable_today(c, session);
+        enable_owner(c, session);
         if let Some(invite) = invite {
             let ui = c.ui();
             let p = ui.global::<Phones>();
@@ -325,7 +337,7 @@ pub fn wire(c: &Shared, demo: bool) {
             shop.remember(key);
             s.owner = Some(user.id);
             s.online = true;
-            enable_today(c, s);
+            enable_owner(c, s);
             drop(sessions);
             clear_invite(c, "");
             refresh(c);
@@ -346,7 +358,7 @@ pub fn wire(c: &Shared, demo: bool) {
     });
 }
 
-fn send(c: &Shared, bill: LiveBill) {
+pub(crate) fn send(c: &Shared, bill: LiveBill) {
     let mut sessions = c.counter.borrow_mut();
     for s in sessions.iter_mut().filter(|s| s.owner.is_some()) {
         // Reconnecting reads the last till preview, without touching payment fields or focus.
@@ -363,7 +375,7 @@ pub fn paired(c: &Shared) -> bool {
     c.counter.borrow().iter().any(|s| s.owner.is_some())
 }
 
-fn percent(value: Option<i64>) -> String {
+pub(crate) fn percent(value: Option<i64>) -> String {
     value.map(|n| format!("{}%", crate::admin::signed_pct(n))).unwrap_or_default()
 }
 

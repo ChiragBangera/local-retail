@@ -98,7 +98,7 @@ fn customer(name: &str) -> String {
     }
 }
 
-fn line(
+pub(crate) fn line(
     description: &str,
     qty: Qty,
     price: Paise,
@@ -121,13 +121,13 @@ fn line(
     }
 }
 
-fn add(bill: &mut LiveBill, label: &str, amount: Paise) {
+pub(crate) fn add(bill: &mut LiveBill, label: &str, amount: Paise) {
     if !amount.is_zero() {
         bill.summary.push((label.into(), amount.format_inr()));
     }
 }
 
-fn totals(bill: &mut LiveBill, t: &SaleTotals, gst: bool) {
+pub(crate) fn totals(bill: &mut LiveBill, t: &SaleTotals, gst: bool) {
     bill.total = t.grand_total.format_inr_short();
     if !t.discount.is_zero() {
         add(bill, "Before discount", t.gross);

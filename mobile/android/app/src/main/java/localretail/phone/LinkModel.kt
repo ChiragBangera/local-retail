@@ -56,7 +56,7 @@ data class LinkState(
     val ended: Ended = Ended.Closed,
 )
 
-/** Only the latest bill is held in memory. A counter session has no answer or edit path. */
+/** The diagnostic question path and versioned counter decisions are independent. */
 class LinkModel(app: Application) : AndroidViewModel(app) {
     private val pairing = PairingStore(app)
     private fun home() = LinkState(step = if (pairing.saved) Step.Saved else Step.Start)
@@ -169,6 +169,25 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         } catch (_: IllegalStateException) {
             // The native handle can be disposed while a cancelled request is starting.
             null
+        }
+    }
+
+    suspend fun review(version: String, action: ReviewAction): String {
+        val current = link ?: return "Disconnected"
+        if (!following || state.value.bill?.review?.version != version) return "Request closed"
+        return try {
+            withContext(Dispatchers.IO) {
+                when (action) {
+                    is ReviewAction.Discount -> current.discount(version, action.line.toUInt(), action.value)
+                    is ReviewAction.Decide -> current.decide(version, action.approve, action.reason)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: PhoneException) {
+            "Check connection"
+        } catch (_: IllegalStateException) {
+            "Disconnected"
         }
     }
 

@@ -161,10 +161,15 @@ export global Bill {
     callback open-held();
     callback resume(int);
     callback finish();
+    in property <string> review-stage;
+    in property <string> review-message;
+    in property <bool> approved;
+    callback review(string);
     callback new-bill();
     callback print(string);
     callback share();
     callback payment-changed();
+    callback cash-changed();
     // The whole-bill discount: Enter, each key typed, and leaving its box or changing the reason.
     callback apply-discount();
     callback typing-bill-discount();
@@ -422,7 +427,9 @@ export component BillPage inherits Rectangle {
     // bill already has its own). Otherwise the customer bar asks and takes the keyboard.
     function finish-or-ask(how: string) {
         if (Bill.has-customer || Bill.walk-in || Bill.editing != "") {
-            if (how == "show-qr") {
+            if (how == "review") {
+                Bill.review("ask");
+            } else if (how == "show-qr") {
                 Bill.show-qr();
             } else if (how == "print-qr") {
                 Bill.print-with-qr();
@@ -441,6 +448,7 @@ export component BillPage inherits Rectangle {
         // Only holds the keys: Enter's move (Nav.next) passes over it.
         focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
+            if (Bill.review-stage != "") { return accept; }
             if (e.text == Key.F9 && Bill.can-finish && !Bill.finished) {
                 root.finish-or-ask("finish");
                 return accept;
@@ -474,6 +482,12 @@ export component BillPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: Theme.s3;
                     PageTitle { text: "New bill"; vertical-alignment: center; horizontal-stretch: 1; }
+                    if Phones.reviewers > 0 && !Bill.finished && Bill.editing == "": Button {
+                        text: Bill.approved ? "Approved" : "Ask owner";
+                        enabled: Bill.can-finish && !Bill.approved;
+                        kind: "subtle";
+                        clicked => { root.finish-or-ask("review"); }
+                    }
                     Button {
                         text: Bill.held-count > 0 ? "Held bills (\{Bill.held-count})" : "Held bills";
                         has-icon: true;
@@ -893,7 +907,7 @@ export component BillPage inherits Rectangle {
                         nav-next: "bill-finish";
                         nav-down: "bill-finish";
                         nav-up: Bill.rows.length > 0 ? "bill-qty-" + (Bill.rows.length - 1) : "bill-scan";
-                        edited => { Bill.payment-changed(); }
+                        edited => { Bill.cash-changed(); }
                     }
                     if Bill.pay-mode == 3: VerticalLayout {
                         spacing: Theme.s2;
@@ -908,6 +922,7 @@ export component BillPage inherits Rectangle {
                         label: "UPI to";
                         options: Bill.upi-choices;
                         current-index <=> Bill.upi-index;
+                        selected(i) => { Bill.payment-changed(); }
                     }
                     if Bill.upi-part && Bill.upi-ready: HorizontalLayout {
                         spacing: Theme.s2;

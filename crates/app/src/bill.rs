@@ -1,5 +1,7 @@
 //! New bill: scanner-first counter billing (PRD §11).
 
+pub(crate) mod review;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -31,6 +33,9 @@ pub const DISCOUNT_REASONS: &[&str] = &[
 #[derive(Default)]
 pub struct BillState {
     pub cart: Cart,
+    request: Option<review::Request>,
+    grant: Option<retail_store::sales::review::Grant>,
+    review_qr: bool,
     client_key: String,
     flash: i32,
     focus_tick: i32,
@@ -276,6 +281,11 @@ pub fn refresh(ctx: &Shared, st: &State) {
     let ui = ctx.ui();
     let b = ui.global::<Bill>();
     b.set_upi_part(false);
+    {
+        let mut state = st.borrow_mut();
+        if state.grant.as_ref().is_some_and(|g| g.expired() || !g.matches(&state.cart)) { state.grant = None; }
+        b.set_approved(state.grant.is_some());
+    }
     let s = st.borrow();
     b.set_flash_index(s.flash);
     b.set_focus_tick(s.focus_tick);
@@ -459,14 +469,22 @@ pub fn refresh(ctx: &Shared, st: &State) {
     if message.is_empty() && (!shortfalls.is_empty() || has_low_price) {
         b.set_message_kind("warning".into());
         message = if !shortfalls.is_empty() && has_low_price {
-            "Some items are not in stock, and a discount goes below the safe price. Finishing the bill will ask for the owner's PIN.".into()
+            "Short stock and below safe price · Owner approval needed".into()
         } else if !shortfalls.is_empty() {
-            "Some items are not in stock. Finishing the bill will ask for the owner's PIN.".into()
+            "Short stock · Owner approval needed".into()
         } else {
-            "A discount goes below the safe price (cost plus the owner's minimum margin). Finishing will ask for the owner's PIN.".into()
+            "Below safe price · Owner approval needed".into()
         };
     } else {
         b.set_message_kind(if can_finish || s.cart.is_empty() { "info".into() } else { "danger".into() });
+    }
+    if b.get_approved() && can_finish {
+        message = if s.grant.as_ref().is_some_and(|g| g.with_qr()) {
+            "Owner approved · Print with QR"
+        } else {
+            "Owner approved · Check payment and finish"
+        }.into();
+        b.set_message_kind("success".into());
     }
     b.set_message(message.into());
     b.set_can_finish(can_finish);
@@ -498,7 +516,7 @@ pub fn refresh(ctx: &Shared, st: &State) {
     } else {
         bill_customer(ctx, st).and_then(|id| ctx.store.borrow().open_credits(Some(id)).ok()).unwrap_or_default().into_iter().filter(|c| !s.cart.credits.contains(&c.id)).collect()
     };
-    if paired { crate::counter::publish(ctx, &b, sale, &margins); }
+    if paired && s.request.is_none() { crate::counter::publish(ctx, &b, sale, &margins); }
     b.set_customer_credit(if theirs.is_empty() {
         "".into()
     } else {
@@ -580,6 +598,7 @@ fn add_variant(ctx: &Shared, st: &State, v: &VariantInfo) {
 }
 
 fn reset(ctx: &Shared, st: &State) {
+    review::clear(ctx, st, "Cleared");
     {
         let mut s = st.borrow_mut();
         s.cart = Cart::default();
@@ -689,22 +708,12 @@ fn pick_customer(ctx: &Shared, st: &State, c: &retail_store::parties::Customer) 
     use_customer(ctx, st);
 }
 
-/// Finishes the bill. With `with_qr`, the UPI part is printed on the receipt as a QR and
-/// waits until the cashier sees it arrive (UPI QR PRD §5.2); otherwise UPI was received.
-fn finalize(ctx: &Shared, st: &State, stock_override: Option<OwnerOverride>, with_qr: bool) {
+fn checkout(ctx: &Shared, st: &State, cart: &Cart, with_qr: bool) -> Result<(Checkout, Paise), String> {
     let ui = ctx.ui();
     let b = ui.global::<Bill>();
-    let cart = st.borrow().cart.clone();
-    let total = match ctx.store.borrow().preview_sale(&cart) {
-        Ok(p) => p.totals.grand_total,
-        Err(e) => return ctx.error(&e),
-    };
+    let total = ctx.store.borrow().preview_sale(cart).map_err(|e| e.to_string())?.totals.grand_total;
     let (_, _, to_pay) = settle(ctx, &st.borrow(), total);
-    let editing = st.borrow().editing.clone();
-    let (mut pays, change, _due) = match payments(&b, to_pay) {
-        Ok(x) => x,
-        Err(e) => return ctx.toast(e, "danger"),
-    };
+    let (mut pays, change, _) = payments(&b, to_pay)?;
     let upi_waiting: Paise = if with_qr { pays.iter().filter(|(m, _)| *m == PaymentMode::Upi).map(|(_, a)| *a).sum() } else { Paise::ZERO };
     if with_qr {
         pays.retain(|(m, _)| *m != PaymentMode::Upi);
@@ -718,14 +727,44 @@ fn finalize(ctx: &Shared, st: &State, stock_override: Option<OwnerOverride>, wit
         s.client_key.clone()
     };
     // The store works out the exchange credit and what was paid before.
-    let co = Checkout { upi_id, upi_waiting, payments: pays, client_key: key, stock_override: stock_override.clone(), tailoring_order_id: None, advance_applied: Paise::ZERO };
+    let co = Checkout { upi_id, upi_waiting, payments: pays, client_key: key, stock_override: None, tailoring_order_id: None, advance_applied: Paise::ZERO };
+    Ok((co, change))
+}
+
+/// Finishes the bill. With `with_qr`, the UPI part is printed on the receipt as a QR and
+/// waits until the cashier sees it arrive (UPI QR PRD §5.2); otherwise UPI was received.
+fn finalize(ctx: &Shared, st: &State, stock_override: Option<OwnerOverride>, with_qr: bool) {
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    if !b.get_review_stage().is_empty() { return; }
+    let cart = st.borrow().cart.clone();
+    let editing = st.borrow().editing.clone();
+    let (mut co, change) = match checkout(ctx, st, &cart, with_qr) {
+        Ok(parts) => parts,
+        Err(e) => return ctx.toast(e, "danger"),
+    };
+    co.stock_override = stock_override.clone();
     let user = ctx.actor();
+    if let Some(g) = &st.borrow().grant
+        && g.with_qr() != with_qr
+    {
+        return ctx.toast(if with_qr { "Approval is for UPI received" } else { "Approval is for Print with QR" }, "warning");
+    }
+    let grant = st.borrow_mut().grant.take();
+    let reviewed = grant.is_some();
+    b.set_approved(false);
     let (result, given_back) = match &editing {
         Some(e) => match ctx.store.borrow_mut().edit_bill(&e.owner, e.invoice_id, &cart, &co, "") {
             Ok(r) => (Ok(r.sale), r.given_back.iter().map(|(_, a)| *a).sum::<Paise>()),
             Err(err) => (Err(err), Paise::ZERO),
         },
-        None => (ctx.store.borrow_mut().finalize_sale(&user, &cart, &co), Paise::ZERO),
+        None => {
+            let sale = match grant {
+                Some(g) if stock_override.is_none() => ctx.store.borrow_mut().finish_reviewed(&user, &cart, &co, g),
+                _ => ctx.store.borrow_mut().finalize_sale(&user, &cart, &co),
+            };
+            (sale, Paise::ZERO)
+        }
     };
     match result {
         Ok(sale) => {
@@ -758,17 +797,18 @@ fn finalize(ctx: &Shared, st: &State, stock_override: Option<OwnerOverride>, wit
             }
         }
         Err(StoreError::NeedsApproval(msg)) if stock_override.is_none() => {
-            let (c, s2) = (ctx.clone(), st.clone());
-            ctx.ask_owner_pin(
-                &format!("Owner approval: {msg}"),
-                "Why does the owner approve this bill?",
-                move |c2, owner, reason| {
-                    let _ = c;
-                    finalize(c2, &s2, Some(OwnerOverride { owner, reason }), with_qr);
-                },
-            );
+            if editing.is_none() && ui.global::<crate::Phones>().get_reviewers() > 0 {
+                st.borrow_mut().review_qr = with_qr;
+                b.set_review_message(msg.into());
+                b.set_review_stage("choose".into());
+            } else {
+                review::pin(ctx, st, &msg, with_qr);
+            }
         }
-        Err(e) => ctx.error(&e),
+        Err(e) => {
+            if reviewed { refresh(ctx, st); }
+            ctx.error(&e);
+        }
     }
 }
 
@@ -994,7 +1034,14 @@ pub fn wire(ctx: &Shared) -> State {
     });
 
     let (c, s) = (ctx.clone(), st.clone());
-    b.on_payment_changed(move || refresh(&c, &s));
+    // Cash given only changes the change due. The net tender is still the bill total.
+    b.on_cash_changed(move || refresh(&c, &s));
+
+    let (c, s) = (ctx.clone(), st.clone());
+    b.on_payment_changed(move || {
+        s.borrow_mut().grant = None;
+        refresh(&c, &s);
+    });
 
     // The whole-bill discount counts as it is typed, with no Apply button (the user,
     // 2026-12-07: "it should apply automatically when value is added"); a mistake is said
@@ -1023,6 +1070,7 @@ pub fn wire(ctx: &Shared) -> State {
     });
 
     let (c, s) = (ctx.clone(), st.clone());
+    review::wire(ctx, &st);
     b.on_finish(move || finalize(&c, &s, None, false));
 
     let (c, s) = (ctx.clone(), st.clone());
@@ -1368,6 +1416,7 @@ fn held_label(h: &retail_store::sales::HeldBill) -> String {
 /// When the app locks: the bill being made is held under `by`'s name and the counter cleared,
 /// with its windows closed. Returns whether there was a bill to hold.
 pub fn hold_at_lock(ctx: &Shared, st: &State, by: &retail_store::setup::User) -> bool {
+    review::clear(ctx, st, "Locked");
     let cart = st.borrow().cart.clone();
     let ui = ctx.ui();
     let b = ui.global::<Bill>();

@@ -60,6 +60,7 @@ fun CounterScreen(
     onUnlock: () -> Unit,
     onLeave: () -> Unit,
     readToday: suspend (String?) -> DayBills?,
+    respond: suspend (String, ReviewAction) -> String,
 ) {
     val activity = LocalActivity.current ?: return
     var unlocked by remember(state.check) { mutableStateOf(state.demo) }
@@ -106,7 +107,10 @@ fun CounterScreen(
         }
     } else {
         var today by remember(bill.state == "Locked") { mutableStateOf(false) }
-        if (today) {
+        val request = bill.review
+        if (request != null) {
+            ReviewScreen(bill, request, respond, onLeave)
+        } else if (today) {
             TodayScreen(bill, readToday, onBack = { today = false })
         } else {
             BillView(bill, state.demo, state.notice, onLeave, onToday = { today = true })

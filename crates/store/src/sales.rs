@@ -18,6 +18,8 @@ use crate::purchase::supply_to_str;
 use crate::setup::{Company, User, load_company, load_rules, state_name};
 use crate::{Store, StoreError, StoreResult, invalid};
 
+pub mod review;
+
 pub const SERVICE_HSN: &str = "998821";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -93,13 +95,13 @@ pub fn names_customer(cart: &Cart) -> bool {
     cart.customer.as_ref().is_some_and(|c| c.id.is_some() || (!c.name.trim().is_empty() && normalize_phone(&c.phone).len() == 10))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerOverride {
     pub owner: User,
     pub reason: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkout {
     /// Amount applied per mode (cash already net of change).
     pub payments: Vec<(PaymentMode, Paise)>,
@@ -142,7 +144,7 @@ pub struct SalePricing {
     allowance: Paise,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SaleMargin {
     pub selling: Paise,
     pub floor: Paise,
@@ -772,6 +774,7 @@ fn find_by_key(conn: &Connection, key: &str) -> StoreResult<Option<FinalizedSale
 }
 
 /// Everything checked before writing: totals, payments, customer, and stock approval.
+#[derive(PartialEq, Eq)]
 pub(crate) struct PreparedSale {
     company: Company,
     day: Date,
@@ -835,6 +838,26 @@ pub fn discount_share(cart: &Cart) -> i64 {
 /// `hide_floor`: in an employee's session the safe price is not named (Users and Access PRD §7).
 /// `limit`: an employee's discount allowance and name (None for the owner).
 pub(crate) fn prepare_sale(conn: &Connection, cart: &Cart, co: &Checkout, hide_floor: bool, limit: Option<(i64, &str)>) -> StoreResult<PreparedSale> {
+    let prepared = assess_sale(conn, cart, co, limit)?;
+    let PreparedSale { short, low, over, over_discount, .. } = &prepared;
+    if !short.is_empty() || !low.is_empty() || over.is_some() || over_discount.is_some() {
+        match &co.stock_override {
+            Some(o) if o.owner.is_owner() && !o.reason.trim().is_empty() => {}
+            Some(o) if o.reason.trim().is_empty() => return invalid("Write why the owner approves this bill"),
+            _ => {
+                let mut parts: Vec<String> = short.iter().map(|s| if s.on_hand.is_positive() { format!("{} has {} in stock, billing {}", s.name, s.on_hand, s.wanted) } else { format!("{} has none in stock, billing {}", s.name, s.wanted) }).collect();
+                parts.extend(low.iter().map(|l| if hide_floor { format!("{} at {} is below the safe price", l.name, l.selling) } else { format!("{} at {} is below the safe price {}", l.name, l.selling, l.floor) }));
+                parts.extend(over.iter().map(|o| o.words()));
+                parts.extend(over_discount.iter().cloned());
+                return Err(StoreError::NeedsApproval(parts.join("; ")));
+            }
+        }
+    }
+    Ok(prepared)
+}
+
+// Pricing and exception detection only. A request can quote a sale but cannot write it.
+fn assess_sale(conn: &Connection, cart: &Cart, co: &Checkout, limit: Option<(i64, &str)>) -> StoreResult<PreparedSale> {
     if cart.lines.is_empty() {
         return invalid("Add at least one item to the bill");
     }
@@ -888,19 +911,6 @@ pub(crate) fn prepare_sale(conn: &Connection, cart: &Cart, co: &Checkout, hide_f
     let short = shortfalls(conn, cart)?;
     let low = below_floor(conn, cart, &result)?;
     let over = crate::credit::over_limit(conn, &customer, &phone, due)?;
-    if !short.is_empty() || !low.is_empty() || over.is_some() || over_discount.is_some() {
-        match &co.stock_override {
-            Some(o) if o.owner.is_owner() && !o.reason.trim().is_empty() => {}
-            Some(o) if o.reason.trim().is_empty() => return invalid("Write why the owner approves this bill"),
-            _ => {
-                let mut parts: Vec<String> = short.iter().map(|s| if s.on_hand.is_positive() { format!("{} has {} in stock, billing {}", s.name, s.on_hand, s.wanted) } else { format!("{} has none in stock, billing {}", s.name, s.wanted) }).collect();
-                parts.extend(low.iter().map(|l| if hide_floor { format!("{} at {} is below the safe price", l.name, l.selling) } else { format!("{} at {} is below the safe price {}", l.name, l.selling, l.floor) }));
-                parts.extend(over.iter().map(|o| o.words()));
-                parts.extend(over_discount.iter().cloned());
-                return Err(StoreError::NeedsApproval(parts.join("; ")));
-            }
-        }
-    }
     Ok(PreparedSale { company, day, supply: input.supply, result, paid, due, customer, phone, short, low, over, cart: cart.clone(), sales, over_discount })
 }
 
@@ -949,7 +959,7 @@ pub(crate) fn write_sale_as(tx: &Connection, cashier: &User, cart: &Cart, co: &C
         (None, Some(_)) => next_number(tx, crate::tailoring::BILL_SERIES, crate::tailoring::BILL_PREFIX, day)?,
         (None, None) => next_number(tx, "sale", &company.invoice_prefix, day)?,
     };
-    let (override_reason, override_by) = match (&co.stock_override, short.is_empty() && low.is_empty() && over.is_none()) {
+    let (override_reason, override_by) = match (&co.stock_override, short.is_empty() && low.is_empty() && over.is_none() && over_discount.is_none()) {
         (Some(o), false) => (o.reason.trim().to_string(), Some(o.owner.id)),
         _ => (String::new(), None),
     };

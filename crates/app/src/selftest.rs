@@ -1321,9 +1321,41 @@ fn run(c: &Shared) -> Vec<String> {
         let invalid = crate::counter::snapshot(c.actor().name, &b, None, &[]);
         check(invalid.total.is_empty() && invalid.lines.is_empty(), "an invalid preview never sends the previous total", &mut f);
     }
+    {
+        use crate::bill::review::{answer, pending_version};
+        use retail_link::ReviewAction::{Approve, Discount, Reject};
+        let state = c.bill_state.borrow().as_ref().unwrap().clone();
+        let owner = c.actor();
+        c.store.borrow_mut().pair_phone(&owner, "Demo phone", 4102, &[3; 64], false).unwrap();
+        let phone = c.store.borrow().paired_phones().unwrap().remove(0);
+        let phones = ui.global::<crate::Phones>();
+        phones.set_reviewers(1);
+        b.invoke_set_discount(0, "".into());
+        let original = b.get_total();
+        let preview = || {
+            b.invoke_review("ask".into());
+            let initial = pending_version(&state).unwrap();
+            let result = answer(c, &phone, initial.clone(), Discount { line: 0, value: "10%".into() });
+            result.is_empty() && b.get_total() == original && pending_version(&state) != Some(initial)
+        };
+        let decide = |action| answer(c, &phone, pending_version(&state).unwrap(), action);
+        check(preview() && decide(Reject { reason: "Reduce discount".into() }).is_empty()
+            && b.get_total() == original && !b.get_approved(), "rejecting a phone preview keeps the original bill", &mut f);
+        check(preview() && decide(Approve { reason: "Price match".into() }).is_empty()
+            && b.get_approved() && !b.get_finished() && b.get_total() != original,
+            "phone approval applies the item discount and waits for the cashier", &mut f);
+        b.set_cash_given("20".into());
+        b.invoke_cash_changed();
+        check(!b.get_can_finish() && b.get_message().contains("Cash received"), "short cash still blocks an approved bill", &mut f);
+        b.set_cash_given("2000".into());
+        b.invoke_cash_changed();
+        check(b.get_can_finish() && b.get_approved(), "calculating change keeps approval for the same net cash", &mut f);
+        phones.set_reviewers(0);
+    }
     check(b.get_change_text().contains("₹292"), "change shown for cash given (₹2000 − ₹1,708)", &mut f);
     b.invoke_finish();
     check(b.get_finished(), "bill finished", &mut f);
+    c.store.borrow_mut().remove_phone(&user, user.id).unwrap();
     let saved = crate::counter::snapshot(c.actor().name, &b, None, &[]);
     check(saved.state == "Saved" && saved.total == b.get_done_total().as_str() && saved.lines.is_empty(),
         "the saved bill replaces the live draft on the phone", &mut f);
