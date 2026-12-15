@@ -579,6 +579,20 @@ fn exchange_used(ctx: &Shared) -> Option<i64> {
 pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
     use slint::ComponentHandle;
     let ui = ctx.ui();
+    // Reuse the populated owner scenes to check the same reports under the accountant login.
+    if matches!(page, "reports" | "vendors") && let Some(scene) = extra.strip_prefix("accountant-") {
+        prepare_snapshot(ctx, page, scene);
+        let _ = ctx.store.borrow_mut().add_accountant(&ctx.actor(), "CA Mehta", "2468");
+        *ctx.user.borrow_mut() = person(ctx, "CA Mehta");
+        crate::home::apply_user(ctx);
+        match (page, scene) {
+            ("reports", _) => ui.global::<crate::Admin>().invoke_report_changed(),
+            ("vendors", "history") => crate::vendors::refresh_vendor(ctx),
+            ("vendors", "compare") => crate::vendors::refresh_compare(ctx),
+            _ => {}
+        }
+        return;
+    }
     // The scenes below show refunds, so they sell with refunds within 7 days; these show the
     // shop's no returns.
     if !matches!((page, extra), ("settings", "") | ("settings", "returns") | ("returns", "noreturns")) {

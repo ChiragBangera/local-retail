@@ -393,7 +393,7 @@ component VendorDialog inherits Dialog {
         Metric { label: "Bought"; value: People.vh-bought; note: People.vh-bought-note; horizontal-stretch: 1; }
         Metric { label: "Sent back"; value: People.vh-back; note: People.vh-back-note; horizontal-stretch: 1; }
         Metric { label: "Claims"; value: People.vh-claims; note: People.vh-claims-note; horizontal-stretch: 1; }
-        Metric { label: "Expected margin"; value: People.vh-margin; note: People.vh-margin-note; horizontal-stretch: 1; }
+        if App.is-owner: Metric { label: "Expected margin"; value: People.vh-margin; note: People.vh-margin-note; horizontal-stretch: 1; }
     }
     if People.vh-rates != "": Muted { text: People.vh-rates; wrap: word-wrap; }
     ListTable {
@@ -402,7 +402,7 @@ component VendorDialog inherits Dialog {
         h-title: "Item";
         h-a: "Bought";
         h-b: "Our last cost";
-        h-c: "Margin";
+        h-c: App.is-owner ? "Margin" : "";
         h-tag: "Our cost";
         empty-icon: Icons.truck;
         empty-title: "Nothing bought in this period";
@@ -538,7 +538,7 @@ component CompareDialog inherits Dialog {
         rows: People.vc-rows;
         h-title: "Item and vendor";
         h-a: "Bought";
-        h-b: "Margin";
+        h-b: App.is-owner ? "Margin" : "";
         h-c: "Our average cost";
         h-tag: " ";
         empty-icon: Icons.truck;

@@ -284,6 +284,10 @@ fn under(cut: &ItemCut, each: &'static str, item: &'static str, group: &'static 
 /// The definitions for a report, in [`crate::admin::build_report`]'s switch order.
 pub fn help(spec: &ReportSpec) -> Help {
     let mut h = help_for(spec);
+    if !spec.owner && (spec.report == 1 || (spec.report == 0 && spec.sales == S_ITEMS)) {
+        h.columns.retain(|(label, _)| !matches!(*label, "Gross profit" | "Profit after discount" | "Margin"));
+        h.checks.retain(|rule| !matches!(rule, Rule::BelowCost | Rule::NoCost));
+    }
     // Reports cut by product details can show only some of them (PRD §19.5).
     if spec.has_cut() {
         h.notes.push(("Show only", "Keep any mix of details, such as one brand in one size: click a group, or use Show only… to add a detail. Group by then splits what is kept any way you like. Each detail's x takes it off."));
@@ -344,7 +348,7 @@ fn help_for(spec: &ReportSpec) -> Help {
                     ("Under each item", "How many came back, and how much was taken off the price on the tag.")
                 }];
                 if cut.is_group() {
-                    notes.extend(cut_notes(SALES_TOTALS));
+                    notes.extend(cut_notes(if spec.owner { SALES_TOTALS } else { "A line adds up its items." }));
                     notes.push(("Stitching and services", "Stitching and other services are a line of their own in every grouping, as they are not goods."));
                 }
                 notes.push(YEARS_NOTE);
@@ -440,7 +444,7 @@ fn help_for(spec: &ReportSpec) -> Help {
                     ("Under each item", "The parts of each number, and how many are in the shop now.")
                 }];
                 if cut.is_group() {
-                    notes.extend(cut_notes(SALES_TOTALS));
+                    notes.extend(cut_notes(if spec.owner { SALES_TOTALS } else { "A line adds up its items." }));
                 }
                 h(
                     "What sold out of what the shop bought in the period, lowest sell-through first, to see what is not moving.",
@@ -542,10 +546,12 @@ fn help_for(spec: &ReportSpec) -> Help {
                         ("Came back", "Pieces of this line returned since."),
                         ("Since then", "Pieces of the item sold on later bills, and how many are left now."),
                     ],
-                    &[
+                    if spec.owner { &[
                         ("Under each line", "The safe price and whether it went below it (and who approved); the stock, days in the shop, and sales in the 30 days before; the price each against the listed price; the reason; and the bill and day."),
                         ("Safe price", "Cost plus the minimum margin in Settings, GST included: going lower needs the owner."),
-                    ],
+                    ] } else {
+                        &[("Under each line", "Stock and recent sales, the selling and listed prices, the reason and the bill date.")]
+                    },
                     &[],
                 );
             }
@@ -702,7 +708,11 @@ fn help_for(spec: &ReportSpec) -> Help {
                     notes.extend(cut_notes("A line adds up its slow sizes and colours; its last sale is the latest of theirs."));
                 }
                 h(
-                    "Items in the shop for a while with no sale in the days chosen, biggest value first, to decide what to clear. New arrivals are not counted. The owner's Plan a clearance sale… puts them in a sale, each at the most off that keeps it at or above its safe price.",
+                    if spec.owner {
+                        "Items in the shop for a while with no sale in the days chosen, biggest value first, to decide what to clear. New arrivals are not counted. The owner's Plan a clearance sale… puts them in a sale, each at the most off that keeps it at or above its safe price."
+                    } else {
+                        "Items with no sale in the days chosen, biggest value first. New arrivals are excluded."
+                    },
                     &[stock_term(&cut), ("In stock", "Pieces (or metres) in the shop now."), ("Last sold", "How long ago it last sold, or Never."), ("Value at cost", "What the stock on hand cost the shop.")],
                     &notes,
                     &[NoCost],

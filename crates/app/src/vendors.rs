@@ -343,7 +343,12 @@ fn save_terms(ctx: &Shared) {
     }
 }
 
+fn margin(owner: bool, bps: Option<i64>) -> slint::SharedString {
+    if owner { bps.map(pct).unwrap_or_else(|| "—".into()).into() } else { Default::default() }
+}
+
 pub fn refresh_vendor(ctx: &Shared) {
+    let owner = ctx.is_owner();
     let id = OPEN.with(|o| o.get());
     let ui = ctx.ui();
     let p = ui.global::<People>();
@@ -382,8 +387,8 @@ pub fn refresh_vendor(ctx: &Shared) {
     p.set_vh_claims_note(
         if h.claims == 0 { "No claims for faulty pieces".to_string() } else if h.claims_open > 0 { format!("{} still open · {} in all", h.claims_open, fmt::money_short(h.claims_value)) } else { format!("All settled · {} in all", fmt::money_short(h.claims_value)) }.into(),
     );
-    p.set_vh_margin(h.margin_bps.map(pct).unwrap_or_else(|| "—".into()).into());
-    p.set_vh_margin_note(if h.margin_bps.is_some() { if claims { "At today's prices, before GST".into() } else { "At today's prices".into() } } else { "No selling prices yet".into() });
+    p.set_vh_margin(margin(owner, h.margin_bps));
+    p.set_vh_margin_note(if !owner { "".into() } else if h.margin_bps.is_some() { if claims { "At today's prices, before GST".into() } else { "At today's prices".into() } } else { "No selling prices yet".into() });
     let repeated = h.items.iter().filter(|i| i.change_bps.is_some()).count() as i64;
     p.set_vh_rates(
         if repeated == 0 {
@@ -420,7 +425,7 @@ pub fn refresh_vendor(ctx: &Shared) {
                     sub: sub.join(" · ").into(),
                     a: units(i.qty, i.metres).into(),
                     b: rate_range(i.last_low, i.last_high).into(),
-                    c: i.margin_bps.map(pct).unwrap_or_else(|| "—".into()).into(),
+                    c: margin(owner, i.margin_bps),
                     tag: tag.into(),
                     kind: kind.into(),
                     ..Default::default()
@@ -431,6 +436,7 @@ pub fn refresh_vendor(ctx: &Shared) {
 }
 
 pub fn refresh_compare(ctx: &Shared) {
+    let owner = ctx.is_owner();
     let ui = ctx.ui();
     let p = ui.global::<People>();
     let (from, to) = period(p.get_vc_range());
@@ -476,7 +482,7 @@ pub fn refresh_compare(ctx: &Shared) {
                 title: v.vendor.clone().into(),
                 sub: sub.join(" · ").into(),
                 a: units(v.qty, it.metres).into(),
-                b: v.margin_bps.map(pct).unwrap_or_else(|| "—".into()).into(),
+                b: margin(owner, v.margin_bps),
                 c: fmt::money_short(v.avg_rate),
                 tag: if n == 0 && it.gap_bps > 0 { "Cheapest".into() } else { "".into() },
                 kind: "success".into(),

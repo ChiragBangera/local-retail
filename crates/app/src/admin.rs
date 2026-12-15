@@ -1663,7 +1663,7 @@ pub fn report_csv(view: &ReportView) -> String {
     let num = |s: &str| s.replace(['₹', ','], "");
     // The screen's numbers in its order, leaving out the columns this report does not have.
     let heads = [&view.h_a, &view.h_b, &view.h_d, &view.h_c, &view.h_e];
-    let shown: Vec<usize> = (0..heads.len()).filter(|&i| !heads[i].is_empty() || i < 2 || i == 3).collect();
+    let shown: Vec<usize> = (0..heads.len()).filter(|&i| !heads[i].is_empty() || i < 2 || (i == 3 && view.h_d.is_empty())).collect();
     let mut head: Vec<&str> = vec![&view.h_title, "Details"];
     head.extend(shown.iter().map(|&i| heads[i].as_str()));
     let mut csv = csv_line(&head);
@@ -2036,6 +2036,14 @@ fn returns_insight(store: &Store, spec: &ReportSpec) -> ReportView {
 /// Builds a report's summary, headings, and rows from the books, for the screen or for a
 /// year-end pack. Never touches the screen.
 pub fn build_report(store: &Store, spec: &ReportSpec) -> ReportView {
+    // A saved or programmatic report must never promote a read-only session.
+    let restricted;
+    let spec = if spec.owner && (store.is_read_only() || store.is_counter_only()) {
+        restricted = ReportSpec { owner: false, ..spec.clone() };
+        &restricted
+    } else {
+        spec
+    };
     let mut v = ReportView::default();
     let (from, to, label) = (spec.from, spec.to, spec.label.as_str());
     // How "as of" reports name their day: today, or the end of a past day such as a year end.
@@ -2130,7 +2138,7 @@ pub fn build_report(store: &Store, spec: &ReportSpec) -> ReportView {
                 let days = if spec.old { store.sales_by_day_with_old(f, t) } else { store.sales_by_day(f, t) }.unwrap_or_default();
                 format!("{words} {}", headline(days.iter().map(|d| d.total).sum()))
             });
-            v.kpis = sales_kpis(total, bills, taxable - cost, taxable, old, disc, back, before);
+            v.kpis = sales_kpis(spec.owner, total, bills, taxable - cost, taxable, old, disc, back, before);
             v.set_h_title("Day".into());
             v.set_h_a("Bills".into());
             v.set_h_b("Discount".into());
@@ -2161,7 +2169,7 @@ pub fn build_report(store: &Store, spec: &ReportSpec) -> ReportView {
             let group = DiscountGroup::at(spec.group, &spec.kinds);
             let all = store.discount_totals(from, to).unwrap_or_default();
             let rows = store.discount_watch(from, to, group.clone(), None).unwrap_or_default();
-            v.set_summary(discount_summary(&format!("Discount Watch {label}"), &all, ""));
+            v.set_summary(discount_summary(spec.owner, &format!("Discount Watch {label}"), &all, ""));
             v.set_h_title(if group == DiscountGroup::Cashier { "Cashier" } else { "Reason" }.into());
             v.set_h_a("At listed price".into());
             v.set_h_b("Discount".into());
@@ -2589,7 +2597,17 @@ pub fn build_report(store: &Store, spec: &ReportSpec) -> ReportView {
             v.set_h_c("".into());
             v.set_rows(
                 rows.into_iter()
-                    .map(|r| row(0, activity_label(&r.action), format!("{} {} · {} · {}", fmt::date_text(r.at.get(..10).unwrap_or("")), r.at.get(11..16).unwrap_or(""), if r.who.is_empty() { "—".into() } else { r.who }, r.detail), "", "", "", "", ""))
+                    .map(|r| {
+                        // The audit record keeps the original pricing evidence. The accountant
+                        // sees who decided and when, without the floor or the phone alerts.
+                        let (title, detail) = match r.action.as_str() {
+                            "sale.below_floor_override" if !spec.owner => ("Owner approved a discount".into(), String::new()),
+                            action if !spec.owner && action.starts_with("sale.phone_") => (activity_label(action), String::new()),
+                            _ => (activity_label(&r.action), r.detail),
+                        };
+                        let when = format!("{} {}", fmt::date_text(r.at.get(..10).unwrap_or("")), r.at.get(11..16).unwrap_or(""));
+                        row(0, title, dots(&[when, if r.who.is_empty() { "—".into() } else { r.who }, detail]), "", "", "", "", "")
+                    })
                     .collect(),
             );
         }
@@ -2731,6 +2749,14 @@ pub fn build_report(store: &Store, spec: &ReportSpec) -> ReportView {
     // Discount Watch's headline figures follow the days and any detail kept, on every view.
     if spec.report == 1 {
         v.kpis = discount_kpis(store, spec);
+        if !spec.owner && !spec.outcomes {
+            // All discount groupings use column C for contribution in rupees.
+            v.h_c.clear();
+            for row in &mut v.rows {
+                row.c = Default::default();
+            }
+            v.looks.retain(|l| l.rule != crate::explain::Rule::BelowCost);
+        }
     }
     v
 }
@@ -3181,8 +3207,13 @@ fn sales_by_item(store: &Store, spec: &ReportSpec) -> ReportView {
             Some(d) if !discount.is_zero() => format!("{}% off the price on the tag", pct(d)),
             _ => "none given".into(),
         };
-        let gp = kpi("Gross profit", headline(profit), margin);
-        vec![kpi("Sales before GST", headline(sales), dots(&[many, before.unwrap_or_default()])), if profit.0 < 0 { warning(gp) } else { gp }, kpi("Discount", headline(discount), off)]
+        let mut figures = vec![kpi("Sales before GST", headline(sales), dots(&[many, before.unwrap_or_default()]))];
+        if spec.owner {
+            let gp = kpi("Gross profit", headline(profit), margin);
+            figures.push(if profit.0 < 0 { warning(gp) } else { gp });
+        }
+        figures.push(kpi("Discount", headline(discount), off));
+        figures
     };
     let share = |bps: Option<i64>| bps.map(|b| format!("{}%", signed_pct(b))).unwrap_or_default();
     // Over more than one financial year, each row's sales in each year (PRD §19.5).
@@ -3209,9 +3240,11 @@ fn sales_by_item(store: &Store, spec: &ReportSpec) -> ReportView {
         1 => " The old program's one bill is not here, as its items have no brand or size.".to_string(),
         n => format!(" The old program's {} bills are not here, as their items have no brand or size.", retail_domain::money::group_indian(n as u64)),
     };
-    let margin = match all.margin_bps() {
-        Some(m) => format!(" ({}% margin)", signed_pct(m)),
-        None => String::new(),
+    let earnings = if spec.owner {
+        let margin = all.margin_bps().map(|m| format!(" ({}% margin)", signed_pct(m))).unwrap_or_default();
+        format!(", gross profit {}{margin}", profit.format_inr())
+    } else {
+        String::new()
     };
     let off = match all.discount_bps() {
         Some(d) if !discount.is_zero() => format!(" ({}% off the price on the tag)", pct(d)),
@@ -3219,19 +3252,20 @@ fn sales_by_item(store: &Store, spec: &ReportSpec) -> ReportView {
     };
     let discount = if discount.is_zero() { "no discount".to_string() } else { format!("discount {}{off}", discount.format_inr()) };
     v.set_summary(format!(
-        "{}, best sellers first: sales before GST {}, {discount}, gross profit {}{margin}.{years} Customer returns are taken off, with their discount; cancelled bills are left out.{old}{open}",
+        "{}, best sellers first: sales before GST {}, {discount}{earnings}.{years} Customer returns are taken off, with their discount; cancelled bills are left out.{old}{open}",
         cut_lead(spec),
-        sales.format_inr(),
-        profit.format_inr()
+        sales.format_inr()
     ));
     v.kpis = kpis;
     v.set_h_title(cut_heading(&cut, false));
     v.set_h_a("Sold".into());
     v.set_h_b("Sales before GST".into());
     v.set_h_d("Discount".into());
-    v.set_h_c("Gross profit".into());
-    v.set_h_e("Margin".into());
-    v.looks = rows.iter().filter_map(crate::explain::item_sale).collect();
+    if spec.owner {
+        v.set_h_c("Gross profit".into());
+        v.set_h_e("Margin".into());
+        v.looks = rows.iter().filter_map(crate::explain::item_sale).collect();
+    }
     let qty = |q: Qty, metres: bool| if metres { format!("{q} m") } else { q.to_string() };
     let mut groups = Vec::new();
     v.rows = rows
@@ -3247,16 +3281,25 @@ fn sales_by_item(store: &Store, spec: &ReportSpec) -> ReportView {
                 _ => String::new(),
             };
             let sub = [r.detail.clone(), items, years, returned, off].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-            let (tag, kind) = if r.profit().0 < 0 { ("Below cost", "danger") } else { ("", "") };
+            let (tag, kind) = if spec.owner && r.profit().0 < 0 { ("Below cost", "danger") } else { ("", "") };
             let title = if cut.is_group() { r.name.clone() } else { fmt::item_name(&r.name, &r.brand) };
             let id = group_id(spec, &mut groups, &r.key, &r.name, r.items);
             let discount = if r.discount.is_zero() { "–".to_string() } else { r.discount.format_inr() };
-            ListRow { d: discount.into(), e: share(r.margin_bps()).into(), ..row(id, title, sub, qty(r.net_qty(), r.metres), r.sales.format_inr(), r.profit().format_inr(), tag, kind) }
+            let mut item = row(id, title, sub, qty(r.net_qty(), r.metres), r.sales.format_inr(), "", tag, kind);
+            item.d = discount.into();
+            if spec.owner {
+                item.c = r.profit().format_inr().into();
+                item.e = share(r.margin_bps()).into();
+            }
+            item
         })
         .collect();
     v.groups = groups;
     let mut head = cut_columns(spec);
-    head.extend(["Unit", "Sold on bills", "Returned by customers", "At the price on the tag", "Discount", "Discount %", "Sales before GST", "Cost of goods", "Gross profit", "Margin %"].map(String::from));
+    head.extend(["Unit", "Sold on bills", "Returned by customers", "At the price on the tag", "Discount", "Discount %", "Sales before GST"].map(String::from));
+    if spec.owner {
+        head.extend(["Cost of goods", "Gross profit", "Margin %"].map(String::from));
+    }
     head.extend(parts.iter().map(|p| p.column("Sales before GST")));
     let mut csv = csv_line(&head.iter().map(String::as_str).collect::<Vec<_>>());
     for r in &rows {
@@ -3264,7 +3307,10 @@ fn sales_by_item(store: &Store, spec: &ReportSpec) -> ReportView {
         let unit = if r.is_services() { "" } else if r.metres { "metres" } else { "pieces" };
         let num = |p: Paise| p.format_inr().replace(['₹', ','], "");
         let bps = |b: Option<i64>| b.map(signed_pct).unwrap_or_default();
-        cells.extend([unit.to_string(), r.sold.to_string(), r.returned.to_string(), num(r.gross), num(r.discount), bps(r.discount_bps()), num(r.sales), num(r.cost), num(r.profit()), bps(r.margin_bps())]);
+        cells.extend([unit.to_string(), r.sold.to_string(), r.returned.to_string(), num(r.gross), num(r.discount), bps(r.discount_bps()), num(r.sales)]);
+        if spec.owner {
+            cells.extend([num(r.cost), num(r.profit()), bps(r.margin_bps())]);
+        }
         cells.extend(row_years(&r.key).into_iter().map(num));
         csv.push_str(&csv_line(&cells.iter().map(String::as_str).collect::<Vec<_>>()));
     }
@@ -3345,13 +3391,13 @@ fn bought_against_sold(store: &Store, spec: &ReportSpec) -> ReportView {
 
 /// Discount Watch's summary: the totals of all bills, or of one group's, after `lead`
 /// ("Discount Watch this month", "Brand Biba this month").
-fn discount_summary(lead: &str, all: &retail_store::reports::DiscountRow, open: &str) -> String {
+fn discount_summary(owner: bool, lead: &str, all: &retail_store::reports::DiscountRow, open: &str) -> String {
+    let profit = if owner { format!(", gross profit after discount {} (sales before GST less cost)", all.profit().format_inr()) } else { String::new() };
     format!(
-        "{lead}: sales at listed price {}, discount given {} ({}% of it), gross profit after discount {} (sales before GST less cost). {}. Cancelled bills are left out; returns are not discounts and show in Sales.{open}",
+        "{lead}: sales at listed price {}, discount given {} ({}% of it){profit}. {}. Cancelled bills are left out; returns are not discounts and show in Sales.{open}",
         all.gross.format_inr(),
         all.discount.format_inr(),
         pct(all.rate_bps()),
-        all.profit().format_inr(),
         fmt::plural(all.bills, "bill", "bills"),
     )
 }
@@ -3368,18 +3414,22 @@ fn discount_outcomes(store: &Store, spec: &ReportSpec) -> ReportView {
     let label = spec.label.as_str();
     let rows = store.discount_outcomes(spec.from, spec.to).unwrap_or_default();
     let mut v = ReportView::default();
-    let below = rows.iter().filter(|r| r.below_safe).count() as i64;
-    let unknown = rows.iter().filter(|r| r.safe_price.is_zero()).count() as i64;
+    let pricing = if spec.owner {
+        let below = rows.iter().filter(|r| r.below_safe).count();
+        let unknown = rows.iter().filter(|r| r.safe_price.is_zero()).count();
+        let unpriced = if unknown > 0 { format!(", {unknown} with no cost to judge by") } else { String::new() };
+        format!(", {below} below the safe price with the owner's approval{unpriced}")
+    } else {
+        String::new()
+    };
     let back = rows.iter().filter(|r| r.returned.is_positive()).count() as i64;
     let out = rows.iter().filter(|r| !r.on_hand.is_positive()).count() as i64;
     v.set_summary(if rows.is_empty() {
         format!("How discounts turned out {label}: no discounted lines yet. Lines discounted from now on are recorded with what was known when the discount was given.")
     } else {
         format!(
-            "How discounts turned out {label}: {}, {} below the safe price with the owner's approval{}. {} came back since; {} now sold out.",
+            "How discounts turned out {label}: {}{pricing}. {} came back since; {} now sold out.",
             fmt::plural(rows.len() as i64, "discounted line", "discounted lines"),
-            below,
-            if unknown > 0 { format!(", {unknown} with no cost to judge by") } else { String::new() },
             fmt::plural(back, "line", "lines"),
             fmt::plural(out, "item is", "items are")
         )
@@ -3393,7 +3443,9 @@ fn discount_outcomes(store: &Store, spec: &ReportSpec) -> ReportView {
         .map(|r| {
             let name = fmt::item_name(&r.name, &r.brand);
             let title = if r.detail.is_empty() { name } else { format!("{name} · {}", r.detail) };
-            let safe = if r.safe_price.is_zero() {
+            let safe = if !spec.owner {
+                String::new()
+            } else if r.safe_price.is_zero() {
                 "no cost known".to_string()
             } else if r.below_safe {
                 format!("below the safe price {}{}", r.safe_price.format_inr(), if r.approved_by.is_empty() { String::new() } else { format!(", approved by {}", r.approved_by) })
@@ -3409,7 +3461,7 @@ fn discount_outcomes(store: &Store, spec: &ReportSpec) -> ReportView {
             // What matters most first, as the screen cuts the line short; print shows it all.
             let sub = [safe, then, format!("{} each, listed {}", r.sold_each.format_inr(), r.listed.format_inr()), r.reason.clone(), r.bill.clone(), fmt::date_text(&r.date)].into_iter().filter(|x| !x.trim().is_empty()).collect::<Vec<_>>().join(" · ");
             let since = if r.on_hand.is_positive() { format!("{} sold, {} left", r.sold_since, r.on_hand) } else { format!("{} sold, sold out", r.sold_since) };
-            let (tag, kind) = if r.below_safe { ("Below safe price", "warning") } else { ("", "") };
+            let (tag, kind) = if spec.owner && r.below_safe { ("Below safe price", "warning") } else { ("", "") };
             row(0, title, sub, r.discount.format_inr(), if r.returned.is_positive() { r.returned.to_string() } else { "–".into() }, since, tag, kind)
         })
         .collect();
@@ -3435,7 +3487,7 @@ fn discount_by_cut(store: &Store, spec: &ReportSpec) -> ReportView {
     };
     let mut v = ReportView::default();
     let open = if spec.shows_groups() { format!(" Click {} to see its items.", crate::lists::a_or_an(&cut.name())) } else { String::new() };
-    v.set_summary(discount_summary(&cut_lead(spec), &all, &open));
+    v.set_summary(discount_summary(spec.owner, &cut_lead(spec), &all, &open));
     v.set_h_title(cut_heading(&cut, false));
     v.set_h_a("At listed price".into());
     v.set_h_b("Discount".into());
@@ -3464,12 +3516,18 @@ fn discount_by_cut(store: &Store, spec: &ReportSpec) -> ReportView {
         .collect();
     v.groups = groups;
     let mut head = cut_columns(spec);
-    head.extend(["Unit", "Quantity", "Bills", "At listed price", "Discount", "Discount %", "Sales before GST", "Cost of goods", "Profit after discount"].map(String::from));
+    head.extend(["Unit", "Quantity", "Bills", "At listed price", "Discount", "Discount %", "Sales before GST"].map(String::from));
+    if spec.owner {
+        head.extend(["Cost of goods", "Profit after discount"].map(String::from));
+    }
     let mut csv = csv_line(&head.iter().map(String::as_str).collect::<Vec<_>>());
     for r in &rows {
         let mut cells = cut_cells(spec, &r.label, &r.brand, &r.detail, r.items);
         let unit = if r.is_services() { "" } else if r.metres { "metres" } else { "pieces" };
-        cells.extend([unit.to_string(), r.qty.to_string(), r.bills.to_string(), r.gross.to_plain(), r.discount.to_plain(), pct(r.rate_bps()), r.taxable.to_plain(), r.cost.to_plain(), r.profit().to_plain()]);
+        cells.extend([unit.to_string(), r.qty.to_string(), r.bills.to_string(), r.gross.to_plain(), r.discount.to_plain(), pct(r.rate_bps()), r.taxable.to_plain()]);
+        if spec.owner {
+            cells.extend([r.cost.to_plain(), r.profit().to_plain()]);
+        }
         csv.push_str(&csv_line(&cells.iter().map(String::as_str).collect::<Vec<_>>()));
     }
     v.csv = Some(csv);
@@ -3480,13 +3538,13 @@ fn discount_by_cut(store: &Store, spec: &ReportSpec) -> ReportView {
 /// days before), the average bill, gross profit on this app's bills, the discount, and what
 /// came back.
 #[allow(clippy::too_many_arguments)]
-fn sales_kpis(total: Paise, bills: i64, profit: Paise, taxable: Paise, old_bills: i64, discount: Paise, back: Paise, before: Option<String>) -> Vec<Kpi> {
+fn sales_kpis(owner: bool, total: Paise, bills: i64, profit: Paise, taxable: Paise, old_bills: i64, discount: Paise, back: Paise, before: Option<String>) -> Vec<Kpi> {
     let mut k = vec![kpi("Sales", headline(total), dots(&[fmt::plural(bills, "bill", "bills"), before.unwrap_or_default()]))];
     if bills > 0 {
         k.push(kpi("Average bill", headline(Paise(retail_domain::money::div_round(total.0 as i128, bills as i128))), "with GST"));
     }
     // The old program kept no cost.
-    if old_bills < bills && taxable.0 > 0 {
+    if owner && old_bills < bills && taxable.0 > 0 {
         let margin = format!("{}% of sales before GST", signed_pct(retail_domain::money::div_round(profit.0 as i128 * 10_000, taxable.0 as i128)));
         let mine = if old_bills > 0 { "on this app's bills".to_string() } else { String::new() };
         let gp = kpi("Gross profit", headline(profit), dots(&[margin, mine]));
@@ -3519,10 +3577,12 @@ fn discount_kpis(store: &Store, spec: &ReportSpec) -> Vec<Kpi> {
         format!("{} of it; the rest from sales and price lists", share_of(f.counter.0, f.discount.0))
     };
     k.push(kpi("Typed at the counter", headline(f.counter), counter));
-    let profit = f.profit();
-    let margin = if f.taxable.0 > 0 { format!("{}% of sales before GST", signed_pct(div_round(profit.0 as i128 * 10_000, f.taxable.0 as i128))) } else { String::new() };
-    let p = kpi("Profit after discount", headline(profit), margin);
-    k.push(if profit.0 < 0 { warning(p) } else { p });
+    if spec.owner {
+        let profit = f.profit();
+        let margin = if f.taxable.0 > 0 { format!("{}% of sales before GST", signed_pct(div_round(profit.0 as i128 * 10_000, f.taxable.0 as i128))) } else { String::new() };
+        let p = kpi("Profit after discount", headline(profit), margin);
+        k.push(if profit.0 < 0 { warning(p) } else { p });
+    }
     if spec.budget {
         k.extend(crate::budget::kpi(store, spec.to.min(today()), spec.owner));
     }
@@ -3559,7 +3619,11 @@ fn discount_tops(store: &Store, spec: &ReportSpec) -> ReportView {
     v.set_h_b("Discount".into());
     v.set_h_d("% off".into());
     v.set_h_c("Profit after discount".into());
-    let mut csv = csv_line(&["Detail", "Group", "Items", "Bills", "At listed price", "Discount", "Discount %", "Sales before GST", "Cost of goods", "Profit after discount"]);
+    let mut head = vec!["Detail", "Group", "Items", "Bills", "At listed price", "Discount", "Discount %", "Sales before GST"];
+    if spec.owner {
+        head.extend(["Cost of goods", "Profit after discount"]);
+    }
+    let mut csv = csv_line(&head);
     for (cut, rows) in tops {
         // Groups with no value for the detail ("No sub-item", keyed "p:") say nothing about
         // it, and stitching and services are no items.
@@ -3593,7 +3657,10 @@ fn discount_tops(store: &Store, spec: &ReportSpec) -> ReportView {
         }
         // The spreadsheet has every group of each detail, not only the top ones.
         for r in &rows {
-            let cells = [cut.label(), r.label.clone(), r.items.to_string(), r.bills.to_string(), r.gross.to_plain(), r.discount.to_plain(), pct(r.rate_bps()), r.taxable.to_plain(), r.cost.to_plain(), r.profit().to_plain()];
+            let mut cells = vec![cut.label(), r.label.clone(), r.items.to_string(), r.bills.to_string(), r.gross.to_plain(), r.discount.to_plain(), pct(r.rate_bps()), r.taxable.to_plain()];
+            if spec.owner {
+                cells.extend([r.cost.to_plain(), r.profit().to_plain()]);
+            }
             csv.push_str(&csv_line(&cells.iter().map(String::as_str).collect::<Vec<_>>()));
         }
     }

@@ -2278,6 +2278,10 @@ fn run(c: &Shared) -> Vec<String> {
                     "the pack holds the read-me, the year summary, and 12 reports as PDF and CSV",
                     &mut f,
                 );
+                check(pack.files.iter().filter(|(n, _)| n.ends_with(".csv") || n.ends_with(".txt")).all(|(_, bytes)| {
+                    let text = String::from_utf8_lossy(bytes).to_lowercase();
+                    !text.contains("margin") && !text.contains("safe price")
+                }), "the accountant's year pack excludes margins and safe prices even when prepared by the owner", &mut f);
                 let read_me = file("00 Read me.txt");
                 check(
                     pack.all_ok() && !read_me.contains("PROBLEM") && read_me.contains(&format!("OK: Stock valuation at the end of {}: {} at cost", retail_store::clock::display_date(year_end), Paise::from_rupees(6_000).format_inr())),
@@ -2469,6 +2473,7 @@ fn run(c: &Shared) -> Vec<String> {
         check(app.get_page() != "bill", "the accountant cannot open New bill", &mut f);
         app.invoke_navigate("reports".into());
         check(app.get_page() == "reports", "the accountant opens Reports", &mut f);
+        accountant_pricing(c, &mut f);
         let refused = {
             let user = c.actor();
             c.store.borrow_mut().add_opening_balance(&user, "customer", 1, Paise::from_rupees(1), "").is_err()
@@ -5815,6 +5820,47 @@ fn people_pins(c: &Shared, f: &mut Vec<String>) {
     check(!a.get_rp_open() && row_of("Arjnu").is_none() && a.get_s_message().contains("Arjnu is removed"), &format!("removed, Arjnu is off the list ({})", a.get_s_message()), f);
 }
 
+/// Pricing stays private across the screen, report explanations, paper and spreadsheets.
+fn accountant_pricing(c: &Shared, f: &mut Vec<String>) {
+    use crate::admin::{build_report, doc_from, report_csv, screen_spec};
+    let ui = c.ui();
+    let a = ui.global::<crate::Admin>();
+    a.set_period(crate::admin::P_YEAR);
+    for (report, sub) in [(0, 0), (0, 1), (0, 5), (1, 0), (1, 2), (1, 3), (1, 4), (9, 0)] {
+        a.set_report(report);
+        report_switch(&a, report, sub);
+        a.set_r_outcomes(report == 1 && sub == 4);
+        a.set_r_act_view(0);
+        a.invoke_report_changed();
+        let spec = screen_spec(c);
+        let store = c.store.borrow();
+        let v = build_report(&store, &spec);
+        let doc = doc_from(&store, &spec, &v);
+        let help = crate::explain::explain(&store, &spec, &v);
+        let output = format!("{doc:?} {} {:?} {}", report_csv(&v), help.terms, help.about).to_lowercase();
+        let private = ["margin", "safe price", " floor ", "% of sales before gst", "profit after discount"];
+        check(!spec.owner && !private.iter().any(|term| output.contains(term))
+            && (report != 0 || sub == 0 || (a.get_r_h_e().is_empty() && a.get_r_h_c().is_empty() && !v.rows.is_empty()))
+            && (report != 1 || sub == 4 || v.rows.iter().all(|r| r.c.is_empty())),
+            &format!("accountant report {report}/{sub} omits owner pricing from all outputs"), f);
+    }
+    a.set_report(0);
+    sales_switch(&a, 0);
+    a.invoke_report_changed();
+    go(c, "vendors");
+    let p = ui.global::<People>();
+    let vendors = c.store.borrow().vendors("").unwrap_or_default();
+    if let Some(v) = vendors.first() {
+        p.invoke_open_vendor(v.id as i32);
+        check(p.get_vh_margin().is_empty() && p.get_vh_items().iter().all(|row| row.c.is_empty()),
+            "vendor history keeps margins private", f);
+        p.set_vh_open(false);
+    }
+    p.invoke_open_compare();
+    check(p.get_vc_rows().iter().all(|row| row.b.is_empty()), "vendor comparisons omit margins for the accountant", f);
+    p.set_vc_open(false);
+}
+
 /// An employee sees only counter work (Users and Access PRD §5, §7, §12): the menu and pages
 /// they can open, a report read refused by the store itself, their own bills on Home, and the
 /// owner's session back to normal after.
@@ -5876,6 +5922,15 @@ fn auto_lock(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
     b.invoke_scan(m.barcode.clone().into());
     let lines = |c: &Shared| c.bill_state.borrow().as_ref().map(|s| s.borrow().cart.lines.len()).unwrap_or(0);
     check(lines(c) == 1, "Kiran has one item on the bill", f);
+    for off in ["10%", "60%"] {
+        b.invoke_set_discount(0, off.into());
+        b.invoke_finish();
+        check(b.get_message() == "Owner approval required" && app.get_pin_title() == "Owner approval required"
+            && app.get_pin_open() && b.get_rows().iter().all(|r| !r.note.to_lowercase().contains("price")),
+            &format!("cashier gets the same neutral approval message at {off}"), f);
+        app.invoke_pin_cancelled();
+    }
+    b.invoke_set_discount(0, "".into());
     check(!crate::lock::check(c, Duration::from_secs(9 * 60)), "nine minutes without use: still open", f);
     app.set_pin_open(true);
     check(crate::lock::check(c, Duration::from_secs(10 * 60)), "ten minutes without use: the app locks itself", f);

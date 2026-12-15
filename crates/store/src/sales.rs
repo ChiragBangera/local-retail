@@ -835,6 +835,8 @@ pub fn discount_share(cart: &Cart) -> i64 {
     most
 }
 
+pub const APPROVAL_REQUIRED: &str = "Owner approval required";
+
 /// `hide_floor`: in an employee's session the safe price is not named (Users and Access PRD §7).
 /// `limit`: an employee's discount allowance and name (None for the owner).
 pub(crate) fn prepare_sale(conn: &Connection, cart: &Cart, co: &Checkout, hide_floor: bool, limit: Option<(i64, &str)>) -> StoreResult<PreparedSale> {
@@ -844,9 +846,14 @@ pub(crate) fn prepare_sale(conn: &Connection, cart: &Cart, co: &Checkout, hide_f
         match &co.stock_override {
             Some(o) if o.owner.is_owner() && !o.reason.trim().is_empty() => {}
             Some(o) if o.reason.trim().is_empty() => return invalid("Write why the owner approves this bill"),
+            // Give the same answer for a staff limit and a pricing exception, even
+            // when the cashier is supplied directly outside a counter session.
+            _ if (hide_floor || limit.is_some()) && (!low.is_empty() || over_discount.is_some()) => {
+                return Err(StoreError::NeedsApproval(APPROVAL_REQUIRED.into()));
+            }
             _ => {
                 let mut parts: Vec<String> = short.iter().map(|s| if s.on_hand.is_positive() { format!("{} has {} in stock, billing {}", s.name, s.on_hand, s.wanted) } else { format!("{} has none in stock, billing {}", s.name, s.wanted) }).collect();
-                parts.extend(low.iter().map(|l| if hide_floor { format!("{} at {} is below the safe price", l.name, l.selling) } else { format!("{} at {} is below the safe price {}", l.name, l.selling, l.floor) }));
+                parts.extend(low.iter().map(|l| format!("{} at {} is below the safe price {}", l.name, l.selling, l.floor)));
                 parts.extend(over.iter().map(|o| o.words()));
                 parts.extend(over_discount.iter().cloned());
                 return Err(StoreError::NeedsApproval(parts.join("; ")));

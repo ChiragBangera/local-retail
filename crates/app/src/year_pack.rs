@@ -99,6 +99,8 @@ pub fn specs(y: &Year) -> Vec<ReportSpec> {
     let name = format!("Financial year {}", y.label);
     let one = |report: i32, set: fn(&mut ReportSpec)| {
         let mut s = ReportSpec::new(report, y.from, y.to, &words, &name);
+        // This pack is for the accountant, including when an owner prepares it.
+        s.owner = false;
         set(&mut s);
         s
     };

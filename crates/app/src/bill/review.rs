@@ -100,7 +100,9 @@ fn quote(c: &Shared, st: &State, cart: &Cart) -> Result<Quote, String> {
 
 pub(super) fn pin(c: &Shared, st: &State, why: &str, qr: bool) {
     let s = st.clone();
-    let title = if why.is_empty() {
+    let title = if why == APPROVAL_REQUIRED {
+        why.to_string()
+    } else if why.is_empty() {
         "Owner approval".to_string()
     } else {
         format!("Owner approval: {why}")

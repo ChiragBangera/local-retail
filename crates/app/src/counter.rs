@@ -427,7 +427,7 @@ pub fn snapshot(cashier: String, b: &Bill, preview: Option<&retail_domain::sale:
                     price: row.price.to_string(),
                     amount: row.amount.to_string(),
                     // The owner view renders price warnings separately, even with a stock warning.
-                    note: if guidance.is_some_and(|m| m.below) && (row.note == "Price too low" || row.note.starts_with("Below safe price "))
+                    note: if guidance.is_some_and(|m| m.below) && row.note.starts_with("Below safe price ")
                     {
                         String::new()
                     } else {

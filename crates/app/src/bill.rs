@@ -13,7 +13,7 @@ use retail_domain::{Paise, Qty};
 use retail_store::StoreError;
 use retail_store::catalog::VariantInfo;
 use retail_store::parties::normalize_phone;
-use retail_store::sales::{Cart, CartCustomer, CartDiscount, CartLine, Checkout, FinalizedSale, OwnerOverride, new_client_key};
+use retail_store::sales::{APPROVAL_REQUIRED, Cart, CartCustomer, CartDiscount, CartLine, Checkout, FinalizedSale, OwnerOverride, new_client_key};
 use slint::{ComponentHandle, SharedString};
 
 use crate::ctx::go;
@@ -317,6 +317,10 @@ pub fn refresh(ctx: &Shared, st: &State) {
     let mut margins = Vec::new();
     let paired = crate::counter::paired(ctx);
     let owner = ctx.is_owner();
+    let over_allowance = !owner && retail_store::sales::has_hand_discount(&s.cart) && ctx.user().is_some_and(|user| {
+        let limit = store.allowances(&user).map(|a| a.discount_bps).unwrap_or(0);
+        retail_store::sales::discount_share(&s.cart) > limit
+    });
     // Scheduled sales on today: each line says its sale, or why a matching sale is not on it.
     let sales = if s.cart.is_empty() { vec![] } else { store.sales_on_bill(&s.cart).unwrap_or_default() };
     let mut rows = Vec::with_capacity(s.cart.lines.len());
@@ -353,6 +357,9 @@ pub fn refresh(ctx: &Shared, st: &State) {
         let short = l.variant_id.and_then(|v| shortfalls.iter().find(|x| x.variant_id == v));
         let below = guidance.filter(|m| discounted && m.below);
         has_low_price |= below.is_some();
+        // Keep the exception at bill level for staff. Flagging a particular line
+        // would disclose which item triggered a price check.
+        let below = below.filter(|_| owner);
         rows.push(BillRow {
             index: i as i32,
             name: name.into(),
@@ -367,9 +374,8 @@ pub fn refresh(ctx: &Shared, st: &State) {
                 // Only the reason: the banner under the list says the owner's PIN is needed.
                 (Some(x), _, _) if !x.on_hand.is_positive() => "None in stock".to_string(),
                 (Some(x), _, _) => format!("Only {} in stock", x.on_hand),
-                (None, Some(_), _) if !owner => "Price too low".to_string(),
                 (None, Some(b), _) => format!("Below safe price {}", b.floor.format_inr()),
-                (None, None, Some(sale)) if !owner && sale.note.contains("safe price") => format!("{}: not on this item at this price", sale.note.split(':').next().unwrap_or("The sale").trim_start_matches("Not in the ")),
+                (None, None, Some(sale)) if !owner && sale.note.contains("safe price") => "Offer unavailable".to_string(),
                 (None, None, Some(sale)) if !sale.note.is_empty() => sale.note.clone(),
                 _ => split,
             }
@@ -466,9 +472,11 @@ pub fn refresh(ctx: &Shared, st: &State) {
             b.set_inter_state(false);
         }
     }
-    if message.is_empty() && (!shortfalls.is_empty() || has_low_price) {
+    if message.is_empty() && (!shortfalls.is_empty() || has_low_price || over_allowance) {
         b.set_message_kind("warning".into());
-        message = if !shortfalls.is_empty() && has_low_price {
+        message = if !owner && (over_allowance || has_low_price) {
+            APPROVAL_REQUIRED.into()
+        } else if !shortfalls.is_empty() && has_low_price {
             "Short stock and below safe price · Owner approval needed".into()
         } else if !shortfalls.is_empty() {
             "Short stock · Owner approval needed".into()

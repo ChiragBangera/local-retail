@@ -435,7 +435,7 @@ fn discount_below_safe_price_needs_owner() {
     let kiran_id = s.add_cashier(&owner, "Kiran", "6082").unwrap();
     let kiran = s.sign_in_pin("6082").unwrap();
     let total = s.preview_sale(&ok).unwrap().totals.grand_total;
-    assert!(matches!(s.finalize_sale(&kiran, &ok, &cash(total)), Err(StoreError::NeedsApproval(m)) if m.contains("a discount of 10% is more than Kiran may give without the owner (0%)")));
+    assert!(matches!(s.finalize_sale(&kiran, &ok, &cash(total)), Err(StoreError::NeedsApproval(m)) if m == "Owner approval required"));
     let mut senior = retail_store::people::Allowances::SENIOR_STAFF;
     s.set_allowances(&owner, kiran_id, senior).unwrap();
     assert!(s.finalize_sale(&kiran, &ok, &cash(total)).is_err(), "5% is not enough for 10%");
@@ -453,7 +453,8 @@ fn discount_below_safe_price_needs_owner() {
     // At an employee's counter the owner is asked without the safe price being named
     // (Users and Access PRD §7, §15 Q6).
     s.set_counter_only(true);
-    assert!(matches!(s.finalize_sale(&owner, &low, &cash(total)), Err(StoreError::NeedsApproval(m)) if m.ends_with("below the safe price") && !m.contains("606")));
+    assert!(matches!(s.finalize_sale(&owner, &low, &cash(total)), Err(StoreError::NeedsApproval(m)) if m == "Owner approval required"));
+    assert!(matches!(s.finalize_sale(&kiran, &low, &cash(total)), Err(StoreError::NeedsApproval(m)) if m == "Owner approval required"));
     s.set_counter_only(false);
     let mut co = cash(total);
     co.stock_override = Some(OwnerOverride { owner: owner.clone(), reason: "Old stock, regular customer".into() });

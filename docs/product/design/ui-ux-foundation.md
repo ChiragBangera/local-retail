@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.21 |
+| Version | 0.22 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -228,6 +228,8 @@ Rules:
 - `Settings` is pinned at the bottom and does not contain ordinary daily tasks.
 - Role permissions hide irrelevant destinations and explain disabled actions
   when context matters.
+- Use “Owner approval required” for cashier discount exceptions. Keep the
+  reason and item-specific price guidance on owner screens.
 - Navigation depth is normally two levels and never exceeds three without a
   product review.
 - Back returns to the previous meaningful location and preserves list/search
@@ -343,6 +345,9 @@ Use for prebuilt operational, financial, GST, stock, and discount reports.
   defines each one.
 - Summary, exceptions, detail table, and definitions follow a stable order.
 - Print, Save PDF, and Export data are predictable commands.
+- Reserve margins and safe prices for owners. Omit restricted fields from
+  headings, cells, summaries, accessible labels, help and exports. Use the
+  accountant view for the year-end pack.
 - A chart must answer a named question and expose underlying values.
 
 ### 5.7 Settings
@@ -1174,6 +1179,7 @@ the PC.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-15 | 0.22 | Role-specific pricing details on bills and reports. |
 | 2026-12-15 | 0.21 | Review complete bills and preview discounts before an owner decision (§18.13). |
 | 2026-12-15 | 0.20 | Today and read-only receipts on Android (§18.12). |
 | 2026-12-15 | 0.19 | Aligned code entry (§18.2), live margins and held count (§18.11). |

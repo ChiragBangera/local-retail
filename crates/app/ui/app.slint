@@ -325,10 +325,10 @@ export component AppWindow inherits Window {
     if App.page != "loading" && App.page != "onboarding" && App.page != "signin": CrmDialogs { }
 
     if Bill.review-stage != "": Dialog {
-        title: Bill.review-stage == "choose" ? "Owner approval" : "Waiting for owner";
+        title: Bill.review-stage == "choose" ? "Owner approval required" : "Waiting for owner";
         dialog-width: 480px;
         close => { Bill.review("cancel"); }
-        if Bill.review-stage == "choose": Muted {
+        if Bill.review-stage == "choose" && Bill.review-message != "Owner approval required": Muted {
             text: Bill.review-message;
             max-height: 180px;
             overflow: elide;

@@ -194,6 +194,11 @@ pub fn give_back(ctx: &Shared) {
 /// sees what the last one had open.
 fn close_windows(ctx: &Shared) {
     let ui = ctx.ui();
+    // Page-local dialogs may contain pricing details from the previous session.
+    ui.global::<Admin>().set_ex_open(false);
+    let people = ui.global::<crate::People>();
+    people.set_vh_open(false);
+    people.set_vc_open(false);
     let u = ui.global::<crate::Upi>();
     for set in [
         crate::Upi::set_bank_open,
