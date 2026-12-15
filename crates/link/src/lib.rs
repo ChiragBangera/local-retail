@@ -309,6 +309,10 @@ fn one_time_code() -> Result<String, LinkError> {
 /// payment identifiers, database IDs or editable fields cross this boundary.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LiveBill {
+    #[serde(default)]
+    pub held: i32,
+    #[serde(default)]
+    pub margin: String,
     pub state: String,
     pub cashier: String,
     pub customer: String,
@@ -320,6 +324,16 @@ pub struct LiveBill {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LiveLine {
+    #[serde(default)]
+    pub selling: String,
+    #[serde(default)]
+    pub floor: String,
+    #[serde(default)]
+    pub margin: String,
+    #[serde(default)]
+    pub below: bool,
+    #[serde(default)]
+    pub service: bool,
     pub name: String,
     pub detail: String,
     pub qty: String,
@@ -769,8 +783,8 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(100), phone.next_bill()).await.is_err());
         assert!(matches!(Phone::connect(&invite, "Other", Net::LocalOnly).await, Err(LinkError::Refused(_))));
         assert!(matches!(shop.ask("Test", "Test").await, Err(LinkError::NoPhone)));
-        let line = LiveLine { name: "Cotton kurti".into(), detail: "Blue".into(), qty: "2".into(), price: "₹500".into(), discount: "10%".into(), amount: "₹900".into(), note: "".into() };
-        let bill = LiveBill { lines: vec![line; 600], state: "Live".into(), ..Default::default() };
+        let line = LiveLine { selling: "₹450".into(), floor: "₹460".into(), margin: "8%".into(), below: true, service: false, name: "Cotton kurti".into(), detail: "Blue".into(), qty: "2".into(), price: "₹500".into(), discount: "10%".into(), amount: "₹900".into(), note: "".into() };
+        let bill = LiveBill { held: 1, margin: "8%".into(), lines: vec![line; 600], state: "Live".into(), ..Default::default() };
         for next in [bill, LiveBill::default()] {
             shop.publish(next.clone());
             let received = tokio::time::timeout(Duration::from_secs(5), phone.next_bill()).await.unwrap().unwrap();
@@ -838,8 +852,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_phone_with_the_code_connects_pings_and_answers() {
         let (shop, mut events) = Shop::start("Demo Silks", Net::LocalOnly, false).await.unwrap();
-        let invite = shop.invite().await;
+        let mut invite = shop.invite().await;
         assert!(invite.addr.ip_addrs().next().is_some(), "the PC's own addresses are in the invitation");
+        // Use loopback so a host with a public IPv6 address still exercises the local route.
+        let port = shop.endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4()).unwrap().port();
+        invite.addr = EndpointAddr::new(invite.addr.id).with_ip_addr(([127, 0, 0, 1], port).into());
 
         let mut wrong = invite.clone();
         wrong.code = "not-the-code".into();

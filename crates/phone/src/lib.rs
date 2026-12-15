@@ -93,6 +93,11 @@ impl From<retail_link::Route> for Path {
 
 #[derive(uniffi::Record)]
 pub struct CounterLine {
+    pub selling: String,
+    pub floor: String,
+    pub margin: String,
+    pub below: bool,
+    pub service: bool,
     pub name: String,
     pub detail: String,
     pub qty: String,
@@ -110,6 +115,8 @@ pub struct SummaryRow {
 
 #[derive(uniffi::Record)]
 pub struct CounterBill {
+    pub held: i32,
+    pub margin: String,
     pub state: String,
     pub cashier: String,
     pub customer: String,
@@ -167,10 +174,13 @@ impl ShopLink {
         Ok(CounterBill {
             state: b.state,
             cashier: b.cashier,
+            held: b.held,
+            margin: b.margin,
             customer: b.customer,
             items: b.items,
             total: b.total,
             lines: b.lines.into_iter().map(|l| CounterLine {
+                selling: l.selling, floor: l.floor, margin: l.margin, below: l.below, service: l.service,
                 name: l.name, detail: l.detail, qty: l.qty, price: l.price,
                 discount: l.discount, amount: l.amount, note: l.note,
             }).collect(),

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use retail_link::{CounterKeys, Event, LiveBill, LiveLine, Shop};
+use retail_store::sales::SaleMargin;
 use slint::{ComponentHandle, Model};
 use tokio::sync::oneshot;
 
@@ -57,9 +58,13 @@ pub fn refresh(c: &Shared) {
     let ui = c.ui();
     let p = ui.global::<Phones>();
     let rows = c.store.borrow().paired_phones().unwrap_or_default();
-    let available = c.store.borrow().people().unwrap_or_default().iter().any(|u| {
-        u.active && u.user.is_owner() && !u.must_change_pin && !rows.iter().any(|r| r.owner_id == u.user.id)
-    });
+    let available = c
+        .store
+        .borrow()
+        .people()
+        .unwrap_or_default()
+        .iter()
+        .any(|u| u.active && u.user.is_owner() && !u.must_change_pin && !rows.iter().any(|r| r.owner_id == u.user.id));
     p.set_can_add(available);
     let mut sessions = c.counter.borrow_mut();
     sessions.retain(|s| s.owner.is_none_or(|id| rows.iter().any(|r| r.owner_id == id)));
@@ -342,16 +347,22 @@ fn send(c: &Shared, bill: LiveBill) {
     }
 }
 
-pub fn publish(c: &Shared, b: &Bill, preview: Option<&retail_domain::sale::SaleResult>) {
-    if c.counter.borrow().is_empty() {
-        return;
-    }
-    let Some(user) = c.user() else { return };
-    send(c, snapshot(user.name, b, preview));
+pub fn paired(c: &Shared) -> bool {
+    c.counter.borrow().iter().any(|s| s.owner.is_some())
 }
 
-pub fn snapshot(cashier: String, b: &Bill, preview: Option<&retail_domain::sale::SaleResult>) -> LiveBill {
+fn percent(value: Option<i64>) -> String {
+    value.map(|n| format!("{}%", crate::admin::signed_pct(n))).unwrap_or_default()
+}
+
+pub fn publish(c: &Shared, b: &Bill, preview: Option<&retail_domain::sale::SaleResult>, margins: &[Option<SaleMargin>]) {
+    let Some(user) = c.user() else { return };
+    send(c, snapshot(user.name, b, preview, margins));
+}
+
+pub fn snapshot(cashier: String, b: &Bill, preview: Option<&retail_domain::sale::SaleResult>, margins: &[Option<SaleMargin>]) -> LiveBill {
     let mut bill = LiveBill {
+        held: b.get_held_count(),
         cashier,
         ..Default::default()
     };
@@ -366,21 +377,38 @@ pub fn snapshot(cashier: String, b: &Bill, preview: Option<&retail_domain::sale:
         if b.get_has_customer() || b.get_walk_in() {
             bill.customer = b.get_customer_label().to_string();
         }
+        let aligned = margins.len() == sale.lines.len();
+        if aligned {
+            bill.margin = percent(SaleMargin::combined_bps(margins));
+        }
         bill.items = b.get_item_count().to_string();
         bill.total = b.get_total().to_string();
         bill.lines = b
             .get_rows()
             .iter()
             .zip(&sale.lines)
-            .map(|(row, line)| {
+            .enumerate()
+            .map(|(i, (row, line))| {
+                let guidance = if aligned { margins[i] } else { None };
                 let off = line.total_discount();
                 LiveLine {
+                    selling: guidance.map(|m| m.selling.format_inr()).unwrap_or_default(),
+                    floor: guidance.map(|m| m.floor.format_inr()).unwrap_or_default(),
+                    margin: percent(guidance.and_then(|m| m.margin_bps())),
+                    below: guidance.is_some_and(|m| m.below),
+                    service: row.service,
                     name: row.name.to_string(),
                     detail: row.detail.to_string(),
                     qty: row.qty.to_string(),
                     price: row.price.to_string(),
                     amount: row.amount.to_string(),
-                    note: row.note.to_string(),
+                    // The owner view renders price warnings separately, even with a stock warning.
+                    note: if guidance.is_some_and(|m| m.below) && (row.note == "Price too low" || row.note.starts_with("Below safe price "))
+                    {
+                        String::new()
+                    } else {
+                        row.note.to_string()
+                    },
                     discount: if off.is_zero() { String::new() } else { off.format_inr() },
                 }
             })

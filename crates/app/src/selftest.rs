@@ -1296,19 +1296,25 @@ fn run(c: &Shared) -> Vec<String> {
     {
         let cart = c.bill_state.borrow().as_ref().unwrap().borrow().cart.clone();
         let sale = c.store.borrow().preview_sale(&cart).unwrap();
-        let live = crate::counter::snapshot(c.actor().name, &b, Some(&sale));
+        let policy = c.store.borrow().sale_pricing().unwrap();
+        let cost = c.store.borrow().variant(m.variant_id).unwrap().unit_cost;
+        let price = policy.line(&cart.lines[0], &sale.lines[0], cost).unwrap();
+        let live = crate::counter::snapshot(c.actor().name, &b, Some(&sale), &[Some(price)]);
+        check(live.lines[0].selling == "₹854.10" && live.lines[0].floor == price.floor.format_inr()
+            && !live.margin.is_empty() && live.margin == live.lines[0].margin,
+            "the owner sees the per-piece price and margin after discount", &mut f);
         check(live.state == "Live" && live.total == b.get_total().as_str()
             && live.lines.len() == 1 && live.lines[0].qty == "2"
             && live.lines[0].discount == sale.totals.discount.format_inr()
             && live.lines[0].amount == sale.lines[0].net.format_inr(),
             "the phone sees the same two pieces, discount and amount as the till", &mut f);
-        let invalid = crate::counter::snapshot(c.actor().name, &b, None);
+        let invalid = crate::counter::snapshot(c.actor().name, &b, None, &[]);
         check(invalid.total.is_empty() && invalid.lines.is_empty(), "an invalid preview never sends the previous total", &mut f);
     }
     check(b.get_change_text().contains("₹292"), "change shown for cash given (₹2000 − ₹1,708)", &mut f);
     b.invoke_finish();
     check(b.get_finished(), "bill finished", &mut f);
-    let saved = crate::counter::snapshot(c.actor().name, &b, None);
+    let saved = crate::counter::snapshot(c.actor().name, &b, None, &[]);
     check(saved.state == "Saved" && saved.total == b.get_done_total().as_str() && saved.lines.is_empty(),
         "the saved bill replaces the live draft on the phone", &mut f);
     check(c.store.borrow().variant(m.variant_id).map(|v| v.on_hand).ok() == Some(Qty::units(3)), "stock went down by 2", &mut f);

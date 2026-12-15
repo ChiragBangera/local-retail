@@ -1514,7 +1514,7 @@ pub fn report_title(spec: &ReportSpec, view: &ReportView) -> String {
 }
 
 /// A share in hundredths of a percent as a percent, below zero too: "28.1", "-4.25".
-fn signed_pct(bps: i64) -> String {
+pub(crate) fn signed_pct(bps: i64) -> String {
     if bps < 0 { format!("-{}", pct(-bps)) } else { pct(bps) }
 }
 

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.18 |
+| Version | 0.19 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1066,7 +1066,9 @@ Touch controls keep Android sizing and a bounded ripple when pressed.
 - The main action uses the product accent. Secondary buttons have a neutral
   outline. Use soft tints for icons and pair status colours with words.
 - Pairing offers Scan QR code, Paste code and Enter code. Read the clipboard
-  only when the owner requests a paste.
+  only when the owner requests a paste. Align both primary and secondary
+  actions to the same edges. Open manual entry in a dialog with an aligned
+  full-width field and Connect button. Show validation beside the field.
 - The activity list shows each answer in words alongside the request and time.
   Only the connection measurement needs a separate panel.
 
@@ -1139,10 +1141,19 @@ asks for confirmation and returns to scanning. In Settings → Phones, show the
 device, owner and connection state together. Remove requires the owner PIN.
 Keep the till’s current draft, focus and payment inputs intact on reconnect.
 
+### 18.11 Counter details
+
+Breakdown and Margins open one at a time. Keep the current items and amount
+visible. A low price gets a written warning even with margins closed. Line
+figures share a right edge. Use a dash for an unavailable percentage. Show
+the held count beside the cashier only when there are held bills. Their items
+and totals stay out of the current bill.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-15 | 0.19 | Aligned code entry (§18.2), live margins and held count (§18.11). |
 | 2026-12-15 | 0.18 | Remembered phones (§18.10). Reconnect on Android and remove access on the PC. |
 | 2026-12-15 | 0.17 | Live counter (§18.9). Show the itemised bill first and put details behind one tap. |
 | 2026-12-15 | 0.16 | Design trial for review. Flatter phone controls, direct code entry, labelled activity, visible desktop navigation overflow, a highlighted amount due and shared table headers. |

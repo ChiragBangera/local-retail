@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,9 +36,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -109,11 +112,13 @@ private fun Centered(content: @Composable () -> Unit) {
     ) { content() }
 }
 
+private enum class Detail { Breakdown, Margins }
+
 @Composable
 private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: () -> Unit) {
     val c = colours
     val type = MaterialTheme.typography
-    var details by remember(bill.state) { mutableStateOf(false) }
+    var details by remember(bill.state) { mutableStateOf<Detail?>(null) }
     LazyColumn(
         Modifier.fillMaxSize().systemBarsPadding(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
@@ -122,7 +127,8 @@ private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text(if (demo) "Demo counter" else "Counter", style = type.headlineSmall, modifier = Modifier.semantics { heading() })
-                    if (bill.cashier.isNotBlank()) Text(bill.cashier, style = type.bodyMedium, color = c.textSecondary)
+                    val cashier = if (bill.held > 0) "${bill.cashier} · ${bill.held} held" else bill.cashier
+                    if (cashier.isNotBlank()) Text(cashier, style = type.bodyMedium, color = c.textSecondary)
                 }
                 ActionIcon(onLeave, R.drawable.ic_log_out, "Disconnect", c.surface, c.textPrimary, size = 48.dp)
             }
@@ -159,22 +165,32 @@ private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: 
                     }
                     Text(bill.total, style = type.displaySmall.merge(Figures), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     if (bill.customer.isNotBlank()) Text(bill.customer, style = type.bodyLarge)
-                    TextButton(onClick = { details = !details }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (details) "Hide breakdown" else "Breakdown", style = type.labelLarge)
-                    }
-                    if (details) {
-                        bill.summary.forEach { row ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(row.label, Modifier.weight(1f), style = type.bodyMedium)
-                                Text(row.amount, style = type.bodyMedium.merge(Figures))
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (section in Detail.entries) {
+                            val active = details == section
+                            TextButton(
+                                onClick = { details = if (active) null else section },
+                                modifier = Modifier.weight(1f).semantics { selected = active },
+                                shape = MaterialTheme.shapes.small,
+                                colors = ButtonDefaults.textButtonColors(containerColor = if (active) c.surface else Color.Transparent),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                            ) {
+                                Text(if (section == Detail.Breakdown) "Breakdown" else "Margins",
+                                    style = type.labelLarge, textAlign = TextAlign.Center)
                             }
                         }
+                    }
+                    when (details) {
+                        Detail.Breakdown -> bill.summary.forEach { row -> AmountRow(row.label, row.amount) }
+                        Detail.Margins -> AmountRow("Bill margin", bill.margin.ifBlank { "—" })
+                        null -> Unit
                     }
                 }
                 Text("Items · ${bill.items}", style = type.titleMedium, modifier = Modifier.padding(vertical = 16.dp).semantics { heading() })
             }
             itemsIndexed(bill.lines) { i, line ->
-                Line(line)
+                Line(line, details == Detail.Margins)
                 if (i != bill.lines.lastIndex) HorizontalDivider(color = c.border)
             }
         }
@@ -182,7 +198,16 @@ private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: 
 }
 
 @Composable
-private fun Line(line: CounterLine) {
+private fun AmountRow(label: String, amount: String, colour: Color = colours.textPrimary) {
+    val style = MaterialTheme.typography.bodyMedium
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, Modifier.weight(1f), style = style, color = colours.textSecondary)
+        Text(amount, style = style.merge(Figures), color = colour, textAlign = TextAlign.End)
+    }
+}
+
+@Composable
+private fun Line(line: CounterLine, margins: Boolean) {
     val c = colours
     val type = MaterialTheme.typography
     Column(Modifier.fillMaxWidth().background(c.surface).padding(16.dp).semantics(mergeDescendants = true) {}) {
@@ -195,5 +220,18 @@ private fun Line(line: CounterLine) {
         }
         if (line.discount.isNotBlank()) Text("${line.discount} off", color = c.success, style = type.bodyMedium)
         if (line.note.isNotBlank()) Text(line.note, color = c.warning, style = type.bodyMedium)
+        if (line.below) Text("Below safe price", color = c.warning, style = type.bodyMedium)
+        if (margins) {
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.border)
+            when {
+                line.service -> AmountRow("Service margin", "—")
+                line.floor.isBlank() -> Text("Cost unavailable", color = c.textSecondary, style = type.bodyMedium)
+                else -> {
+                    AmountRow("Per unit", line.selling)
+                    AmountRow("Safe price", line.floor)
+                    AmountRow("Margin", line.margin.ifBlank { "—" }, if (line.below) c.warning else c.textPrimary)
+                }
+            }
+        }
     }
 }

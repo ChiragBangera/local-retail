@@ -536,3 +536,38 @@ fn an_order_ready_for_today_counts_as_due_today() {
     assert_eq!(s.tailoring_orders(OrderFilter::DueToday, "").unwrap().len() as i64, day.tailoring_due_today + day.tailoring_ready_today);
     assert!(s.tailoring_orders(OrderFilter::Overdue, "").unwrap().is_empty());
 }
+
+#[test]
+fn owner_margins_follow_the_actual_discounted_preview_and_approval_floor() {
+    use retail_store::sales::SaleMargin;
+    let (mut s, owner) = setup();
+    let ids = tshirt(&mut s, &owner);
+    s.post_opening_stock(&owner, ids[0], Qty::units(5), rs(520)).unwrap();
+    let mut cart = Cart { lines: vec![cart_line(&s, ids[0], 2, CartDiscount::None)], ..Default::default() };
+    let policy = s.sale_pricing().unwrap();
+    let line = |cart: &Cart| {
+        let sale = s.preview_sale(cart).unwrap();
+        policy.line(&cart.lines[0], &sale.lines[0], rs(520)).unwrap()
+    };
+    let full = line(&cart);
+    assert_eq!((full.selling, full.floor, full.below), (rs(799), Paise(60_667), false));
+    cart.bill_discount = rs(758).0;
+    let loss = line(&cart);
+    assert_eq!((loss.selling, loss.margin_bps(), loss.below), (rs(420), Some(-3000), true));
+    assert_eq!(loss.floor, s.below_floor(&cart).unwrap()[0].floor);
+    assert_eq!(SaleMargin::combined_bps(&[Some(full), Some(loss)]), Some(1042));
+    assert_eq!(SaleMargin::combined_bps(&[Some(full),None]), None);
+    let result = s.preview_sale(&cart).unwrap();
+    assert!(policy.line(&cart.lines[0], &result.lines[0], Paise::ZERO).is_none());
+    cart.lines[0].is_service = true;
+    assert!(policy.line(&cart.lines[0], &result.lines[0], rs(520)).is_none());
+    cart.lines[0].is_service = false;
+    cart.bill_discount = 0;
+    cart.lines[0].qty = 1500;
+    cart.lines[0].unit_price = rs(630).0;
+    s.set_setting("pricing.allowance_paise", "2000").unwrap();
+    let preview = s.preview_sale(&cart).unwrap();
+    let margin = s.sale_pricing().unwrap().line(&cart.lines[0], &preview.lines[0], rs(520)).unwrap();
+    assert_eq!((margin.floor, margin.margin_bps(), margin.below), (rs(630), Some(1000), false));
+    assert_healthy(&s);
+}

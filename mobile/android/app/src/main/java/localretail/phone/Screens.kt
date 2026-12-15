@@ -9,11 +9,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -36,12 +34,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -51,6 +49,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -90,6 +90,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import localretail.core.Path
@@ -105,6 +107,7 @@ import localretail.phone.ui.colours
 @Composable
 fun OwnerApp(model: LinkModel) {
     val state by model.state.collectAsStateWithLifecycle()
+    var enteringCode by rememberSaveable(state.step) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(colours.canvas)) {
         AnimatedContent(
             targetState = state.step,
@@ -113,7 +116,7 @@ fun OwnerApp(model: LinkModel) {
         ) { step ->
             when (step) {
                 Step.Saved -> SavedScreen(state.notice, state.removing, model::reconnect, model::forget)
-                Step.Start -> StartScreen(state.badCode, onEdit = model::clearCodeError, onScan = model::scan, onCode = model::useCode)
+                Step.Start -> StartScreen(onEnter = { enteringCode = true }, onScan = model::scan, onCode = model::useCode)
                 Step.Scan -> {
                     BackHandler(onBack = model::closeScan)
                     ScanScreen(onCode = model::useCode, onClose = model::closeScan)
@@ -132,6 +135,14 @@ fun OwnerApp(model: LinkModel) {
                     LostScreen(state.ended, state.check == null, onTryAgain = model::tryAgain, onNewCode = model::startOver)
                 }
             }
+        }
+        if (state.step == Step.Start && (enteringCode || state.badCode)) {
+            ShopCodeDialog(
+                badCode = state.badCode,
+                onEdit = { enteringCode = true; model.clearCodeError() },
+                onDismiss = { enteringCode = false; model.clearCodeError() },
+                onCode = model::useCode,
+            )
         }
         QuestionSheet(state.question, state.answering, onAnswer = model::answer)
     }
@@ -185,9 +196,7 @@ private fun SavedScreen(notice: String, removing: Boolean, onConnect: () -> Unit
 }
 
 @Composable
-private fun StartScreen(badCode: Boolean, onEdit: () -> Unit, onScan: () -> Unit, onCode: (String) -> Unit) {
-    var code by remember { mutableStateOf("") }
-    var typing by rememberSaveable { mutableStateOf(false) }
+private fun StartScreen(onEnter: () -> Unit, onScan: () -> Unit, onCode: (String) -> Unit) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     FullPage(
@@ -207,54 +216,74 @@ private fun StartScreen(badCode: Boolean, onEdit: () -> Unit, onScan: () -> Unit
             onClick = {
                 scope.launch {
                     val pasted = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim()
-                    if (pasted.isNullOrEmpty()) {
-                        typing = true
-                    } else {
-                        onCode(pasted)
-                    }
+                    if (pasted.isNullOrEmpty()) onEnter() else onCode(pasted)
                 }
             },
             color = colours.surface,
             contentColor = colours.textPrimary,
             modifier = Modifier.fillMaxWidth(),
             icon = R.drawable.ic_clipboard_paste,
-            height = 56.dp,
         ) { Text("Paste code") }
-        if (!typing && !badCode) {
-            TextButton(onClick = { typing = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Enter code", style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = onEnter, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("Enter code", style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun ShopCodeDialog(badCode: Boolean, onEdit: () -> Unit, onDismiss: () -> Unit, onCode: (String) -> Unit) {
+    // Keep the invitation out of Android saved state. Dismissal drops the draft.
+    var code by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    val c = colours
+    val submit = { if (code.isNotBlank()) onCode(code) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 420.dp).fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = c.surfaceRaised,
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Shop code", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                    IconButton(onClick = onDismiss) {
+                        Icon(painterResource(R.drawable.ic_x), "Close", tint = c.textSecondary)
+                    }
+                }
+                Column(Modifier.padding(horizontal = 24.dp)) {
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = {
+                            code = it
+                            if (badCode) onEdit()
+                        },
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Shop code" },
+                        placeholder = { Text("LR1.…") },
+                        singleLine = true,
+                        isError = badCode,
+                        shape = MaterialTheme.shapes.medium,
+                        colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = c.surface, focusedContainerColor = c.surface),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { submit() }),
+                        textStyle = MaterialTheme.typography.bodyLarge.merge(Figures),
+                    )
+                    if (badCode) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Not a shop code", style = MaterialTheme.typography.bodyMedium, color = c.danger,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    ActionButton(submit, c.accent, c.onAccent, Modifier.fillMaxWidth(), height = 56.dp, enabled = code.isNotBlank()) {
+                        Text("Connect")
+                    }
+                }
             }
         }
-        AnimatedVisibility(badCode, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            StatusLabel(R.drawable.ic_circle_alert, "Not a shop code", colours.dangerSoft, colours.danger, Modifier.padding(top = 16.dp).semantics { liveRegion = LiveRegionMode.Polite })
-        }
-        AnimatedVisibility(typing || badCode, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Row(Modifier.fillMaxWidth().padding(top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                val input = remember { FocusRequester() }
-                LaunchedEffect(typing) { if (typing) input.requestFocus() }
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = {
-                        code = it
-                        if (badCode) {
-                            typing = true
-                            onEdit()
-                        }
-                    },
-                    placeholder = { Text("LR1.…") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                    label = { Text("Shop code") },
-                    colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = colours.surface, focusedContainerColor = colours.surface),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { if (code.isNotBlank()) onCode(code) }),
-                    textStyle = MaterialTheme.typography.bodyLarge.merge(Figures),
-                    modifier = Modifier.weight(1f).focusRequester(input),
-                )
-                Spacer(Modifier.width(12.dp))
-                ActionIcon({ onCode(code) }, R.drawable.ic_check, "Connect", colours.accent, colours.onAccent, enabled = code.isNotBlank())
-            }
-        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
     }
 }
 
@@ -264,7 +293,7 @@ private fun StartScreen(badCode: Boolean, onEdit: () -> Unit, onScan: () -> Unit
  */
 @Composable
 private fun FullPage(top: @Composable () -> Unit, bottom: @Composable () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+    BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
         val height = maxHeight
         Column(
             Modifier.verticalScroll(rememberScrollState()).heightIn(min = height).padding(horizontal = 28.dp, vertical = 24.dp),

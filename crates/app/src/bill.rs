@@ -301,7 +301,11 @@ pub fn refresh(ctx: &Shared, st: &State) {
     let store = ctx.store.borrow();
     let shortfalls = store.stock_shortfalls(&s.cart).unwrap_or_default();
     let preview = if s.cart.is_empty() { None } else { Some(store.preview_sale(&s.cart)) };
-    let low = if matches!(preview, Some(Ok(_))) { store.below_floor(&s.cart).unwrap_or_default() } else { vec![] };
+    let sale = preview.as_ref().and_then(|result| result.as_ref().ok());
+    let pricing = sale.and_then(|_| store.sale_pricing().ok());
+    let mut has_low_price = false;
+    let mut margins = Vec::new();
+    let paired = crate::counter::paired(ctx);
     let owner = ctx.is_owner();
     // Scheduled sales on today: each line says its sale, or why a matching sale is not on it.
     let sales = if s.cart.is_empty() { vec![] } else { store.sales_on_bill(&s.cart).unwrap_or_default() };
@@ -310,7 +314,15 @@ pub fn refresh(ctx: &Shared, st: &State) {
         // A size at two prices says how many pieces are at each, "3 at ₹949 · 6 at ₹1,299"
         // (PRD §28; the user, 2026-12-06), in the chip under the item when nothing else is.
         let mut split = String::new();
-        let (name, detail) = match l.variant_id.and_then(|v| store.variant(v).ok()) {
+        let variant = l.variant_id.and_then(|v| store.variant(v).ok());
+        let result = sale.and_then(|p| p.lines.get(i));
+        let discounted = result.is_some_and(|r| !r.total_discount().is_zero());
+        let guidance = match (&pricing, result, &variant) {
+            (Some(policy), Some(r), Some(v)) if paired || discounted => policy.line(l, r, v.unit_cost),
+            _ => None,
+        };
+        if paired { margins.push(guidance); }
+        let (name, detail) = match variant {
             Some(v) => {
                 let mut d = Vec::new();
                 if !v.size.is_empty() {
@@ -327,12 +339,10 @@ pub fn refresh(ctx: &Shared, st: &State) {
             }
             None => (l.description.clone(), if l.is_service { "Stitching service".into() } else { String::new() }),
         };
-        let net = match &preview {
-            Some(Ok(p)) => p.lines.get(i).map(|r| r.net).unwrap_or_default(),
-            _ => Qty(l.qty).times(Paise(l.unit_price)),
-        };
+        let net = result.map(|r| r.net).unwrap_or_else(|| Qty(l.qty).times(Paise(l.unit_price)));
         let short = l.variant_id.and_then(|v| shortfalls.iter().find(|x| x.variant_id == v));
-        let below = low.iter().find(|b| b.line == i);
+        let below = guidance.filter(|m| discounted && m.below);
+        has_low_price |= below.is_some();
         rows.push(BillRow {
             index: i as i32,
             name: name.into(),
@@ -446,9 +456,9 @@ pub fn refresh(ctx: &Shared, st: &State) {
             b.set_inter_state(false);
         }
     }
-    if message.is_empty() && (!shortfalls.is_empty() || !low.is_empty()) {
+    if message.is_empty() && (!shortfalls.is_empty() || has_low_price) {
         b.set_message_kind("warning".into());
-        message = if !shortfalls.is_empty() && !low.is_empty() {
+        message = if !shortfalls.is_empty() && has_low_price {
             "Some items are not in stock, and a discount goes below the safe price. Finishing the bill will ask for the owner's PIN.".into()
         } else if !shortfalls.is_empty() {
             "Some items are not in stock. Finishing the bill will ask for the owner's PIN.".into()
@@ -488,7 +498,7 @@ pub fn refresh(ctx: &Shared, st: &State) {
     } else {
         bill_customer(ctx, st).and_then(|id| ctx.store.borrow().open_credits(Some(id)).ok()).unwrap_or_default().into_iter().filter(|c| !s.cart.credits.contains(&c.id)).collect()
     };
-    crate::counter::publish(ctx, &b, preview.as_ref().and_then(|result| result.as_ref().ok()));
+    if paired { crate::counter::publish(ctx, &b, sale, &margins); }
     b.set_customer_credit(if theirs.is_empty() {
         "".into()
     } else {

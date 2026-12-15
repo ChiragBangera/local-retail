@@ -135,37 +135,72 @@ pub struct BelowFloor {
     pub selling: Paise,
 }
 
-/// Lines with a discount that takes the price under the routine floor.
+/// One pricing policy for both the sale check and the owner's live preview.
+pub struct SalePricing {
+    scheme: retail_domain::gst::GstScheme,
+    minimum: i64,
+    allowance: Paise,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SaleMargin {
+    pub selling: Paise,
+    pub floor: Paise,
+    pub below: bool,
+    kept: Paise,
+    contribution: Paise,
+}
+
+impl SaleMargin {
+    pub fn margin_bps(&self) -> Option<i64> {
+        Self::combined_bps(&[Some(*self)])
+    }
+
+    /// Weight by actual revenue. An incomplete basket never gets a partial margin.
+    pub fn combined_bps(lines: &[Option<Self>]) -> Option<i64> {
+        let mut kept = 0i128;
+        let mut contribution = 0i128;
+        for line in lines {
+            let value = line.as_ref()?;
+            kept += value.kept.0 as i128;
+            contribution += value.contribution.0 as i128;
+        }
+        (kept > 0).then(|| retail_domain::money::div_round(contribution * 10_000, kept))
+    }
+}
+
+impl SalePricing {
+    fn load(conn: &Connection) -> StoreResult<Self> {
+        let (minimum, allowance) = crate::campaigns::pricing_settings(conn)?;
+        Ok(Self { scheme: load_company(conn)?.scheme, minimum, allowance })
+    }
+
+    /// The till already loaded this variant and the final discounted, taxed preview.
+    /// Use both without a second price lookup or re-running the cart promotions.
+    pub fn line(&self, l: &CartLine, r: &retail_domain::sale::SaleLineResult, cost: Paise) -> Option<SaleMargin> {
+        if l.is_service || l.variant_id.is_none() || l.qty <= 0 || cost.0 <= 0 { return None; }
+        let rate = self.scheme.margin_rate_bps(r.rate_bps);
+        let kept = if self.scheme.charges_gst() { r.taxable } else { retail_domain::gst::taxable_from_inclusive(r.net, rate) };
+        let each = |amount: Paise| Paise(retail_domain::money::div_round(amount.0 as i128 * 1000, l.qty as i128));
+        Some(SaleMargin {
+            selling: each(r.net),
+            floor: retail_domain::pricing::floor_incl(cost, self.allowance, self.minimum, rate),
+            below: each(kept) < retail_domain::pricing::floor_excl(cost, self.allowance, self.minimum),
+            kept,
+            contribution: kept - Qty(l.qty).times(cost + self.allowance),
+        })
+    }
+}
+
+/// Only discounts below the routine floor require the existing approval.
 fn below_floor(conn: &Connection, cart: &Cart, result: &SaleResult) -> StoreResult<Vec<BelowFloor>> {
-    let get = |k: &str, d: i64| -> StoreResult<i64> {
-        Ok(conn.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get::<_, String>(0)).optional()?.and_then(|v| v.parse().ok()).unwrap_or(d))
-    };
-    let margin = get("pricing.min_margin_bps", 1_000)?;
-    let allowance = Paise(get("pricing.allowance_paise", 0)?);
-    let scheme = load_company(conn)?.scheme;
+    let policy = SalePricing::load(conn)?;
     let mut out = Vec::new();
-    for (i, (l, r)) in cart.lines.iter().zip(result.lines.iter()).enumerate() {
+    for (i, (l, r)) in cart.lines.iter().zip(&result.lines).enumerate() {
         let (Some(vid), false) = (l.variant_id, l.is_service) else { continue };
-        if r.total_discount().is_zero() {
-            continue;
-        }
-        let cost = load_position(conn, vid)?.unit_cost();
-        if cost.0 <= 0 {
-            continue; // unknown cost: cannot judge (shown as a missing cost elsewhere)
-        }
-        let qty = Qty(l.qty);
-        // What the shop keeps of the price: before GST, or less the 1% under Composition.
-        let rate = scheme.margin_rate_bps(r.rate_bps);
-        let kept = if scheme.charges_gst() { r.taxable } else { retail_domain::gst::taxable_from_inclusive(r.net, rate) };
-        let unit_excl = Paise(retail_domain::money::div_round(kept.0 as i128 * 1000, qty.milli().max(1) as i128));
-        let floor_excl = retail_domain::pricing::floor_excl(cost, allowance, margin);
-        if unit_excl < floor_excl {
-            out.push(BelowFloor {
-                line: i,
-                name: l.description.clone(),
-                floor: retail_domain::pricing::floor_incl(cost, allowance, margin, rate),
-                selling: Paise(retail_domain::money::div_round(r.net.0 as i128 * 1000, qty.milli().max(1) as i128)),
-            });
+        if r.total_discount().is_zero() { continue; }
+        if let Some(m) = policy.line(l, r, load_position(conn, vid)?.unit_cost()).filter(|m| m.below) {
+            out.push(BelowFloor { line: i, name: l.description.clone(), floor: m.floor, selling: m.selling });
         }
     }
     Ok(out)
@@ -360,6 +395,10 @@ impl Store {
     /// The bill as it will be made today, with any live sale applied (scheduled sales).
     pub fn preview_sale(&self, cart: &Cart) -> StoreResult<SaleResult> {
         preview_on(self.conn(), cart)
+    }
+
+    pub fn sale_pricing(&self) -> StoreResult<SalePricing> {
+        SalePricing::load(self.conn())
     }
 
     pub fn below_floor(&self, cart: &Cart) -> StoreResult<Vec<BelowFloor>> {

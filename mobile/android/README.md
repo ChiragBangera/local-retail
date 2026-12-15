@@ -9,12 +9,19 @@ given to Kotlin through UniFFI by `crates/phone`.
 
 Open the desktop demo with `cargo run -p retail_app -- --demo`. Sign in as the
 demo owner (2580) and choose **Settings → Phones → Link phone**. On the same
-network, scan the invitation or enter the copied code. Compare the six digits
+network, scan the invitation, tap **Paste code** or use **Enter code → Connect**.
+Compare the six digits
 on both screens. Only if they match, choose **Match and share** and enter the
 owner PIN on the PC. Add, discount, hold or finish items at the till.
 
 The phone shows the current bill, read-only. Tap **Breakdown** for tax, rounding
-and credits. Locking the till hides the bill until sign-in. The live counter
+and credits. **Margins** shows the discounted unit price, safe price and
+estimated contribution margin from the till. The bill percentage uses revenue
+after discounts and tax, stock cost and the configured allowance. A missing
+cost or service leaves the bill margin blank (—). Held bills are counted
+separately and do not contribute to the current sale.
+
+Locking the till hides the bill until sign-in. The live counter
 has no remote approval controls.
 
 Each owner can pair one phone. Use **Disconnect** on Android to leave the
