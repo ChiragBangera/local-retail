@@ -1,7 +1,8 @@
 package localretail.phone
 
+import android.app.Application
 import android.os.Build
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import localretail.core.CounterBill
 import localretail.core.Path
 import localretail.core.PhoneException
@@ -21,7 +24,7 @@ import localretail.core.ShopLink
 import localretail.core.readInvite
 
 /** Pairing, a live counter or the separate connection test. */
-enum class Step { Start, Scan, Connecting, Connected, Counter, Lost }
+enum class Step { Saved, Start, Scan, Connecting, Connected, Counter, Lost }
 
 /** Why the link ended, said in a word or two on the screen. */
 enum class Ended { Closed, NotFound, CodeRefused }
@@ -37,6 +40,9 @@ data class LinkState(
     val badCode: Boolean = false,
     val check: String? = null,
     val demo: Boolean = false,
+    val returning: Boolean = false,
+    val removing: Boolean = false,
+    val notice: String = "",
     val bill: CounterBill? = null,
     val shop: String = "",
     val path: Path = Path.FINDING,
@@ -50,8 +56,11 @@ data class LinkState(
 )
 
 /** Only the latest bill is held in memory. A counter session has no answer or edit path. */
-class LinkModel : ViewModel() {
-    private val _state = MutableStateFlow(LinkState())
+class LinkModel(app: Application) : AndroidViewModel(app) {
+    private val pairing = PairingStore(app)
+    private fun home() = LinkState(step = if (pairing.saved) Step.Saved else Step.Start)
+    private val _state = MutableStateFlow(home())
+    private var following = false
     val state: StateFlow<LinkState> = _state
 
     private var link: ShopLink? = null
@@ -86,29 +95,80 @@ class LinkModel : ViewModel() {
         work = listOf(viewModelScope.launch { connect(code) })
     }
 
-    private suspend fun connect(code: String) {
+    fun reconnect() {
+        if (_state.value.step != Step.Saved || _state.value.removing) return
+        _state.value = LinkState(step = Step.Connecting, returning = true)
+        work = listOf(viewModelScope.launch { connect(null) })
+    }
+
+    fun forget() {
+        if (_state.value.step != Step.Saved || _state.value.removing) return
+        _state.value = LinkState(step = Step.Saved, removing = true, notice = "Removing…")
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { pairing.forget() }
+                startOver()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.value = home().copy(notice = "Couldn’t remove PC")
+            }
+        }
+    }
+
+    private suspend fun connect(code: String?) {
         val l = try {
-            ShopLink.connect(code, phoneName)
+            if (code != null) ShopLink.connect(code, phoneName)
+            else {
+                val record = withContext(Dispatchers.IO) { pairing.read() }
+                try { ShopLink.reconnect(record, phoneName) } finally { record.fill(0) }
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: PhoneException) {
             end(e)
+            return
+        } catch (_: Exception) {
+            _state.value = home().copy(notice = "Forget PC and link again")
             return
         }
         link = l
         val check = l.checkNumber()
         if (check != null) {
             lastCode = null
-            _state.value = LinkState(step = Step.Counter, check = check, demo = l.isDemo(), path = l.path())
-            work = work + viewModelScope.launch { pingEvery(l) } + viewModelScope.launch { follow(l) }
+            _state.value = LinkState(step = Step.Counter, check = check, returning = code == null, demo = l.isDemo(), path = l.path())
+            work = work + viewModelScope.launch { pingEvery(l) }
             return
         }
         _state.update { it.copy(step = Step.Connected, shop = l.shop(), path = l.path(), done = listOf(Done(nextId++, now(), Done.Kind.Connected))) }
         work = work + viewModelScope.launch { pingEvery(l) } + viewModelScope.launch { listen(l) }
     }
 
+    // A real counter starts consuming bills only after the system credential check.
+    fun unlocked() {
+        val l = link ?: return
+        if (following || _state.value.step != Step.Counter) return
+        following = true
+        work = work + viewModelScope.launch { follow(l) }
+    }
+
     private suspend fun follow(l: ShopLink) {
+        var save = !_state.value.returning
         try {
             while (link === l) {
                 val bill = l.nextBill()
+                if (link !== l) return
+                if (save) {
+                    save = false
+                    val record = l.pairing()
+                    try {
+                        withContext(Dispatchers.IO) { pairing.save(requireNotNull(record)) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        _state.update { it.copy(notice = "Pairing unsaved · Remove phone on PC") }
+                    }
+                }
                 if (link === l) _state.update { it.copy(bill = bill) }
             }
         } catch (e: PhoneException) {
@@ -181,7 +241,7 @@ class LinkModel : ViewModel() {
     fun startOver() {
         stop()
         lastCode = null
-        _state.value = LinkState()
+        _state.value = home()
     }
 
     private fun end(e: PhoneException) {
@@ -192,10 +252,18 @@ class LinkModel : ViewModel() {
             words.contains("did not answer") -> Ended.NotFound
             else -> Ended.Closed
         }
-        _state.value = LinkState(step = Step.Lost, ended = ended, check = _state.value.check)
+        _state.value = if (pairing.saved) {
+            val message = when (ended) {
+                Ended.NotFound -> "Shop PC offline"
+                Ended.CodeRefused -> "Check pairing on PC"
+                Ended.Closed -> "Disconnected"
+            }
+            home().copy(notice = message)
+        } else LinkState(step = Step.Lost, ended = ended, check = _state.value.check)
     }
 
     private fun stop() {
+        following = false
         work.forEach { it.cancel() }
         work = emptyList()
         link?.let { l -> CoroutineScope(Dispatchers.IO).launch { l.disconnect(); l.destroy() } }

@@ -813,7 +813,7 @@ export component BillPage inherits Rectangle {
 
                     VerticalLayout {
                         spacing: 0;
-                        SummaryLine { label: Phones.mode == "live" ? "Items · Phone linked" : "Items"; value: Bill.item-count; strong: true; }
+                        SummaryLine { label: Phones.online > 0 ? "Items · Phone linked" : "Items"; value: Bill.item-count; strong: true; }
                         SummaryLine { label: "Price before discount"; value: Bill.gross; }
                         SummaryLine { label: "Discount"; value: Bill.discount; }
                         if Bill.charges-gst: SummaryLine { label: "Value before GST"; value: Bill.taxable; }

@@ -1089,6 +1089,8 @@ fn activity_label(action: &str) -> String {
         "user.reset_pin" => "PIN reset by the owner".into(),
         "user.sign_in_outside_hours" => "Signed in outside shop hours".into(),
         "user.switch_on" => "Person switched on".into(),
+        "user.phone_paired" => "Phone paired".into(),
+        "user.phone_removed" => "Phone removed".into(),
         "user.switch_off" => "Person switched off".into(),
         "variant.create" => "Size or colour added".into(),
         "variant.resume" => "Item back on sale".into(),
@@ -5146,6 +5148,7 @@ pub fn wire(ctx: &Shared) {
             Ok(_) => {
                 a.set_cashier_name("".into());
                 a.set_cashier_pin("".into());
+                if role == 2 { crate::counter::refresh(&c); }
                 refresh_settings(&c);
                 settings_message(
                     &c,
@@ -5182,6 +5185,7 @@ pub fn wire(ctx: &Shared) {
         let owner = c.actor();
         let name = a.get_rp_name().to_string();
         let r = c.store.borrow_mut().remove_person(&owner, a.get_rp_id() as i64);
+        crate::counter::refresh(&c);
         match r {
             Ok(deleted) => {
                 refresh_settings(&c);
@@ -5203,6 +5207,7 @@ pub fn wire(ctx: &Shared) {
         let owner = c.actor();
         let active = c.store.borrow().people().unwrap_or_default().into_iter().find(|p| p.user.id == id as i64).map(|p| p.active).unwrap_or(true);
         let r = c.store.borrow_mut().set_person_active(&owner, id as i64, !active);
+        crate::counter::refresh(&c);
         match r {
             Ok(()) => {
                 refresh_settings(&c);

@@ -1031,7 +1031,7 @@ export component SettingsPage inherits Rectangle {
             NavItem { icon: Icons.file; text: "GST rates"; active: Admin.settings-section == 5; clicked => { Admin.settings-section = 5; Admin.settings-scroll = 0; } }
             if App.is-owner: NavItem { icon: Icons.clipboard-check; text: "Starting out"; active: Admin.settings-section == 6; clicked => { Admin.settings-section = 6; Admin.settings-scroll = 0; } }
             NavItem { icon: Icons.info; text: "Easier to see"; active: Admin.settings-section == 7; clicked => { Admin.settings-section = 7; Admin.settings-scroll = 0; } }
-            if App.is-owner: NavItem { icon: Icons.qr; text: "Phones"; badge: Phones.mode == "live" ? "1" : ""; active: Admin.settings-section == 9; clicked => { Admin.settings-section = 9; Admin.settings-scroll = 0; } }
+            if App.is-owner: NavItem { icon: Icons.qr; text: "Phones"; badge: Phones.online > 0 ? Phones.online + "" : ""; active: Admin.settings-section == 9; clicked => { Admin.settings-section = 9; Admin.settings-scroll = 0; } }
             NavItem { icon: Icons.rotate; text: "Updates"; badge: App.update-version != "" ? "1" : ""; active: Admin.settings-section == 8; clicked => { Admin.settings-section = 8; Admin.settings-scroll = 0; } }
             Rectangle { height: Theme.s6; }
             Muted { text: "Local Retail " + App.version; font-size: Theme.fs-small; }

@@ -6,10 +6,10 @@
 //! by us, and only a phone holding the shop's invitation can connect.
 //!
 //! The diagnostic link and the read-only counter use separate listeners. Only the latter
-//! admits a single phone, with a check number and an explicit grant for this session.
+//! admits one phone per listener, first by check number and grant, then by its pinned key.
 
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -216,7 +216,7 @@ fn from_base32(text: &str) -> Option<Vec<u8>> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Request {
-    Hello { code: String, phone: String, #[serde(default)] counter: bool },
+    Hello { code: String, phone: String, #[serde(default)] counter: bool, #[serde(default)] remember: bool },
     Ping { n: u32 },
 }
 
@@ -339,9 +339,18 @@ fn check_number(shop: iroh::PublicKey, phone: iroh::PublicKey) -> String {
     format!("{digits:06}")
 }
 
+/// Private PC key, public phone key and listener port. Never log or serialize to a QR.
+pub struct CounterKeys {
+    pub secret: [u8; 32],
+    pub phone: [u8; 32],
+    pub port: u16,
+}
+
 struct Counter {
     demo: bool,
+    paired: OnceLock<[u8; 32]>,
     claimed: AtomicBool,
+    active: Mutex<Option<Connection>>,
     latest: watch::Sender<Option<Arc<LiveBill>>>,
 }
 
@@ -372,7 +381,7 @@ async fn stream_bills(conn: Connection, mut bills: watch::Receiver<Option<Arc<Li
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Connected { phone: String, route: Route },
-    Check { number: String },
+    Check { number: String, phone: String, key: [u8; 32] },
     Refused { why: String },
     Pinged { phone: String, n: u32, route: Route, rtt: Option<Duration> },
     Gone { phone: String },
@@ -404,12 +413,52 @@ pub struct Shop {
 impl Shop {
     /// Starts listening. Events go to the returned receiver until the link is closed.
     pub async fn start(shop: &str, net: Net, system_roots: bool) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
-        Self::listen(shop, net, system_roots, None).await
+        let endpoint = bind(net, vec![ALPN.to_vec()], system_roots).await?;
+        Self::listen(shop, net, endpoint, None)
     }
 
-    pub async fn start_counter(demo: bool) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
-        let counter = Counter { demo, claimed: AtomicBool::new(false), latest: watch::channel(None).0 };
-        Self::listen("Local Retail", Net::LocalOnly, false, Some(counter)).await
+    /// A different identity per owner lets the PC destroy one pairing independently.
+    /// Keep the same IPv4 port when restarting so a phone can reach its saved address.
+    pub async fn start_counter(shop: &str, demo: bool, saved: Option<CounterKeys>) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
+        let port = saved.as_ref().map_or(0, |keys| keys.port);
+        let addr = std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, port);
+        // QUIC shutdown can briefly retain the old socket. Retry only a saved
+        // address, off the UI thread. Never silently switch the phone to a new port.
+        let mut delays = [50, 100, 200, 400, 800, 1600].into_iter();
+        let endpoint = loop {
+            let mut builder = Endpoint::builder(presets::Minimal).alpns(vec![ALPN.to_vec()]).clear_ip_transports();
+            if let Some(keys) = &saved {
+                builder = builder.secret_key(iroh::SecretKey::from_bytes(&keys.secret));
+            }
+            let configured = builder.bind_addr(addr).map_err(|e| LinkError::Start(e.to_string()))?;
+            match configured.bind().await {
+                Ok(endpoint) => break endpoint,
+                Err(e) => {
+                    let Some(ms) = delays.next().filter(|_| saved.is_some()) else {
+                        return Err(LinkError::Start(e.to_string()));
+                    };
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
+            }
+        };
+        let paired = OnceLock::new();
+        if let Some(keys) = saved {
+            let _ = paired.set(keys.phone);
+        }
+        let counter = Counter { demo, paired, claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
+        Self::listen(shop, Net::LocalOnly, endpoint, Some(counter))
+    }
+
+    pub fn keys(&self, phone: [u8; 32]) -> Option<CounterKeys> {
+        let port = self.endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4())?.port();
+        Some(CounterKeys { secret: self.endpoint.secret_key().to_bytes(), phone, port })
+    }
+
+    /// Pin the key from the confirmed Check event. An invitation is never reusable.
+    pub fn remember(&self, key: [u8; 32]) {
+        if let Some(counter) = &self.counter {
+            let _ = counter.paired.set(key);
+        }
     }
 
     /// Called only after the desktop has verified the owner's PIN for this exact listener.
@@ -423,8 +472,7 @@ impl Shop {
         }
     }
 
-    async fn listen(shop: &str, net: Net, system_roots: bool, counter: Option<Counter>) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
-        let endpoint = bind(net, vec![ALPN.to_vec()], system_roots).await?;
+    fn listen(shop: &str, net: Net, endpoint: Endpoint, counter: Option<Counter>) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
         let s = Arc::new(Shop { endpoint, net, shop: shop.to_string(), counter, code: one_time_code()?, made: Instant::now(), phones: Arc::default(), next_ask: AtomicU64::new(1) });
         let (tx, rx) = mpsc::unbounded_channel();
         let me = s.clone();
@@ -453,22 +501,23 @@ impl Shop {
     /// One phone's connection: its hello, then its pings, until it goes.
     async fn serve(&self, conn: Connection, tx: mpsc::UnboundedSender<Event>) {
         let Ok(Ok((mut send_s, mut recv_s))) = tokio::time::timeout(REPLY_TIME, conn.accept_bi()).await else { return };
-        let Ok(Request::Hello { code, phone, counter: supported }) = receive(&mut recv_s, REPLY_TIME).await else { return };
-        let why = if code != self.code {
+        let Ok(Request::Hello { code, phone, counter: supported, remember }) = receive(&mut recv_s, REPLY_TIME).await else { return };
+        let paired = self.counter.as_ref().and_then(|c| c.paired.get());
+        let resume = paired.is_some();
+        let why = if let Some(key) = paired {
+            if !supported || !remember || !code.is_empty() || conn.remote_id().as_bytes() != key {
+                Some("phone not paired")
+            } else { None }
+        } else if code != self.code {
             Some("this code is not the one on the shop PC now")
         } else if self.made.elapsed() > INVITE_LIFE {
-            Some("the code on the shop PC is more than 10 minutes old; close the link test and open it again")
-        } else if let Some(counter) = &self.counter {
-            if !supported {
-                Some("update the phone app first")
-            } else if counter.claimed.swap(true, Ordering::AcqRel) {
-                Some("that code has already been used")
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+            Some("the code has expired")
+        } else if self.counter.is_some() && (!supported || !remember) {
+            Some("update the phone app first")
+        } else { None };
+        let why = why.or_else(|| self.counter.as_ref().and_then(|c| {
+            (!resume && c.claimed.swap(true, Ordering::AcqRel)).then_some("code already used")
+        }));
         if let Some(why) = why {
             let _ = send(&mut send_s, &Reply::Refused { why: why.into() }).await;
             let _ = tx.send(Event::Refused { why: format!("{phone}: {why}") });
@@ -483,12 +532,24 @@ impl Shop {
             demo: self.counter.as_ref().is_some_and(|c| c.demo),
         };
         if send(&mut send_s, &welcome).await.is_err() {
-            if self.counter.is_some() { let _ = tx.send(Event::Gone { phone }); }
+            if self.counter.is_some() && !resume { let _ = tx.send(Event::Gone { phone }); }
             return;
         }
         if let Some(counter) = &self.counter {
-            let number = check_number(self.endpoint.id(), conn.remote_id());
-            let _ = tx.send(Event::Check { number });
+            // Android may have been killed without sending a close. Only a new
+            // authenticated connection from the pinned key may replace that socket.
+            let mut active = counter.active.lock().await;
+            if let Some(previous) = active.replace(conn.clone()) {
+                previous.close(0u32.into(), b"reconnected");
+            }
+            // A returning connection never inherits the last draft from a previous connection.
+            counter.latest.send_replace(None);
+            if resume {
+                let _ = tx.send(Event::Connected { phone: phone.clone(), route: route_of(&conn).0 });
+            } else {
+                let number = check_number(self.endpoint.id(), conn.remote_id());
+                let _ = tx.send(Event::Check { number, phone: phone.clone(), key: *conn.remote_id().as_bytes() });
+            }
             tokio::spawn(stream_bills(conn.clone(), counter.latest.subscribe()));
         } else {
             self.phones.lock().await.push((phone.clone(), conn.clone()));
@@ -501,8 +562,16 @@ impl Shop {
                 let _ = tx.send(Event::Pinged { phone: phone.clone(), n, route, rtt });
             }
         }
-        self.phones.lock().await.retain(|(_, c)| c.stable_id() != conn.stable_id());
-        let _ = tx.send(Event::Gone { phone });
+        if let Some(counter) = &self.counter {
+            let mut active = counter.active.lock().await;
+            if active.as_ref().is_some_and(|c| c.stable_id() == conn.stable_id()) {
+                active.take();
+                let _ = tx.send(Event::Gone { phone });
+            }
+        } else {
+            self.phones.lock().await.retain(|(_, c)| c.stable_id() != conn.stable_id());
+            let _ = tx.send(Event::Gone { phone });
+        }
     }
 
     /// Asks the phone that connected last, and waits for the owner's answer.
@@ -555,23 +624,49 @@ pub struct Phone {
     conn: Connection,
     pub shop: String,
     pub check: Option<String>,
+    saved_addr: EndpointAddr,
     pub demo: bool,
     n: AtomicU32,
 }
 
 impl Phone {
     pub async fn connect(invite: &Invite, phone: &str, net: Net) -> Result<Phone, LinkError> {
+        let net = if invite.addr.relay_urls().next().is_none() { Net::LocalOnly } else { net };
         let endpoint = bind(net, vec![], false).await?;
-        let conn = tokio::time::timeout(CONNECT_TIME, endpoint.connect(invite.addr.clone(), ALPN))
+        Self::open(endpoint, invite, phone, false).await
+    }
+
+    /// The phone stores this opaque record encrypted. Discard the one-time invitation code.
+    pub fn pairing(&self) -> Option<Vec<u8>> {
+        self.check.as_ref()?;
+        let mut bytes = self.endpoint.secret_key().to_bytes().to_vec();
+        let public = Invite { addr: self.saved_addr.clone(), code: String::new(), shop: self.shop.clone() };
+        bytes.extend_from_slice(public.to_text().as_bytes());
+        Some(bytes)
+    }
+
+    pub async fn reconnect(record: &[u8], phone: &str) -> Result<Phone, LinkError> {
+        let (secret, text) = record.split_at_checked(32).ok_or(LinkError::NotAnInvite)?;
+        let invite = Invite::from_text(std::str::from_utf8(text).map_err(|_| LinkError::NotAnInvite)?)?;
+        if !invite.code.is_empty() || invite.addr.relay_urls().next().is_some() { return Err(LinkError::NotAnInvite); }
+        let key = iroh::SecretKey::from_bytes(secret.try_into().unwrap());
+        let endpoint = Endpoint::builder(presets::Minimal).secret_key(key).bind().await.map_err(|e| LinkError::Start(e.to_string()))?;
+        Self::open(endpoint, &invite, phone, true).await
+    }
+
+    async fn open(endpoint: Endpoint, invite: &Invite, phone: &str, resume: bool) -> Result<Phone, LinkError> {
+        let timeout = if resume { Duration::from_secs(7) } else { CONNECT_TIME };
+        let conn = tokio::time::timeout(timeout, endpoint.connect(invite.addr.clone(), ALPN))
             .await
-            .map_err(|_| LinkError::Unreachable("no answer in 30 seconds".into()))?
+            .map_err(|_| LinkError::Unreachable("connection timed out".into()))?
             .map_err(|e| LinkError::Unreachable(e.to_string()))?;
         let (mut send_s, mut recv_s) = conn.open_bi().await.map_err(lost)?;
-        send(&mut send_s, &Request::Hello { code: invite.code.clone(), phone: phone.to_string(), counter: true }).await?;
+        send(&mut send_s, &Request::Hello { code: invite.code.clone(), phone: phone.to_string(), counter: true, remember: true }).await?;
         match receive(&mut recv_s, REPLY_TIME).await? {
             Reply::Welcome { shop, counter, demo } => {
+                if resume && !counter { return Err(lost("wrong counter")); }
                 let check = counter.then(|| check_number(conn.remote_id(), endpoint.id()));
-                Ok(Phone { endpoint, conn, shop, check, demo, n: AtomicU32::new(0) })
+                Ok(Phone { endpoint, conn, shop, check, demo, saved_addr: invite.addr.clone(), n: AtomicU32::new(0) })
             }
             Reply::Refused { why } => Err(LinkError::Refused(why)),
             Reply::Pong { .. } => Err(lost("an unexpected reply")),
@@ -660,14 +755,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn counter_is_single_use_and_silent_until_the_pc_grants_access() {
-        let (shop, mut events) = Shop::start_counter(true).await.unwrap();
+        let (shop, mut events) = Shop::start_counter("Demo", true, None).await.unwrap();
         let invite = shop.invite().await;
         let mut wrong = invite.clone();
         wrong.code.clear();
         assert!(matches!(Phone::connect(&wrong, "Other", Net::LocalOnly).await, Err(LinkError::Refused(_))));
         assert!(matches!(events.recv().await, Some(Event::Refused { .. })));
         let phone = Phone::connect(&invite, "Reader", Net::LocalOnly).await.unwrap();
-        let Some(Event::Check { number }) = events.recv().await else { panic!("missing check") };
+        let Some(Event::Check { number, .. }) = events.recv().await else { panic!("missing check") };
         assert_eq!(number.len(), 6);
         assert_eq!(phone.check.as_ref(), Some(&number));
         assert!(phone.demo);
@@ -686,6 +781,56 @@ mod tests {
         shop.close().await;
         assert!(tokio::time::timeout(Duration::from_secs(3), phone.next_bill()).await.unwrap().is_err());
         phone.close().await;
+    }
+
+    #[tokio::test]
+    async fn restart_waits_for_the_original_listener_port() {
+        let held = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let keys = CounterKeys { secret: iroh::SecretKey::generate().to_bytes(), phone: [1; 32], port };
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            drop(held);
+        });
+        let (shop, _) = Shop::start_counter("Demo", true, Some(keys)).await.unwrap();
+        release.await.unwrap();
+        assert_eq!(shop.keys([1; 32]).unwrap().port, port);
+        shop.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_paired_phone_returns_after_a_desktop_restart() {
+        let (shop, mut events) = Shop::start_counter("Demo", true, None).await.unwrap();
+        let invite = shop.invite().await;
+        let phone = Phone::connect(&invite, "Reader", Net::LocalOnly).await.unwrap();
+        let Some(Event::Check { key, .. }) = events.recv().await else { panic!("expected check") };
+        let keys = shop.keys(key).unwrap();
+        shop.remember(key);
+        let saved = phone.pairing().unwrap();
+        let address = Invite::from_text(std::str::from_utf8(&saved[32..]).unwrap()).unwrap();
+        assert!(address.code.is_empty());
+        assert!(Phone::connect(&invite, "Reader", Net::LocalOnly).await.is_err());
+        phone.close().await;
+        shop.close().await;
+        drop(shop);
+
+        let (shop, mut events) = Shop::start_counter("Demo", true, Some(keys)).await.unwrap();
+        assert!(Phone::connect(&address, "Reader", Net::LocalOnly).await.is_err());
+        assert!(matches!(events.recv().await, Some(Event::Refused { .. })));
+        let old = Phone::reconnect(&saved, "Reader").await.unwrap();
+        assert!(matches!(events.recv().await, Some(Event::Connected { .. })));
+        for _ in 0..2 {
+            let phone = Phone::reconnect(&saved, "Reader").await.unwrap();
+            assert!(matches!(events.recv().await, Some(Event::Connected { .. })));
+            assert!(tokio::time::timeout(Duration::from_millis(100), phone.next_bill()).await.is_err());
+            assert!(old.ping().await.is_err());
+            let bill = LiveBill { state: "Ready".into(), ..Default::default() };
+            shop.publish(bill.clone());
+            assert_eq!(phone.next_bill().await.unwrap(), bill);
+            phone.close().await;
+            assert!(matches!(events.recv().await, Some(Event::Gone { .. })));
+        }
+        shop.close().await;
     }
 
     /// The whole link on this computer: the right code gets in, pings come back, a question

@@ -14,10 +14,24 @@ on both screens. Only if they match, choose **Match and share** and enter the
 owner PIN on the PC. Add, discount, hold or finish items at the till.
 
 The phone shows the current bill, read-only. Tap **Breakdown** for tax, rounding
-and credits. Locking the till hides the bill until sign-in. Disconnect from
-either screen to stop sharing. A new session requires a fresh invitation.
-Use a phone with a screen lock for shop data. The disposable demo skips the
-device credential prompt. The live counter has no remote approval controls.
+and credits. Locking the till hides the bill until sign-in. The live counter
+has no remote approval controls.
+
+Each owner can pair one phone. Use **Disconnect** on Android to leave the
+counter and **Reconnect** to return. Use a phone with a screen lock for shop
+data. The demo skips the device credential prompt and resets on desktop exit.
+
+- **Lost phone** — choose **Settings → Phones → Remove** on the PC and confirm
+  with an owner PIN. Switching off an owner also removes that pairing.
+- **New PC or changed network address** — remove the old pairing on the PC,
+  tap **Forget PC** on Android and scan a new code.
+- **After restoring data on a new PC** — link again. Each saved phone requires
+  its own local key file next to the shop database. Keep these files private.
+  They are excluded from shop backups.
+
+The phone keeps a single encrypted reconnect record in Android's no-backup
+folder using Android Keystore. It keeps no bills on disk. Reconnection uses
+the saved local IPv4 addresses and UDP port, with no relay or network scan.
 
 ## Building
 

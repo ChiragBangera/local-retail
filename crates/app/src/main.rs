@@ -279,7 +279,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         snapshot::schedule(&ctx, page, out);
     }
     ui.run()?;
-    ctx.counter.borrow_mut().take();
+    ctx.counter.borrow_mut().clear();
     // A bill sent to the printer just before closing still prints.
     print::finish(std::time::Duration::from_secs(20));
     timing::save();

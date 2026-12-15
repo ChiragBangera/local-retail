@@ -1,7 +1,14 @@
 import { Theme } from "../theme.slint";
 import { Button, SectionTitle, Muted, Panel, Icon, Icons } from "../components.slint";
 
+export struct PhoneRow { owner-id: int, owner: string, device: string, status: string }
+
 export global Phones {
+    in property <[PhoneRow]> devices;
+    in property <int> online;
+    in property <bool> can-add;
+    in property <string> device;
+    callback remove(int);
     in property <string> mode;
     in property <string> message;
     in property <image> qr;
@@ -63,17 +70,41 @@ export component PhonesPanel inherits Panel {
         }
         if Phones.mode == "check": VerticalLayout {
             spacing: Theme.s2;
-            Muted { text: "Same number on your phone?"; }
+            Muted { text: Phones.device + " · Same number?"; }
             Text { text: Phones.number; font-size: Theme.fs-total; font-weight: 700; color: Theme.accent; accessible-role: text; accessible-label: Phones.number; }
-            Muted { text: "Shares live bills across cashier changes until disconnected."; }
+            Muted { text: "Remember this phone · View only"; }
         }
-        if Phones.mode == "live": Muted { text: "Connected · View only · Same Wi-Fi"; }
+        if Phones.mode == "" && Phones.devices.length > 0: VerticalLayout {
+            spacing: Theme.s4;
+            for row in Phones.devices: HorizontalLayout {
+                spacing: Theme.s4;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.s1;
+                    Text {
+                        text: row.device;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-body;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-label: row.device;
+                    }
+                    Muted { text: row.owner + " · " + row.status; }
+                }
+                Button {
+                    text: "Remove";
+                    accessible-label: "Remove " + row.device + " for " + row.owner;
+                    clicked => { Phones.remove(row.owner-id); }
+                }
+            }
+        }
         HorizontalLayout {
             alignment: start;
             spacing: Theme.s3;
-            if Phones.mode == "": Button { text: "Link phone"; kind: "primary"; clicked => { Phones.start(); } }
+            if Phones.mode == "" && Phones.can-add: Button { text: Phones.devices.length > 0 ? "Link another owner" : "Link phone"; kind: "primary"; clicked => { Phones.start(); } }
             if Phones.mode == "check": Button { text: "Match and share"; kind: "primary"; clicked => { Phones.confirm(); } }
-            if Phones.mode != "": Button { text: Phones.mode == "live" ? "Disconnect" : "Cancel"; clicked => { Phones.stop(); } }
+            if Phones.mode != "": Button { text: "Cancel"; clicked => { Phones.stop(); } }
         }
     }
 }

@@ -1,0 +1,57 @@
+use retail_store::{Store, setup::CompanySetup};
+
+#[test]
+fn only_active_owners_pair_and_restoring_a_database_cannot_revive_a_removed_phone() {
+    let dir = std::env::temp_dir().join(format!("retail-phone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("demo.sqlite");
+    let mut s = Store::open(&db).unwrap();
+    let owner = s
+        .create_company(&CompanySetup {
+            name: "Demo".into(),
+            state_code: "29".into(),
+            owner_name: "Owner".into(),
+            owner_pin: "4826".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let cashier = s.add_cashier(&owner, "Staff", "5173").unwrap();
+    let staff = s.sign_in(cashier, "5173").unwrap();
+    let keys = [7; 64];
+    assert!(s.pair_phone(&staff, "A", 3219, &keys, true).is_err());
+    s.pair_phone(&owner, "A", 3219, &keys, true).unwrap();
+    assert!(s.pair_phone(&owner, "B", 3220, &[8; 64], true).is_err());
+    assert!(s.remove_phone(&staff, owner.id).is_err());
+    let other = s.add_second_owner(&owner, "Partner", "6391").unwrap();
+    let partner = s.sign_in(other, "6391").unwrap();
+    assert!(s.pair_phone(&partner, "B", 3220, &[8; 64], true).is_err());
+    s.change_own_pin(&partner, "6391", "7419").unwrap();
+    s.pair_phone(&partner, "B", 3220, &[8; 64], true).unwrap();
+    assert_eq!(s.paired_phones().unwrap().len(), 2);
+    s.set_person_active(&owner, other, false).unwrap();
+    assert!(s.pair_phone(&partner, "B", 3220, &[8; 64], true).is_err());
+    s.set_person_active(&owner, other, true).unwrap();
+    drop(s);
+    let backup = dir.join("backup.sqlite");
+    std::fs::copy(&db, &backup).unwrap();
+    let mut s = Store::open(&db).unwrap();
+    let devices = s.paired_phones().unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(s.phone_keys(&devices[0]), Some(keys));
+    s.remove_phone(&owner, owner.id).unwrap();
+    assert!(s.paired_phones().unwrap().is_empty());
+    assert!(s.books_balance().unwrap());
+    let (stock, ledger) = s.stock_reconciles().unwrap();
+    assert_eq!(stock, ledger);
+    assert_eq!(s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action IN ('user.phone_paired','user.phone_removed')", [], |r| r.get::<_,i64>(0)).unwrap(),4);
+    drop(s);
+    std::fs::copy(backup, &db).unwrap();
+    let restored = Store::open(&db).unwrap();
+    assert!(
+        restored
+            .phone_keys(&restored.paired_phones().unwrap()[0])
+            .is_none()
+    );
+    drop(restored);
+    std::fs::remove_dir_all(dir).unwrap();
+}

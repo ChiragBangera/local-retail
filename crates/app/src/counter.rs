@@ -1,136 +1,222 @@
-//! One read-only counter session. No listener until an owner requests one, and no
-//! bill leaves the counter until that session's check number and PIN are confirmed.
+//! An owner has one read-only phone. Only the PIN-confirmed peer may come back.
+//! Each listener has its own key and lifetime, including while it is starting.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use retail_link::{Event, LiveBill, LiveLine, Shop};
+use retail_link::{CounterKeys, Event, LiveBill, LiveLine, Shop};
 use slint::{ComponentHandle, Model};
 use tokio::sync::oneshot;
 
-use crate::{App, Bill, Phones, Shared, ctx};
+use crate::{App, Bill, PhoneRow, Phones, Shared, ctx};
 
 pub struct Session {
     id: u64,
-    // Dropping the sender closes the listener, including while it is starting.
     _stop: oneshot::Sender<()>,
     shop: Option<Arc<Shop>>,
     expires: Instant,
     owner: Option<i64>,
+    pending_key: Option<[u8; 32]>,
+    online: bool,
+    latest: LiveBill,
 }
 
-fn current(c: &Shared, id: u64) -> bool {
-    c.counter.borrow().as_ref().is_some_and(|s| s.id == id)
+fn locked() -> LiveBill {
+    LiveBill {
+        state: "Locked".into(),
+        ..Default::default()
+    }
 }
 
-fn stop(c: &Shared, message: &str) {
-    c.counter.borrow_mut().take();
+fn pending(c: &Shared) -> Option<u64> {
+    c.counter.borrow().iter().find(|s| s.owner.is_none()).map(|s| s.id)
+}
+
+fn clear_invite(c: &Shared, message: &str) {
     let ui = c.ui();
     let p = ui.global::<Phones>();
-    // Do not leave a PIN prompt for a disconnected or expired phone on screen.
     let app = ui.global::<App>();
-    if p.get_mode() == "check"
-        && app.get_pin_open()
-        && app.get_pin_title() == format!("Share live bills · {}", p.get_number()).as_str()
-    {
+    if p.get_mode() == "check" && app.get_pin_open() && app.get_pin_title() == format!("Pair phone · {}", p.get_number()).as_str() {
         app.invoke_pin_cancelled();
     }
     p.set_mode("".into());
     p.set_number("".into());
+    p.set_device("".into());
     p.set_qr(Default::default());
     p.set_invite("".into());
     p.set_message(message.into());
 }
 
-fn start(c: &Shared, demo: bool) {
-    if !c.is_owner() || c.counter.borrow().is_some() {
-        return;
+fn cancel(c: &Shared, message: &str) {
+    c.counter.borrow_mut().retain(|s| s.owner.is_some());
+    clear_invite(c, message);
+}
+
+/// Drop revoked listeners immediately, including when a second owner is switched off.
+pub fn refresh(c: &Shared) {
+    let ui = c.ui();
+    let p = ui.global::<Phones>();
+    let rows = c.store.borrow().paired_phones().unwrap_or_default();
+    let available = c.store.borrow().people().unwrap_or_default().iter().any(|u| {
+        u.active && u.user.is_owner() && !u.must_change_pin && !rows.iter().any(|r| r.owner_id == u.user.id)
+    });
+    p.set_can_add(available);
+    let mut sessions = c.counter.borrow_mut();
+    sessions.retain(|s| s.owner.is_none_or(|id| rows.iter().any(|r| r.owner_id == id)));
+    p.set_online(sessions.iter().filter(|s| s.online).count() as i32);
+    let devices = rows
+        .into_iter()
+        .map(|r| {
+            let status = match sessions.iter().find(|s| s.owner == Some(r.owner_id)) {
+                Some(s) if s.online => "Connected",
+                Some(_) => "Offline",
+                None => "Remove and link again",
+            };
+            PhoneRow {
+                owner_id: r.owner_id as i32,
+                owner: r.owner.into(),
+                device: r.device.into(),
+                status: status.into(),
+            }
+        })
+        .collect();
+    p.set_devices(crate::fmt::model(devices));
+}
+
+fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>) {
+    let owner = saved.as_ref().map(|(owner, _)| *owner);
+    if owner.is_none() {
+        if !c.is_owner() || pending(c).is_some() {
+            return;
+        }
+        clear_invite(c, "");
+        c.ui().global::<Phones>().set_mode("starting".into());
     }
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     let expires = Instant::now() + retail_link::INVITE_LIFE;
-    *c.counter.borrow_mut() = Some(Session {
+    let name = c.store.borrow().company().map(|r| r.name).unwrap_or_else(|_| "Local Retail".into());
+    c.counter.borrow_mut().push(Session {
         id,
         _stop: tx,
         shop: None,
         expires,
-        owner: None,
+        owner,
+        pending_key: None,
+        online: false,
+        latest: locked(),
     });
-    let ui = c.ui();
-    let p = ui.global::<Phones>();
-    p.set_message("".into());
-    p.set_mode("starting".into());
     let thread = std::thread::Builder::new().name("counter-phone".into()).spawn(move || {
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| ())
-            .and_then(|rt| rt.block_on(listen(id, demo, expires, rx)));
+            .and_then(|rt| rt.block_on(listen(id, name, demo, saved.map(|(_, keys)| keys), expires, rx)));
         if result.is_err() {
-            ctx::later(move |c| {
-                if current(c, id) {
-                    stop(c, "Could not start. Try again.");
-                }
-            });
+            ctx::later(move |c| failed(c, id));
         }
     });
     if thread.is_err() {
-        stop(c, "Could not start. Try again.");
+        failed(c, id);
     }
 }
 
-async fn listen(id: u64, demo: bool, expires: Instant, stop_rx: oneshot::Receiver<()>) -> Result<(), ()> {
-    let (shop, mut events) = Shop::start_counter(demo).await.map_err(|_| ())?;
-    let invite = shop.invite().await.to_text();
+fn failed(c: &Shared, id: u64) {
+    if pending(c) == Some(id) {
+        cancel(c, "Could not start. Try again.");
+    }
+    c.counter.borrow_mut().retain(|s| s.id != id);
+    refresh(c);
+}
+
+fn event(c: &Shared, id: u64, event: Event) {
+    let mut sessions = c.counter.borrow_mut();
+    let Some(session) = sessions.iter_mut().find(|s| s.id == id) else {
+        return;
+    };
+    match event {
+        Event::Check { number, phone, key } if session.owner.is_none() => {
+            session.pending_key = Some(key);
+            let ui = c.ui();
+            let p = ui.global::<Phones>();
+            let name: String = phone
+                .chars()
+                .filter(|ch| ch.is_alphanumeric() || " .-_()".contains(*ch))
+                .take(36)
+                .collect();
+            p.set_device(if name.trim().is_empty() {
+                "Android".into()
+            } else {
+                name.trim().into()
+            });
+            p.set_qr(Default::default());
+            p.set_invite("".into());
+            p.set_number(number.into());
+            p.set_mode("check".into());
+        }
+        Event::Gone { .. } if session.owner.is_none() => {
+            drop(sessions);
+            cancel(c, "Phone disconnected");
+        }
+        Event::Connected { .. } | Event::Gone { .. } if session.owner.is_some() => {
+            session.online = matches!(event, Event::Connected { .. });
+            drop(sessions);
+            refresh(c);
+            if let Some(s) = c.counter.borrow().iter().find(|s| s.id == id && s.online)
+                && let Some(shop) = &s.shop
+            {
+                shop.publish(s.latest.clone());
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn listen(
+    id: u64,
+    name: String,
+    demo: bool,
+    keys: Option<CounterKeys>,
+    expires: Instant,
+    stop_rx: oneshot::Receiver<()>,
+) -> Result<(), ()> {
+    let new = keys.is_none();
+    let (shop, mut events) = Shop::start_counter(&name, demo, keys).await.map_err(|_| ())?;
+    let invite = if new { Some(shop.invite().await.to_text()) } else { None };
     let listener = shop.clone();
     ctx::later(move |c| {
-        if !current(c, id) {
+        let mut sessions = c.counter.borrow_mut();
+        let Some(session) = sessions.iter_mut().find(|s| s.id == id) else {
             return;
+        };
+        session.shop = Some(listener);
+        if let Some(invite) = invite {
+            let ui = c.ui();
+            let p = ui.global::<Phones>();
+            p.set_qr(crate::cloud::qr_image(&invite));
+            p.set_invite(invite.into());
+            p.set_mode("scan".into());
         }
-        let ui = c.ui();
-        let p = ui.global::<Phones>();
-        if let Some(session) = c.counter.borrow_mut().as_mut() {
-            session.shop = Some(listener);
-        }
-        p.set_qr(crate::cloud::qr_image(&invite));
-        p.set_invite(invite.into());
-        p.set_mode("scan".into());
     });
     let receive = async {
-        while let Some(event) = events.recv().await {
-            match event {
-                Event::Check { number } => ctx::later(move |c| {
-                    if !current(c, id) {
-                        return;
-                    }
-                    let ui = c.ui();
-                    let p = ui.global::<Phones>();
-                    p.set_qr(Default::default());
-                    p.set_invite("".into());
-                    p.set_number(number.into());
-                    p.set_mode("check".into());
-                }),
-                Event::Gone { .. } => break,
-                _ => {}
+        while let Some(e) = events.recv().await {
+            if !matches!(e, Event::Pinged { .. } | Event::Refused { .. }) {
+                ctx::later(move |c| event(c, id, e));
             }
         }
-        ctx::later(move |c| {
-            if current(c, id) {
-                stop(c, "Phone disconnected");
-            }
-        });
+        ctx::later(move |c| failed(c, id));
     };
     let expire = async {
         tokio::time::sleep_until(expires.into()).await;
         ctx::later(move |c| {
-            if current(c, id) && c.counter.borrow().as_ref().is_some_and(|s| s.owner.is_none()) {
-                stop(c, "Code expired");
+            if pending(c) == Some(id) {
+                cancel(c, "Code expired");
             }
         });
         std::future::pending::<()>().await;
     };
-    tokio::select! { _ = stop_rx => (), _ = receive => (), _ = expire => () }
+    tokio::select! { _ = stop_rx => (), _ = receive => (), _ = expire, if new => () }
     shop.close().await;
     Ok(())
 }
@@ -138,13 +224,55 @@ async fn listen(id: u64, demo: bool, expires: Instant, stop_rx: oneshot::Receive
 pub fn wire(c: &Shared, demo: bool) {
     let ui = c.ui();
     let p = ui.global::<Phones>();
+    let saved = c.store.borrow().paired_phones().unwrap_or_default();
+    for row in saved {
+        let keys = c.store.borrow().phone_keys(&row);
+        if let Some(keys) = keys {
+            let secret = keys[..32].try_into().unwrap();
+            let phone = keys[32..].try_into().unwrap();
+            start(
+                c,
+                demo,
+                Some((
+                    row.owner_id,
+                    CounterKeys {
+                        secret,
+                        phone,
+                        port: row.port,
+                    },
+                )),
+            );
+        }
+    }
+    refresh(c);
     let ctx = c.clone();
-    p.on_start(move || start(&ctx, demo));
+    p.on_start(move || start(&ctx, demo, None));
     let ctx = c.clone();
     p.on_stop(move || {
         if ctx.is_owner() {
-            stop(&ctx, "");
+            cancel(&ctx, "");
         }
+    });
+    let ctx = c.clone();
+    p.on_remove(move |owner_id| {
+        if !ctx.is_owner() || pending(&ctx).is_some() {
+            return;
+        }
+        let Some(row) = ctx.ui().global::<Phones>().get_devices().iter().find(|r| r.owner_id == owner_id) else {
+            return;
+        };
+        ctx.ask_owner_pin(&format!("Remove {} · {}", row.device, row.owner), "", move |c, user, _| {
+            if !c.is_owner() {
+                return;
+            }
+            let result = c.store.borrow_mut().remove_phone(&user, owner_id.into());
+            if let Err(e) = result {
+                c.error(&e);
+                return;
+            }
+            refresh(c);
+            c.toast("Phone removed", "success");
+        });
     });
     let ctx = c.clone();
     p.on_confirm(move || {
@@ -153,71 +281,73 @@ pub fn wire(c: &Shared, demo: bool) {
         if !ctx.is_owner() || p.get_mode() != "check" {
             return;
         }
-        let Some(id) = ctx.counter.borrow().as_ref().map(|s| s.id) else {
-            return;
-        };
-        ctx.ask_owner_pin(&format!("Share live bills · {}", p.get_number()), "", move |c, user, _| {
-            if !current(c, id) || !c.is_owner() {
+        let Some(id) = pending(&ctx) else { return };
+        ctx.ask_owner_pin(&format!("Pair phone · {}", p.get_number()), "", move |c, user, _| {
+            if !c.is_owner() {
                 return;
             }
-            let mut slot = c.counter.borrow_mut();
-            let Some(s) = slot.as_mut() else { return };
-            if Instant::now() >= s.expires || s.owner.is_some() {
+            let mut sessions = c.counter.borrow_mut();
+            let Some(s) = sessions.iter_mut().find(|s| s.id == id && s.owner.is_none()) else {
+                return;
+            };
+            if Instant::now() >= s.expires {
                 return;
             }
+            let (Some(shop), Some(key)) = (&s.shop, s.pending_key) else {
+                return;
+            };
+            let Some(keys) = shop.keys(key) else { return };
+            let mut record = [0; 64];
+            record[..32].copy_from_slice(&keys.secret);
+            record[32..].copy_from_slice(&keys.phone);
+            let device = c.ui().global::<Phones>().get_device();
+            let result = c.store.borrow_mut().pair_phone(&user, &device, keys.port, &record, !demo);
+            if let Err(e) = result {
+                c.error(&e);
+                return;
+            }
+            shop.remember(key);
             s.owner = Some(user.id);
-            drop(slot);
-            let ui = c.ui();
-            ui.global::<Phones>().set_mode("live".into());
-            ui.global::<Phones>().set_number("".into());
+            s.online = true;
+            drop(sessions);
+            clear_invite(c, "");
+            refresh(c);
             ctx::go(c, "bill");
         });
     });
     c.on_page("*", |c| {
-        let ui = c.ui();
-        let page = ui.global::<App>().get_page();
-        if page == "settings" {
-            return;
+        let page = c.ui().global::<App>().get_page();
+        if page == "settings" && c.is_owner() {
+            refresh(c);
         }
-        let pending = c.counter.borrow().as_ref().is_some_and(|s| s.owner.is_none());
-        if pending {
-            stop(c, "");
-        } else if page == "signin" {
-            if let Some(shop) = authorized(c) {
-                shop.publish(LiveBill {
-                    state: "Locked".into(),
-                    ..Default::default()
-                });
-            }
+        if page != "settings" && pending(c).is_some() {
+            cancel(c, "");
+        }
+        if page == "signin" {
+            send(c, locked());
         }
     });
 }
 
-fn authorized(c: &Shared) -> Option<Arc<Shop>> {
-    let (owner, shop) = {
-        let slot = c.counter.borrow();
-        let s = slot.as_ref()?;
-        (s.owner?, s.shop.clone()?)
-    };
-    // A disabled owner loses access even if a different cashier is signed in.
-    let active = c
-        .store
-        .borrow()
-        .users()
-        .is_ok_and(|users| users.iter().any(|u| u.id == owner && u.is_owner()));
-    if !active {
-        stop(c, "Owner unavailable");
-        return None;
+fn send(c: &Shared, bill: LiveBill) {
+    let mut sessions = c.counter.borrow_mut();
+    for s in sessions.iter_mut().filter(|s| s.owner.is_some()) {
+        // Reconnecting reads the last till preview, without touching payment fields or focus.
+        s.latest = bill.clone();
+        if s.online
+            && let Some(shop) = &s.shop
+        {
+            shop.publish(bill.clone());
+        }
     }
-    Some(shop)
 }
 
-/// Reuse the till's calculated preview, including discounts allocated across lines.
-/// Never send a previous total if this preview failed.
 pub fn publish(c: &Shared, b: &Bill, preview: Option<&retail_domain::sale::SaleResult>) {
-    let Some(shop) = authorized(c) else { return };
+    if c.counter.borrow().is_empty() {
+        return;
+    }
     let Some(user) = c.user() else { return };
-    shop.publish(snapshot(user.name, b, preview));
+    send(c, snapshot(user.name, b, preview));
 }
 
 pub fn snapshot(cashier: String, b: &Bill, preview: Option<&retail_domain::sale::SaleResult>) -> LiveBill {

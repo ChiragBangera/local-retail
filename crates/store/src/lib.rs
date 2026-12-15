@@ -51,6 +51,7 @@ pub mod pairs;
 pub mod oversight;
 pub mod owners;
 pub mod people;
+pub mod phones;
 pub mod parties;
 pub mod posting;
 pub mod price_lists;

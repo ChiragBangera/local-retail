@@ -7160,6 +7160,7 @@ version = "1.0.22"
 dependencies = [
  "age",
  "argon2",
+ "blake3",
  "flate2",
  "getrandom 0.4.3",
  "retail_domain",

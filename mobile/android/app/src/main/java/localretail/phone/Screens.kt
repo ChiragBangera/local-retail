@@ -49,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -111,6 +112,7 @@ fun OwnerApp(model: LinkModel) {
             label = "step",
         ) { step ->
             when (step) {
+                Step.Saved -> SavedScreen(state.notice, state.removing, model::reconnect, model::forget)
                 Step.Start -> StartScreen(state.badCode, onEdit = model::clearCodeError, onScan = model::scan, onCode = model::useCode)
                 Step.Scan -> {
                     BackHandler(onBack = model::closeScan)
@@ -122,7 +124,7 @@ fun OwnerApp(model: LinkModel) {
                 }
                 Step.Counter -> {
                     BackHandler(onBack = model::startOver)
-                    if (state.step == Step.Counter) CounterScreen(state, onLeave = model::startOver)
+                    if (state.step == Step.Counter) CounterScreen(state, onUnlock = model::unlocked, onLeave = model::startOver)
                 }
                 Step.Connected -> ConnectedScreen(state, onPing = model::pingNow, onLeave = model::startOver)
                 Step.Lost -> {
@@ -143,6 +145,43 @@ private fun Title(text: String, modifier: Modifier = Modifier) {
         textAlign = TextAlign.Center,
         modifier = modifier.semantics { heading() },
     )
+}
+
+@Composable
+private fun SavedScreen(notice: String, removing: Boolean, onConnect: () -> Unit, onForget: () -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    FullPage(
+        top = {
+            IconTile(R.drawable.ic_monitor_smartphone, colours.accentSoft, colours.accent)
+            Spacer(Modifier.height(24.dp))
+            Title("Live bills")
+            Spacer(Modifier.height(12.dp))
+            StatusLabel(R.drawable.ic_wifi, "Same Wi-Fi", colours.accentSoft, colours.accent)
+            if (notice.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text(notice, color = colours.textSecondary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+        },
+    ) {
+        ActionButton(onConnect, colours.accent, colours.onAccent, Modifier.fillMaxWidth(), icon = R.drawable.ic_refresh_cw, enabled = !removing) {
+            Text("Reconnect")
+        }
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = { confirm = true }, enabled = !removing) { Text("Forget PC") }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Forget this PC?") },
+            text = { Text("Remove this phone on the PC before linking again.") },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton(onClick = { confirm = false; onForget() }) {
+                    Text("Forget PC", color = colours.danger)
+                }
+            },
+        )
+    }
 }
 
 @Composable

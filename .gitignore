@@ -26,6 +26,7 @@ logs/
 docs/private/
 
 # User-owned application data must never enter source control
+*.phone-*.key
 *.db
 *.db-shm
 *.db-wal

@@ -554,7 +554,9 @@ impl Store {
         if self.owner()?.id == user_id {
             return invalid("The owner who set up the shop cannot be removed");
         }
+        let path = self.path().map(std::path::Path::to_owned);
         self.tx(|tx| {
+            crate::phones::revoke(tx, path.as_deref(), owner, user_id)?;
             // Their held bills move to the owner, as when switched off.
             tx.execute("UPDATE held_bills SET user_id = ?1, at_lock = 0 WHERE user_id = ?2", params![owner.id, user_id])?;
             let history = crate::remove::pointing_at(tx, "users", user_id, &["user_allowances"])?;
@@ -583,7 +585,9 @@ impl Store {
         if role == "owner" && self.owner()?.id == user_id {
             return invalid("The owner who set up the shop cannot be switched off");
         }
+        let path = self.path().map(std::path::Path::to_owned);
         self.tx(|tx| {
+            if !active { crate::phones::revoke(tx, path.as_deref(), owner, user_id)?; }
             tx.execute("UPDATE users SET active = ?1 WHERE id = ?2", params![active, user_id])?;
             // Their held bills move to the owner (Users and Access PRD §10).
             if !active {

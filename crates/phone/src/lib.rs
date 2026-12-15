@@ -136,6 +136,17 @@ impl ShopLink {
         Ok(Arc::new(ShopLink { phone: Arc::new(phone), waiting: Mutex::default() }))
     }
 
+    /// Saved only after the first authorized bill arrives.
+    pub fn pairing(&self) -> Option<Vec<u8>> {
+        self.phone.pairing()
+    }
+
+    #[uniffi::constructor]
+    pub async fn reconnect(record: Vec<u8>, phone_name: String) -> Result<Arc<ShopLink>, PhoneError> {
+        let phone = on_runtime(async move { Phone::reconnect(&record, &phone_name).await }).await??;
+        Ok(Arc::new(ShopLink { phone: Arc::new(phone), waiting: Mutex::default() }))
+    }
+
     /// The shop PC's name, as it gave it.
     pub fn shop(&self) -> String {
         self.phone.shop.clone()

@@ -1,0 +1,170 @@
+//! Phone grants belong to an active owner. The local key material is deliberately
+//! outside the shop database and its backups so restoring an old backup cannot
+//! restore a revoked phone. A missing or mismatched file requires a new pairing.
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{OptionalExtension, Transaction, params};
+
+use crate::posting::audit;
+use crate::setup::{User, require_owner};
+use crate::{Store, StoreResult, invalid};
+
+#[derive(Clone)]
+pub struct PairedPhone {
+    pub owner_id: i64,
+    pub owner: String,
+    pub device: String,
+    pub port: u16,
+    key_id: String,
+}
+
+fn key_path(db: &Path, id: &str) -> StoreResult<PathBuf> {
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return invalid("Invalid pairing");
+    }
+    Ok(db.with_extension(format!("phone-{id}.key")))
+}
+
+fn active(tx: &Transaction, owner: &User) -> StoreResult<()> {
+    require_owner(owner)?;
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND active AND NOT removed AND role='owner' AND NOT must_change_pin)", [owner.id], |r| r.get::<_, bool>(0))? {
+        return invalid("Sign in as the owner first");
+    }
+    Ok(())
+}
+
+impl Store {
+    pub fn paired_phones(&self) -> StoreResult<Vec<PairedPhone>> {
+        let mut q = self.conn().prepare(
+            "SELECT p.owner_id,u.name,p.device,p.port,p.key_id FROM paired_phones p JOIN users u ON u.id=p.owner_id
+             WHERE u.active AND NOT u.removed AND u.role='owner' AND NOT u.must_change_pin ORDER BY u.id",
+        )?;
+        let rows = q.query_map([], |r| {
+            Ok(PairedPhone {
+                owner_id: r.get(0)?,
+                owner: r.get(1)?,
+                device: r.get(2)?,
+                port: r.get(3)?,
+                key_id: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn phone_keys(&self, phone: &PairedPhone) -> Option<[u8; 64]> {
+        let path = key_path(self.path()?, &phone.key_id).ok()?;
+        let keys: [u8; 64] = std::fs::read(path).ok()?.try_into().ok()?;
+        (blake3::hash(&keys).to_hex().as_str() == phone.key_id).then_some(keys)
+    }
+
+    /// Session-only demos use the same owner checks and never create a key file.
+    pub fn pair_phone(
+        &mut self,
+        owner: &User,
+        device: &str,
+        port: u16,
+        keys: &[u8; 64],
+        persistent: bool,
+    ) -> StoreResult<()> {
+        let key_id = blake3::hash(keys).to_hex().to_string();
+        let path = if persistent {
+            let Some(db) = self.path() else {
+                return invalid("No local shop folder");
+            };
+            Some(key_path(db, &key_id)?)
+        } else {
+            None
+        };
+        if device.trim().is_empty()
+            || device.chars().count() > 48
+            || device.chars().any(char::is_control)
+            || port == 0
+        {
+            return invalid("Invalid phone details");
+        }
+        let mut created = false;
+        let result = self.tx(|tx| {
+            active(tx, owner)?;
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM paired_phones WHERE owner_id=?1)",
+                [owner.id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return invalid("Remove the old phone first");
+            }
+            tx.execute(
+                "INSERT INTO paired_phones(owner_id,device,key_id,port) VALUES (?1,?2,?3,?4)",
+                params![owner.id, device, key_id, port],
+            )?;
+            audit(
+                tx,
+                Some(owner.id),
+                "user.phone_paired",
+                "user",
+                Some(owner.id),
+                device,
+            )?;
+            if let Some(path) = &path {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                let mut file = options.open(path)?;
+                created = true;
+                file.write_all(keys)?;
+                file.sync_all()?;
+            }
+            Ok(())
+        });
+        if result.is_err()
+            && created
+            && let Some(path) = path
+        {
+            let _ = std::fs::remove_file(path);
+        }
+        result
+    }
+
+    pub fn remove_phone(&mut self, owner: &User, owner_id: i64) -> StoreResult<()> {
+        let db = self.path().map(Path::to_owned);
+        self.tx(|tx| {
+            active(tx, owner)?;
+            revoke(tx, db.as_deref(), owner, owner_id)
+        })
+    }
+}
+
+pub(crate) fn revoke(
+    tx: &Transaction,
+    db: Option<&Path>,
+    owner: &User,
+    id: i64,
+) -> StoreResult<()> {
+    let row = tx
+        .query_row(
+            "SELECT device,key_id FROM paired_phones WHERE owner_id=?1",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let Some((device, key_id)) = row else {
+        return Ok(());
+    };
+    tx.execute("DELETE FROM paired_phones WHERE owner_id=?1", [id])?;
+    audit(
+        tx,
+        Some(owner.id),
+        "user.phone_removed",
+        "user",
+        Some(id),
+        &device,
+    )?;
+    if let Some(db) = db {
+        match std::fs::remove_file(key_path(db, &key_id)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}

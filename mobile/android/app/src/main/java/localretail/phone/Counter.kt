@@ -51,7 +51,7 @@ import localretail.phone.ui.StatusLabel
 import localretail.phone.ui.colours
 
 @Composable
-fun CounterScreen(state: LinkState, onLeave: () -> Unit) {
+fun CounterScreen(state: LinkState, onUnlock: () -> Unit, onLeave: () -> Unit) {
     val activity = LocalActivity.current ?: return
     var unlocked by remember(state.check) { mutableStateOf(state.demo) }
     if (!state.demo) {
@@ -82,16 +82,21 @@ fun CounterScreen(state: LinkState, onLeave: () -> Unit) {
             return
         }
     }
+    LaunchedEffect(state.check) { onUnlock() }
     val bill = state.bill
     if (bill == null) {
         Centered {
             IconTile(R.drawable.ic_monitor_smartphone, colours.accentSoft, colours.accent)
-            Text("Match on PC", style = MaterialTheme.typography.headlineSmall)
-            Text(state.check.orEmpty(), style = MaterialTheme.typography.displaySmall.merge(Figures), color = colours.accent)
+            if (state.returning) {
+                Text("Opening counter…", style = MaterialTheme.typography.headlineSmall)
+            } else {
+                Text("Match on PC", style = MaterialTheme.typography.headlineSmall)
+                Text(state.check.orEmpty(), style = MaterialTheme.typography.displaySmall.merge(Figures), color = colours.accent)
+            }
             TextButton(onClick = onLeave) { Text("Cancel") }
         }
     } else {
-        BillView(bill, state.demo, onLeave)
+        BillView(bill, state.demo, state.notice, onLeave)
     }
 }
 
@@ -105,7 +110,7 @@ private fun Centered(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun BillView(bill: CounterBill, demo: Boolean, onLeave: () -> Unit) {
+private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: () -> Unit) {
     val c = colours
     val type = MaterialTheme.typography
     var details by remember(bill.state) { mutableStateOf(false) }
@@ -121,6 +126,7 @@ private fun BillView(bill: CounterBill, demo: Boolean, onLeave: () -> Unit) {
                 }
                 ActionIcon(onLeave, R.drawable.ic_log_out, "Disconnect", c.surface, c.textPrimary, size = 48.dp)
             }
+            if (notice.isNotBlank()) Text(notice, color = c.danger)
             Spacer(Modifier.height(20.dp))
         }
         if (bill.lines.isEmpty()) {
