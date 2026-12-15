@@ -230,7 +230,13 @@ fn full_shop_loop() {
     assert_eq!(list.len(), 1);
     assert!(list[0].by == owner.name && !list[0].at_lock);
     assert_eq!(list[0].label, "Bill with 1 item");
+    let (ticket, peek) = s.held_cart(hid).unwrap();
+    assert_eq!(peek, held);
+    assert_eq!(s.held_bills().unwrap().len(), 1);
     assert_eq!(s.resume_bill(hid).unwrap(), held);
+    let next = s.hold_bill(&owner, "", &igst_cart).unwrap();
+    assert_ne!(ticket, s.held_cart(next).unwrap().0);
+    assert_eq!(s.resume_bill(next).unwrap(), igst_cart);
     assert!(s.held_bills().unwrap().is_empty());
 
     // Tailoring: blouse with ₹200 advance; outside cutter ₹150 and tailor ₹250.

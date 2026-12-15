@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.19 |
+| Version | 0.20 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1149,10 +1149,21 @@ figures share a right edge. Use a dash for an unavailable percentage. Show
 the held count beside the cashier only when there are held bills. Their items
 and totals stay out of the current bill.
 
+### 18.12 Today on Android
+
+From the unlocked counter, Today opens a short list grouped by Held and
+Completed. Each heading shows the number of bills. Make the whole row
+tappable and align totals at the right edge. At large font sizes place the
+amount below the label. A tap opens the complete receipt with the same
+item rows as the live counter. Keep the back and refresh actions in reach
+while the items scroll. Back returns to the list at the same position.
+The next Back returns to the current sale.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-15 | 0.20 | Today and read-only receipts on Android (§18.12). |
 | 2026-12-15 | 0.19 | Aligned code entry (§18.2), live margins and held count (§18.11). |
 | 2026-12-15 | 0.18 | Remembered phones (§18.10). Reconnect on Android and remove access on the PC. |
 | 2026-12-15 | 0.17 | Live counter (§18.9). Show the itemised bill first and put details behind one tap. |

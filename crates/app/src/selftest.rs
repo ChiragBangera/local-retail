@@ -1308,6 +1308,16 @@ fn run(c: &Shared) -> Vec<String> {
             && live.lines[0].discount == sale.totals.discount.format_inr()
             && live.lines[0].amount == sale.lines[0].net.format_inr(),
             "the phone sees the same two pieces, discount and amount as the till", &mut f);
+        let held_id = c.store.borrow_mut().hold_bill(&c.actor(), "", &cart).unwrap();
+        let index = crate::counter::today::read(&c.store.borrow(), None).unwrap();
+        let ticket = index.tickets.iter().find(|t| t.held).unwrap();
+        let held = crate::counter::today::read(&c.store.borrow(), Some(&ticket.key)).unwrap().bill.unwrap();
+        check(held.total == live.total && held.lines[0].amount == live.lines[0].amount && held.lines[0].qty == "2"
+            && held.lines[0].discount == live.lines[0].discount && b.get_total().as_str() == live.total,
+            "Today opens a held sale without touching the live bill", &mut f);
+        let resumed = c.store.borrow_mut().resume_bill(held_id).unwrap();
+        check(resumed == cart && crate::counter::today::read(&c.store.borrow(), Some(&ticket.key)).unwrap().bill.is_none(),
+            "Today drops a resumed hold and refuses the stale selection", &mut f);
         let invalid = crate::counter::snapshot(c.actor().name, &b, None, &[]);
         check(invalid.total.is_empty() && invalid.lines.is_empty(), "an invalid preview never sends the previous total", &mut f);
     }
@@ -1317,6 +1327,12 @@ fn run(c: &Shared) -> Vec<String> {
     let saved = crate::counter::snapshot(c.actor().name, &b, None, &[]);
     check(saved.state == "Saved" && saved.total == b.get_done_total().as_str() && saved.lines.is_empty(),
         "the saved bill replaces the live draft on the phone", &mut f);
+    let index = crate::counter::today::read(&c.store.borrow(), None).unwrap();
+    let ticket = index.tickets.iter().find(|t| format!("Bill number {}", t.title) == b.get_done_number().as_str()).unwrap();
+    let receipt = crate::counter::today::read(&c.store.borrow(), Some(&ticket.key)).unwrap().bill.unwrap();
+    check(!ticket.held && receipt.total == saved.total && receipt.lines.len() == 1 && receipt.lines[0].qty == "2"
+        && receipt.lines[0].amount == "₹1,708.20" && receipt.summary.contains(&("Cash".into(), "₹1,708.00".into())),
+        "Today opens the posted bill with its exact line and payment", &mut f);
     check(c.store.borrow().variant(m.variant_id).map(|v| v.on_hand).ok() == Some(Qty::units(3)), "stock went down by 2", &mut f);
     b.invoke_new_bill();
 

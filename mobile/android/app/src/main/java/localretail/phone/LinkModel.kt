@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import localretail.core.CounterBill
+import localretail.core.DayBills
 import localretail.core.Path
 import localretail.core.PhoneException
 import localretail.core.Question
@@ -150,6 +151,25 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         if (following || _state.value.step != Step.Counter) return
         following = true
         work = work + viewModelScope.launch { follow(l) }
+    }
+
+    // Receipt data belongs to the visible screen only. A late reply cannot cross
+    // a disconnect, a screen lock or a change of shop.
+    suspend fun today(key: String?): DayBills? {
+        val current = link ?: return null
+        fun available() = link === current && following && _state.value.bill?.let { it.state != "Locked" } == true
+        if (!available()) return null
+        return try {
+            val result = withContext(Dispatchers.Default) { current.today(key) }
+            result.takeIf { available() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: PhoneException) {
+            null
+        } catch (_: IllegalStateException) {
+            // The native handle can be disposed while a cancelled request is starting.
+            null
+        }
     }
 
     private suspend fun follow(l: ShopLink) {

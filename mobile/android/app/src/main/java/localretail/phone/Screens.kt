@@ -127,7 +127,7 @@ fun OwnerApp(model: LinkModel) {
                 }
                 Step.Counter -> {
                     BackHandler(onBack = model::startOver)
-                    if (state.step == Step.Counter) CounterScreen(state, onUnlock = model::unlocked, onLeave = model::startOver)
+                    if (state.step == Step.Counter) CounterScreen(state, onUnlock = model::unlocked, onLeave = model::startOver, readToday = model::today)
                 }
                 Step.Connected -> ConnectedScreen(state, onPing = model::pingNow, onLeave = model::startOver)
                 Step.Lost -> {

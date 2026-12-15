@@ -19,6 +19,20 @@ pub struct PairedPhone {
     key_id: String,
 }
 
+impl PairedPhone {
+    /// One read transaction on a separate connection. Recheck the exact grant in the
+    /// same snapshot as the receipts, even if this owner has since paired another phone.
+    pub fn read_snapshot<T>(&self, path: &Path, read: impl FnOnce(&Store) -> StoreResult<T>) -> StoreResult<T> {
+        let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let store = Store { conn, path: None, read_only: true, counter_only: true };
+        let _snapshot = store.conn().unchecked_transaction()?;
+        if !store.paired_phones()?.iter().any(|row| row.owner_id == self.owner_id && row.key_id == self.key_id) {
+            return invalid("Phone removed");
+        }
+        read(&store)
+    }
+}
+
 fn key_path(db: &Path, id: &str) -> StoreResult<PathBuf> {
     if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return invalid("Invalid pairing");

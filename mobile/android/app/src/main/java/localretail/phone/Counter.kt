@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import localretail.core.CounterBill
 import localretail.core.CounterLine
+import localretail.core.DayBills
 import localretail.phone.ui.ActionButton
 import localretail.phone.ui.ActionIcon
 import localretail.phone.ui.Figures
@@ -54,7 +55,12 @@ import localretail.phone.ui.StatusLabel
 import localretail.phone.ui.colours
 
 @Composable
-fun CounterScreen(state: LinkState, onUnlock: () -> Unit, onLeave: () -> Unit) {
+fun CounterScreen(
+    state: LinkState,
+    onUnlock: () -> Unit,
+    onLeave: () -> Unit,
+    readToday: suspend (String?) -> DayBills?,
+) {
     val activity = LocalActivity.current ?: return
     var unlocked by remember(state.check) { mutableStateOf(state.demo) }
     if (!state.demo) {
@@ -99,7 +105,12 @@ fun CounterScreen(state: LinkState, onUnlock: () -> Unit, onLeave: () -> Unit) {
             TextButton(onClick = onLeave) { Text("Cancel") }
         }
     } else {
-        BillView(bill, state.demo, state.notice, onLeave)
+        var today by remember(bill.state == "Locked") { mutableStateOf(false) }
+        if (today) {
+            TodayScreen(bill, readToday, onBack = { today = false })
+        } else {
+            BillView(bill, state.demo, state.notice, onLeave, onToday = { today = true })
+        }
     }
 }
 
@@ -115,7 +126,7 @@ private fun Centered(content: @Composable () -> Unit) {
 private enum class Detail { Breakdown, Margins }
 
 @Composable
-private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: () -> Unit) {
+private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: () -> Unit, onToday: () -> Unit) {
     val c = colours
     val type = MaterialTheme.typography
     var details by remember(bill.state) { mutableStateOf<Detail?>(null) }
@@ -129,6 +140,9 @@ private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: 
                     Text(if (demo) "Demo counter" else "Counter", style = type.headlineSmall, modifier = Modifier.semantics { heading() })
                     val cashier = if (bill.held > 0) "${bill.cashier} · ${bill.held} held" else bill.cashier
                     if (cashier.isNotBlank()) Text(cashier, style = type.bodyMedium, color = c.textSecondary)
+                }
+                if (bill.state != "Locked") {
+                    ActionButton(onToday, c.accentSoft, c.accent, height = 48.dp) { Text("Today") }
                 }
                 ActionIcon(onLeave, R.drawable.ic_log_out, "Disconnect", c.surface, c.textPrimary, size = 48.dp)
             }
@@ -190,7 +204,7 @@ private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: 
                 Text("Items · ${bill.items}", style = type.titleMedium, modifier = Modifier.padding(vertical = 16.dp).semantics { heading() })
             }
             itemsIndexed(bill.lines) { i, line ->
-                Line(line, details == Detail.Margins)
+                BillLine(line, details == Detail.Margins)
                 if (i != bill.lines.lastIndex) HorizontalDivider(color = c.border)
             }
         }
@@ -198,7 +212,7 @@ private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: 
 }
 
 @Composable
-private fun AmountRow(label: String, amount: String, colour: Color = colours.textPrimary) {
+internal fun AmountRow(label: String, amount: String, colour: Color = colours.textPrimary) {
     val style = MaterialTheme.typography.bodyMedium
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, Modifier.weight(1f), style = style, color = colours.textSecondary)
@@ -207,7 +221,7 @@ private fun AmountRow(label: String, amount: String, colour: Color = colours.tex
 }
 
 @Composable
-private fun Line(line: CounterLine, margins: Boolean) {
+internal fun BillLine(line: CounterLine, margins: Boolean = false) {
     val c = colours
     val type = MaterialTheme.typography
     Column(Modifier.fillMaxWidth().background(c.surface).padding(16.dp).semantics(mergeDescendants = true) {}) {

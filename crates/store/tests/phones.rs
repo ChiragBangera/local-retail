@@ -38,7 +38,14 @@ fn only_active_owners_pair_and_restoring_a_database_cannot_revive_a_removed_phon
     let devices = s.paired_phones().unwrap();
     assert_eq!(devices.len(), 1);
     assert_eq!(s.phone_keys(&devices[0]), Some(keys));
+    devices[0].read_snapshot(&db, |view| {
+        assert!(view.is_read_only());
+        assert!(view.conn().execute("DELETE FROM held_bills", []).is_err());
+        assert!(view.held_bills()?.is_empty());
+        Ok(())
+    }).unwrap();
     s.remove_phone(&owner, owner.id).unwrap();
+    assert!(devices[0].read_snapshot(&db, |_| Ok(())).is_err());
     assert!(s.paired_phones().unwrap().is_empty());
     assert!(s.books_balance().unwrap());
     let (stock, ledger) = s.stock_reconciles().unwrap();

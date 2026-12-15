@@ -126,6 +126,41 @@ pub struct CounterBill {
     pub summary: Vec<SummaryRow>,
 }
 
+#[derive(uniffi::Record)]
+pub struct BillTicket {
+    pub key: String,
+    pub held: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub total: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct DayBills {
+    pub tickets: Vec<BillTicket>,
+    pub bill: Option<CounterBill>,
+}
+
+impl From<retail_link::LiveBill> for CounterBill {
+    fn from(b: retail_link::LiveBill) -> Self {
+        Self {
+            state: b.state,
+            cashier: b.cashier,
+            held: b.held,
+            margin: b.margin,
+            customer: b.customer,
+            items: b.items,
+            total: b.total,
+            lines: b.lines.into_iter().map(|l| CounterLine {
+                selling: l.selling, floor: l.floor, margin: l.margin, below: l.below, service: l.service,
+                name: l.name, detail: l.detail, qty: l.qty, price: l.price,
+                discount: l.discount, amount: l.amount, note: l.note,
+            }).collect(),
+            summary: b.summary.into_iter().map(|(label, amount)| SummaryRow { label, amount }).collect(),
+        }
+    }
+}
+
 /// The phone's connection to one shop PC.
 #[derive(uniffi::Object)]
 pub struct ShopLink {
@@ -171,20 +206,17 @@ impl ShopLink {
     pub async fn next_bill(&self) -> Result<CounterBill, PhoneError> {
         let phone = self.phone.clone();
         let b = on_runtime(async move { phone.next_bill().await }).await??;
-        Ok(CounterBill {
-            state: b.state,
-            cashier: b.cashier,
-            held: b.held,
-            margin: b.margin,
-            customer: b.customer,
-            items: b.items,
-            total: b.total,
-            lines: b.lines.into_iter().map(|l| CounterLine {
-                selling: l.selling, floor: l.floor, margin: l.margin, below: l.below, service: l.service,
-                name: l.name, detail: l.detail, qty: l.qty, price: l.price,
-                discount: l.discount, amount: l.amount, note: l.note,
+        Ok(b.into())
+    }
+
+    pub async fn today(&self, key: Option<String>) -> Result<DayBills, PhoneError> {
+        let phone = self.phone.clone();
+        let day = on_runtime(async move { phone.today(key).await }).await??;
+        Ok(DayBills {
+            tickets: day.tickets.into_iter().map(|t| BillTicket {
+                key: t.key, held: t.held, title: t.title, subtitle: t.subtitle, total: t.total,
             }).collect(),
-            summary: b.summary.into_iter().map(|(label, amount)| SummaryRow { label, amount }).collect(),
+            bill: day.bill.map(Into::into),
         })
     }
 

@@ -397,6 +397,10 @@ impl Store {
         preview_on(self.conn(), cart)
     }
 
+    pub fn preview_credit(&self, cart: &Cart, total: Paise) -> StoreResult<Paise> {
+        crate::credits::plan_use(self.conn(), &cart.credits, total).map(|(_, used, _)| used)
+    }
+
     pub fn sale_pricing(&self) -> StoreResult<SalePricing> {
         SalePricing::load(self.conn())
     }
@@ -494,14 +498,21 @@ impl Store {
         Ok(self.conn().query_row("SELECT id FROM held_bills WHERE user_id = ?1 AND at_lock = 1 ORDER BY id DESC LIMIT 1", [user_id], |r| r.get(0)).optional()?)
     }
 
-    /// Takes a held bill back to the counter (removes it from the held list).
-    pub fn resume_bill(&mut self, id: i64) -> StoreResult<Cart> {
-        let payload: String = self
+    /// Read without resuming. The token changes even when SQLite reuses the last
+    /// hold's row number for a different cart within the same second.
+    pub fn held_cart(&self, id: i64) -> StoreResult<(String, Cart)> {
+        let (payload, at): (String, String) = self
             .conn()
-            .query_row("SELECT payload FROM held_bills WHERE id = ?1", [id], |r| r.get(0))
+            .query_row("SELECT payload, created_at FROM held_bills WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .ok_or_else(|| StoreError::NotFound("Held bill".into()))?;
-        let cart: Cart = serde_json::from_str(&payload)?;
+        let token = blake3::hash(format!("{id}:{at}:{payload}").as_bytes()).to_hex().to_string();
+        Ok((token, serde_json::from_str(&payload)?))
+    }
+
+    /// Takes a held bill back to the counter (removes it from the held list).
+    pub fn resume_bill(&mut self, id: i64) -> StoreResult<Cart> {
+        let (_, cart) = self.held_cart(id)?;
         self.conn().execute("DELETE FROM held_bills WHERE id = ?1", [id])?;
         Ok(cart)
     }

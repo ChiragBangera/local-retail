@@ -218,6 +218,7 @@ fn from_base32(text: &str) -> Option<Vec<u8>> {
 enum Request {
     Hello { code: String, phone: String, #[serde(default)] counter: bool, #[serde(default)] remember: bool },
     Ping { n: u32 },
+    Today { key: Option<String> },
 }
 
 /// The PC's reply to a request.
@@ -322,7 +323,7 @@ pub struct LiveBill {
     pub summary: Vec<(String, String)>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LiveLine {
     #[serde(default)]
     pub selling: String,
@@ -342,6 +343,24 @@ pub struct LiveLine {
     pub amount: String,
     pub note: String,
 }
+
+/// The index contains only display fields. Opening a ticket fetches its lines separately.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Ticket {
+    pub key: String,
+    pub held: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub total: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Today {
+    pub tickets: Vec<Ticket>,
+    pub bill: Option<LiveBill>,
+}
+
+type TodayReader = Arc<dyn Fn(Option<String>) -> Option<Today> + Send + Sync>;
 
 const MAX_BILL: usize = 4 * 1024 * 1024;
 
@@ -365,6 +384,7 @@ struct Counter {
     paired: OnceLock<[u8; 32]>,
     claimed: AtomicBool,
     active: Mutex<Option<Connection>>,
+    reader: OnceLock<TodayReader>,
     latest: watch::Sender<Option<Arc<LiveBill>>>,
 }
 
@@ -459,8 +479,28 @@ impl Shop {
         if let Some(keys) = saved {
             let _ = paired.set(keys.phone);
         }
-        let counter = Counter { demo, paired, claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
+        let counter = Counter { demo, paired, reader: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
         Self::listen(shop, Net::LocalOnly, endpoint, Some(counter))
+    }
+
+    /// Install once for this owner. SQLite work runs outside both the till and network loops.
+    pub fn on_today(&self, read: impl Fn(Option<String>) -> Option<Today> + Send + Sync + 'static) {
+        if let Some(counter) = &self.counter {
+            let _ = counter.reader.set(Arc::new(read));
+        }
+    }
+
+    async fn today(&self, conn: &Connection, key: Option<String>) -> Option<Today> {
+        let counter = self.counter.as_ref()?;
+        let allowed = || {
+            counter.paired.get() == Some(conn.remote_id().as_bytes())
+                && counter.latest.borrow().as_ref().is_some_and(|b| !b.state.is_empty() && b.state != "Locked")
+                && conn.close_reason().is_none()
+        };
+        if !allowed() { return None; }
+        let read = counter.reader.get()?.clone();
+        let result = tokio::task::spawn_blocking(move || read(key)).await.ok()??;
+        allowed().then_some(result)
     }
 
     pub fn keys(&self, phone: [u8; 32]) -> Option<CounterKeys> {
@@ -570,10 +610,17 @@ impl Shop {
             let _ = tx.send(Event::Connected { phone: phone.clone(), route: route_of(&conn).0 });
         }
         while let Ok((mut send_s, mut recv_s)) = conn.accept_bi().await {
-            if let Ok(Request::Ping { n }) = receive(&mut recv_s, REPLY_TIME).await {
-                let _ = send(&mut send_s, &Reply::Pong { n }).await;
-                let (route, rtt) = route_of(&conn);
-                let _ = tx.send(Event::Pinged { phone: phone.clone(), n, route, rtt });
+            match receive(&mut recv_s, REPLY_TIME).await {
+                Ok(Request::Ping { n }) => {
+                    let _ = send(&mut send_s, &Reply::Pong { n }).await;
+                    let (route, rtt) = route_of(&conn);
+                    let _ = tx.send(Event::Pinged { phone: phone.clone(), n, route, rtt });
+                }
+                Ok(Request::Today { key }) => {
+                    let reply = self.today(&conn, key).await;
+                    let _ = send(&mut send_s, &reply).await;
+                }
+                _ => {}
             }
         }
         if let Some(counter) = &self.counter {
@@ -702,6 +749,13 @@ impl Phone {
         }
     }
 
+    pub async fn today(&self, key: Option<String>) -> Result<Today, LinkError> {
+        let (mut out, mut input) = self.conn.open_bi().await.map_err(lost)?;
+        send(&mut out, &Request::Today { key }).await?;
+        let bytes = tokio::time::timeout(REPLY_TIME, input.read_to_end(MAX_BILL)).await.map_err(lost)?.map_err(lost)?;
+        serde_json::from_slice::<Option<Today>>(&bytes).map_err(lost)?.ok_or_else(|| lost("bills unavailable"))
+    }
+
     pub async fn next_bill(&self) -> Result<LiveBill, LinkError> {
         let mut stream = self.conn.accept_uni().await.map_err(lost)?;
         let bytes = tokio::time::timeout(REPLY_TIME, stream.read_to_end(MAX_BILL)).await.map_err(lost)?.map_err(lost)?;
@@ -783,6 +837,19 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(100), phone.next_bill()).await.is_err());
         assert!(matches!(Phone::connect(&invite, "Other", Net::LocalOnly).await, Err(LinkError::Refused(_))));
         assert!(matches!(shop.ask("Test", "Test").await, Err(LinkError::NoPhone)));
+        shop.on_today(|key| Some(Today {
+            bill: key.map(|number| LiveBill { state: number, ..Default::default() }),
+            ..Default::default()
+        }));
+        shop.publish(LiveBill { state: "Ready".into(), ..Default::default() });
+        assert!(phone.today(None).await.is_err());
+        let _ = phone.next_bill().await.unwrap();
+        shop.remember(*phone.endpoint.id().as_bytes());
+        assert_eq!(phone.today(None).await.unwrap(), Today::default());
+        assert_eq!(phone.today(Some("Receipt".into())).await.unwrap().bill.unwrap().state, "Receipt");
+        shop.publish(LiveBill { state: "Locked".into(), ..Default::default() });
+        assert!(phone.today(None).await.is_err());
+        assert_eq!(phone.next_bill().await.unwrap().state, "Locked");
         let line = LiveLine { selling: "₹450".into(), floor: "₹460".into(), margin: "8%".into(), below: true, service: false, name: "Cotton kurti".into(), detail: "Blue".into(), qty: "2".into(), price: "₹500".into(), discount: "10%".into(), amount: "₹900".into(), note: "".into() };
         let bill = LiveBill { held: 1, margin: "8%".into(), lines: vec![line; 600], state: "Live".into(), ..Default::default() };
         for next in [bill, LiveBill::default()] {
@@ -868,6 +935,7 @@ mod tests {
         assert_eq!(phone.shop, "Demo Silks");
         assert!(matches!(events.recv().await, Some(Event::Connected { phone, .. }) if phone == "Pixel 8"));
 
+        assert!(phone.today(None).await.is_err());
         let p = phone.ping().await.unwrap();
         assert!(p.took < Duration::from_secs(5));
         assert!(matches!(p.route, Route::SameNetwork | Route::Finding), "{:?}", p.route);

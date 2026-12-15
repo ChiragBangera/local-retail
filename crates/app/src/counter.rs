@@ -1,5 +1,7 @@
 //! An owner has one read-only phone. Only the PIN-confirmed peer may come back.
 //! Each listener has its own key and lifetime, including while it is starting.
+pub(crate) mod today;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -86,6 +88,14 @@ pub fn refresh(c: &Shared) {
         })
         .collect();
     p.set_devices(crate::fmt::model(devices));
+}
+
+fn enable_today(c: &Shared, session: &Session) {
+    let (Some(owner), Some(shop)) = (session.owner, &session.shop) else { return };
+    let store = c.store.borrow();
+    let Some(path) = store.path().map(|p| p.to_owned()) else { return };
+    let Some(phone) = store.paired_phones().unwrap_or_default().into_iter().find(|r| r.owner_id == owner) else { return };
+    shop.on_today(move |key| phone.read_snapshot(&path, |s| today::read(s, key.as_deref())).ok());
 }
 
 fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>) {
@@ -196,6 +206,7 @@ async fn listen(
             return;
         };
         session.shop = Some(listener);
+        enable_today(c, session);
         if let Some(invite) = invite {
             let ui = c.ui();
             let p = ui.global::<Phones>();
@@ -314,6 +325,7 @@ pub fn wire(c: &Shared, demo: bool) {
             shop.remember(key);
             s.owner = Some(user.id);
             s.online = true;
+            enable_today(c, s);
             drop(sessions);
             clear_invite(c, "");
             refresh(c);

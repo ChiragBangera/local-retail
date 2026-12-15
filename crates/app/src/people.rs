@@ -18,7 +18,7 @@ fn row(id: i64, title: String, sub: String, a: String, b: String, c: String, tag
 
 /// What a bill's status says on Bills and a customer's page: cancelled, returned (all of
 /// it: no longer a sale), part returned, or the new bill of an exchange.
-fn bill_tag(b: &retail_store::sales::InvoiceSummary) -> &'static str {
+pub(crate) fn bill_tag(b: &retail_store::sales::InvoiceSummary) -> &'static str {
     match (b.status == "cancelled", b.returned_in_full, b.returned, b.exchange) {
         (true, ..) => "Cancelled",
         (_, true, _, true) => "Exchange · returned",
@@ -32,7 +32,7 @@ fn bill_tag(b: &retail_store::sales::InvoiceSummary) -> &'static str {
 
 /// How a bill was paid, in a few words for its row: "Cash + UPI", "Exchange credit + Cash",
 /// "UPI waiting", or "Not paid" when it is all dues.
-fn paid_words(b: &retail_store::sales::InvoiceSummary) -> String {
+pub(crate) fn paid_words(b: &retail_store::sales::InvoiceSummary) -> String {
     let mut ways: Vec<&str> = Vec::new();
     if b.exchange {
         ways.push("Exchange credit");

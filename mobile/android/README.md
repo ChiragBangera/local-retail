@@ -21,7 +21,14 @@ after discounts and tax, stock cost and the configured allowance. A missing
 cost or service leaves the bill margin blank (—). Held bills are counted
 separately and do not contribute to the current sale.
 
-Locking the till hides the bill until sign-in. The live counter
+Tap **Today** and select a row to open an itemised receipt. Held shows all
+open shop bills, including earlier holds. Completed shows the latest versions
+of today's finalized shop bills by the PC's local date, excluding cancellations.
+The phone reads each receipt on demand. Viewing a hold uses the till's current
+preview and leaves the cart in place. A completed receipt uses the saved prices
+and payments. Back returns to the list, then to the live counter.
+
+Locking the till hides the bills until sign-in. The live counter
 has no remote approval controls.
 
 Each owner can pair one phone. Use **Disconnect** on Android to leave the
