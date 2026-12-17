@@ -1,5 +1,6 @@
 //! New bill: scanner-first counter billing (PRD §11).
 
+mod held;
 pub(crate) mod review;
 
 use std::cell::RefCell;
@@ -17,7 +18,7 @@ use retail_store::sales::{APPROVAL_REQUIRED, Cart, CartCustomer, CartDiscount, C
 use slint::{ComponentHandle, SharedString};
 
 use crate::ctx::go;
-use crate::{Bill, BillRow, Choice, SearchRow, Shared, Suggestion, fmt};
+use crate::{Bill, BillRow, SearchRow, Shared, Suggestion, fmt};
 
 pub const DISCOUNT_REASONS: &[&str] = &[
     "Customer negotiation",
@@ -33,6 +34,7 @@ pub const DISCOUNT_REASONS: &[&str] = &[
 #[derive(Default)]
 pub struct BillState {
     pub cart: Cart,
+    held: Vec<held::Held>,
     request: Option<review::Request>,
     grant: Option<retail_store::sales::review::Grant>,
     review_qr: bool,
@@ -73,9 +75,13 @@ fn bill_credits(ctx: &Shared, cart: &Cart) -> Vec<retail_store::credits::OpenCre
 /// What the customer pays: the bill total less the exchange credit and (when editing) what
 /// was paid before. Returns (credit used, paid before counted, to pay).
 fn settle(ctx: &Shared, s: &BillState, total: Paise) -> (Paise, Paise, Paise) {
-    let available: Paise = bill_credits(ctx, &s.cart).iter().map(|c| c.left()).sum();
+    settle_cart(ctx, &s.cart, s.editing.as_ref(), total)
+}
+
+fn settle_cart(ctx: &Shared, cart: &Cart, editing: Option<&Editing>, total: Paise) -> (Paise, Paise, Paise) {
+    let available: Paise = bill_credits(ctx, cart).iter().map(|c| c.left()).sum();
     let credit = available.min(total);
-    let before = s.editing.as_ref().map(|e| e.paid_before).unwrap_or(Paise::ZERO).min(total - credit);
+    let before = editing.map(|e| e.paid_before).unwrap_or(Paise::ZERO).min(total - credit);
     (credit, before, total - credit - before)
 }
 
@@ -134,15 +140,63 @@ pub fn parse_discount(text: &str) -> Result<CartDiscount, String> {
     Ok(CartDiscount::Amount(amount.0))
 }
 
-fn payments(ui_bill: &Bill, total: Paise) -> Result<(Vec<(PaymentMode, Paise)>, Paise, Paise), String> {
+// Capture the actual controls once so a held checkout can be repriced without
+// borrowing the next customer's payment or discount fields.
+#[derive(Clone)]
+struct Form {
+    mode: i32,
+    cash: SharedString,
+    split_cash: SharedString,
+    split_upi: SharedString,
+    split_card: SharedString,
+    upi_id: Option<i64>,
+    bill_discount: SharedString,
+    discount_open: bool,
+    reason: i32,
+    walk_in: bool,
+    key: String,
+}
+
+impl Form {
+    fn read(ctx: &Shared, st: &State) -> Self {
+        let ui = ctx.ui();
+        let b = ui.global::<Bill>();
+        Self {
+            mode: b.get_pay_mode(), cash: b.get_cash_given(),
+            split_cash: b.get_split_cash(), split_upi: b.get_split_upi(), split_card: b.get_split_card(),
+            upi_id: chosen_upi(ctx, st), bill_discount: b.get_bill_discount(),
+            discount_open: b.get_discount_open(), reason: b.get_reason_index(),
+            walk_in: b.get_walk_in(), key: st.borrow().client_key.clone(),
+        }
+    }
+
+    fn restore(self, ctx: &Shared, st: &State) {
+        let ui = ctx.ui();
+        let b = ui.global::<Bill>();
+        st.borrow_mut().client_key = self.key;
+        b.set_pay_mode(self.mode);
+        b.set_cash_given(self.cash);
+        b.set_split_cash(self.split_cash);
+        b.set_split_upi(self.split_upi);
+        b.set_split_card(self.split_card);
+        let i = self.upi_id.and_then(|id| st.borrow().upi_ids.iter().position(|x| *x == id));
+        b.set_upi_index(i.unwrap_or(0) as i32);
+        b.set_bill_discount(self.bill_discount);
+        b.set_discount_open(self.discount_open);
+        b.set_reason_index(self.reason);
+        b.set_walk_in(self.walk_in);
+    }
+}
+
+fn payments(form: &Form, total: Paise) -> Result<(Vec<(PaymentMode, Paise)>, Paise, Paise), String> {
     // Returns (payments applied, change to give, amount left due).
-    match ui_bill.get_pay_mode() {
+    match form.mode {
         0 => {
-            let given = ui_bill.get_cash_given();
+            let given = &form.cash;
             if given.trim().is_empty() {
                 return Ok((vec![(PaymentMode::Cash, total)], Paise::ZERO, Paise::ZERO));
             }
-            let g = Paise::parse(&given).map_err(|e| e.to_string())?;
+            let g = Paise::parse(given).map_err(|e| e.to_string())?;
             if g < total {
                 return Err(format!("Cash received is less than {}. Use Split / later to leave the rest due.", total.format_inr()));
             }
@@ -151,10 +205,10 @@ fn payments(ui_bill: &Bill, total: Paise) -> Result<(Vec<(PaymentMode, Paise)>, 
         1 => Ok((vec![(PaymentMode::Upi, total)], Paise::ZERO, Paise::ZERO)),
         2 => Ok((vec![(PaymentMode::Card, total)], Paise::ZERO, Paise::ZERO)),
         _ => {
-            let parse = |s: SharedString| -> Result<Paise, String> { if s.trim().is_empty() { Ok(Paise::ZERO) } else { Paise::parse(&s).map_err(|e| e.to_string()) } };
-            let cash = parse(ui_bill.get_split_cash())?;
-            let upi = parse(ui_bill.get_split_upi())?;
-            let card = parse(ui_bill.get_split_card())?;
+            let parse = |s: &str| -> Result<Paise, String> { if s.trim().is_empty() { Ok(Paise::ZERO) } else { Paise::parse(s).map_err(|e| e.to_string()) } };
+            let cash = parse(&form.split_cash)?;
+            let upi = parse(&form.split_upi)?;
+            let card = parse(&form.split_card)?;
             let paid = cash + upi + card;
             if paid > total {
                 return Err(format!("The payments add up to more than {}", total.format_inr()));
@@ -433,7 +487,7 @@ pub fn refresh(ctx: &Shared, st: &State) {
                 can_finish = false;
             }
             let give_back = s.editing.as_ref().map(|e| e.paid_before - before).unwrap_or(Paise::ZERO);
-            match payments(&b, to_pay) {
+            match payments(&Form::read(ctx, st), to_pay) {
                 Ok((pays, change, due)) => {
                     b.set_upi_part(pays.iter().any(|(m, a)| *m == PaymentMode::Upi && a.0 > 0));
                     b.set_change_text(if give_back.0 > 0 {
@@ -480,6 +534,8 @@ pub fn refresh(ctx: &Shared, st: &State) {
             "Short stock and below safe price · Owner approval needed".into()
         } else if !shortfalls.is_empty() {
             "Short stock · Owner approval needed".into()
+        } else if owner && s.editing.is_none() && retail_store::sales::has_hand_discount(&s.cart) {
+            "Below safe price".into()
         } else {
             "Below safe price · Owner approval needed".into()
         };
@@ -524,7 +580,7 @@ pub fn refresh(ctx: &Shared, st: &State) {
     } else {
         bill_customer(ctx, st).and_then(|id| ctx.store.borrow().open_credits(Some(id)).ok()).unwrap_or_default().into_iter().filter(|c| !s.cart.credits.contains(&c.id)).collect()
     };
-    if paired && s.request.is_none() { crate::counter::publish(ctx, &b, sale, &margins); }
+    if paired && review::front(&s).is_none() { crate::counter::publish(ctx, &b, sale, &margins); }
     b.set_customer_credit(if theirs.is_empty() {
         "".into()
     } else {
@@ -606,6 +662,11 @@ fn add_variant(ctx: &Shared, st: &State, v: &VariantInfo) {
 }
 
 fn reset(ctx: &Shared, st: &State) {
+    reset_inputs(ctx, st);
+    refresh(ctx, st);
+}
+
+fn reset_inputs(ctx: &Shared, st: &State) {
     review::clear(ctx, st, "Cleared");
     {
         let mut s = st.borrow_mut();
@@ -630,7 +691,6 @@ fn reset(ctx: &Shared, st: &State) {
     clear_customer_box(&b, st);
     b.set_walk_in(false);
     b.set_ask_who(false);
-    refresh(ctx, st);
 }
 
 /// The customer bar's box, empty again: no list, no new customer.
@@ -717,25 +777,19 @@ fn pick_customer(ctx: &Shared, st: &State, c: &retail_store::parties::Customer) 
 }
 
 fn checkout(ctx: &Shared, st: &State, cart: &Cart, with_qr: bool) -> Result<(Checkout, Paise), String> {
-    let ui = ctx.ui();
-    let b = ui.global::<Bill>();
+    checkout_form(ctx, &Form::read(ctx, st), cart, st.borrow().editing.as_ref(), with_qr)
+}
+
+fn checkout_form(ctx: &Shared, form: &Form, cart: &Cart, editing: Option<&Editing>, with_qr: bool) -> Result<(Checkout, Paise), String> {
     let total = ctx.store.borrow().preview_sale(cart).map_err(|e| e.to_string())?.totals.grand_total;
-    let (_, _, to_pay) = settle(ctx, &st.borrow(), total);
-    let (mut pays, change, _) = payments(&b, to_pay)?;
+    let (_, _, to_pay) = settle_cart(ctx, cart, editing, total);
+    let (mut pays, change, _) = payments(form, to_pay)?;
     let upi_waiting: Paise = if with_qr { pays.iter().filter(|(m, _)| *m == PaymentMode::Upi).map(|(_, a)| *a).sum() } else { Paise::ZERO };
     if with_qr {
         pays.retain(|(m, _)| *m != PaymentMode::Upi);
     }
-    let upi_id = chosen_upi(ctx, st);
-    let key = {
-        let mut s = st.borrow_mut();
-        if s.client_key.is_empty() {
-            s.client_key = new_client_key();
-        }
-        s.client_key.clone()
-    };
     // The store works out the exchange credit and what was paid before.
-    let co = Checkout { upi_id, upi_waiting, payments: pays, client_key: key, stock_override: None, tailoring_order_id: None, advance_applied: Paise::ZERO };
+    let co = Checkout { upi_id: form.upi_id, upi_waiting, payments: pays, client_key: form.key.clone(), stock_override: None, tailoring_order_id: None, advance_applied: Paise::ZERO };
     Ok((co, change))
 }
 
@@ -752,7 +806,7 @@ fn finalize(ctx: &Shared, st: &State, stock_override: Option<OwnerOverride>, wit
         Err(e) => return ctx.toast(e, "danger"),
     };
     co.stock_override = stock_override.clone();
-    let user = ctx.actor();
+    let Some(user) = ctx.user() else { return };
     if let Some(g) = &st.borrow().grant
         && g.with_qr() != with_qr
     {
@@ -769,7 +823,7 @@ fn finalize(ctx: &Shared, st: &State, stock_override: Option<OwnerOverride>, wit
         None => {
             let sale = match grant {
                 Some(g) if stock_override.is_none() => ctx.store.borrow_mut().finish_reviewed(&user, &cart, &co, g),
-                _ => ctx.store.borrow_mut().finalize_sale(&user, &cart, &co),
+                _ => ctx.store.borrow_mut().finish_counter_bill(&user, &cart, &co),
             };
             (sale, Paise::ZERO)
         }
@@ -1086,15 +1140,13 @@ pub fn wire(ctx: &Shared) -> State {
 
     let (c, s) = (ctx.clone(), st.clone());
     b.on_show_qr(move || {
-        let ui = c.ui();
-        let b = ui.global::<Bill>();
         let cart = s.borrow().cart.clone();
         let total = match c.store.borrow().preview_sale(&cart) {
             Ok(p) => p.totals.grand_total,
             Err(e) => return c.error(&e),
         };
         let (_, _, to_pay) = settle(&c, &s.borrow(), total);
-        let upi: Paise = match payments(&b, to_pay) {
+        let upi: Paise = match payments(&Form::read(&c, &s), to_pay) {
             Ok((pays, _, _)) => pays.iter().filter(|(m, _)| *m == PaymentMode::Upi).map(|(_, a)| *a).sum(),
             Err(e) => return c.toast(e, "danger"),
         };
@@ -1125,55 +1177,7 @@ pub fn wire(ctx: &Shared) -> State {
         reset(&c, &s);
     });
 
-    let (c, s) = (ctx.clone(), st.clone());
-    b.on_hold(move || {
-        let cart = s.borrow().cart.clone();
-        if cart.is_empty() {
-            return;
-        }
-        let r = c.store.borrow_mut().hold_bill(&c.actor(), "", &cart);
-        match r {
-            Ok(_) => {
-                reset(&c, &s);
-                c.toast("Bill held. Open it again from Held bills.", "success");
-            }
-            Err(e) => c.error(&e),
-        }
-    });
-
-    let c = ctx.clone();
-    b.on_open_held(move || {
-        let held = c.store.borrow().held_bills().unwrap_or_default();
-        let ui = c.ui();
-        let b = ui.global::<Bill>();
-        b.set_held(fmt::model(held.into_iter().map(|h| Choice { id: h.id as i32, label: held_label(&h).into() }).collect()));
-        b.set_held_open(true);
-    });
-
-    let (c, s) = (ctx.clone(), st.clone());
-    b.on_resume(move |id| {
-        let current = s.borrow().cart.clone();
-        if !current.is_empty() {
-            let _ = c.store.borrow_mut().hold_bill(&c.actor(), "", &current);
-        }
-        let r = c.store.borrow_mut().resume_bill(id as i64);
-        match r {
-            Ok(cart) => {
-                {
-                    let mut st = s.borrow_mut();
-                    st.cart = cart;
-                    st.client_key = new_client_key();
-                    st.focus_tick += 1;
-                }
-                c.ui().global::<Bill>().set_held_open(false);
-                refresh(&c, &s);
-                if !current.is_empty() {
-                    c.toast("The bill you were on is now held", "success");
-                }
-            }
-            Err(e) => c.error(&e),
-        }
-    });
+    held::wire(ctx, &st);
 
     // Dues collected from the counter card, in the same window as Customers (§6.1).
     let (c, s) = (ctx.clone(), st.clone());
@@ -1412,19 +1416,10 @@ fn note_removed(ctx: &Shared, line: &CartLine, qty: Qty) {
     }
 }
 
-/// "Bill with 3 items · held by Ravi at 14:20 when the app locked", or "Priya Rao, 2 items ·
-/// held by Ramesh at 22:00".
-fn held_label(h: &retail_store::sales::HeldBill) -> String {
-    let at = h.at.get(11..16).unwrap_or("");
-    let by = if h.by.is_empty() { String::new() } else { format!(" by {}", h.by) };
-    let when = if h.at_lock { format!("held{by} at {at} when the app locked") } else { format!("held{by} at {at}") };
-    format!("{} · {when}", h.label)
-}
-
 /// When the app locks: the bill being made is held under `by`'s name and the counter cleared,
 /// with its windows closed. Returns whether there was a bill to hold.
 pub fn hold_at_lock(ctx: &Shared, st: &State, by: &retail_store::setup::User) -> bool {
-    review::clear(ctx, st, "Locked");
+    review::lock(ctx, st);
     let cart = st.borrow().cart.clone();
     let ui = ctx.ui();
     let b = ui.global::<Bill>();

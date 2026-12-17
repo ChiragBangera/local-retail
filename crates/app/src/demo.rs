@@ -1424,17 +1424,36 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 }
             }
         }
-        ("bill", "approve") | ("bill", "approvereason") => {
-            // 60% off a kurti is below its safe price, so finishing asks for the owner's PIN.
+        ("bill", "approve" | "approvereason" | "ownerdiscount" | "pending" | "waiting") => {
+            if extra != "ownerdiscount" {
+                prepare_snapshot(ctx, page, "employee");
+            }
             let state = ctx.bill_state.borrow().clone();
             let Some(state) = state else { return };
             if let Some(v) = ctx.store.borrow().search_variants("kurti teal", 1).unwrap_or_default().first() {
                 crate::bill::add_after_new_product(ctx, &state, v.variant_id);
             }
             let b = ui.global::<crate::Bill>();
+            b.set_walk_in(true);
+            b.set_discount_open(true);
             b.set_bill_discount("60%".into());
             b.invoke_apply_discount();
+            let phone = matches!(extra, "pending" | "waiting");
+            if phone { ui.global::<crate::Phones>().set_reviewers(1); }
             b.invoke_finish();
+            if extra == "ownerdiscount" { return; }
+            if phone {
+                b.invoke_review("ask".into());
+                if extra == "pending" {
+                    b.invoke_review("hold".into());
+                    let next = ctx.store.borrow().search_variants("shirt", 1).unwrap_or_default();
+                    if let Some(v) = next.first() {
+                        crate::bill::add_after_new_product(ctx, &state, v.variant_id);
+                    }
+                    b.invoke_open_held();
+                }
+                return;
+            }
             let app = ui.global::<crate::App>();
             if extra == "approve" {
                 app.set_pin_entry("25".into());

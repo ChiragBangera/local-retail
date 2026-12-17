@@ -43,9 +43,17 @@ keep their existing discount restrictions. Scroll to **Approve** or **Reject**,
 choose a reason or type one and confirm. Only an approved proposal changes the
 counter. The cashier checks the payment and finishes the bill on the PC.
 
-The five-minute window starts when the cashier asks. Cancelling, holding or
-locking ends the request. A changed checkout needs a fresh decision if it still
-requires an override. Only the connected counter supports these decisions.
+Choose **Hold bill** while waiting to serve another customer. The phone shows
+requests in order. Open **Held bills** to see the decision or cancel a pending
+request. Open an approved bill to check payment and finish. Holding a bill
+leaves stock available for other sales.
+
+The five-minute window starts when the cashier asks. The phone can reconnect
+during that window. Cancellation, expiry, lock or restart ends the request
+and preserves the original held bill. A changed checkout needs a fresh
+decision if it still requires an override. A signed-in owner can finish a
+discount-only exception on a new sale without entering a PIN again.
+Only the connected counter supports phone decisions.
 The separate link test cannot approve a sale.
 
 Each owner can pair one phone. Use **Disconnect** on Android to leave the

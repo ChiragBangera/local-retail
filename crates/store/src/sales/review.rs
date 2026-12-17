@@ -141,6 +141,14 @@ pub struct Grant {
 }
 
 impl Grant {
+    pub fn cart(&self) -> &Cart {
+        self.quote.cart()
+    }
+
+    pub fn payable(&self) -> Paise {
+        self.quote.sale().totals.grand_total - self.quote.checkout().advance_applied
+    }
+
     pub fn expired(&self) -> bool {
         Instant::now() >= self.until
     }

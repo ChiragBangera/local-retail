@@ -416,6 +416,39 @@ impl Store {
         shortfalls(self.conn(), cart)
     }
 
+    /// At the unlocked till the signed-in owner can authorize their own discount.
+    /// All other exceptions still go through the normal approval check.
+    pub fn finish_counter_bill(&mut self, cashier: &User, cart: &Cart, co: &Checkout) -> StoreResult<FinalizedSale> {
+        if !cashier.is_owner() || self.is_counter_only() || co.stock_override.is_some()
+            || co.tailoring_order_id.is_some() || !cart.credits.is_empty() || !has_hand_discount(cart)
+        {
+            return self.finalize_sale(cashier, cart, co);
+        }
+        self.tx(|tx| {
+            if let Some(existing) = find_by_key(tx, &co.client_key)? {
+                return Ok(existing);
+            }
+            let active = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND active AND NOT removed AND role='owner' AND NOT must_change_pin)",
+                [cashier.id], |r| r.get::<_, bool>(0),
+            )?;
+            if !active {
+                return invalid("Sign in again");
+            }
+            let prepared = assess_sale(tx, cart, co, None)?;
+            let mut checkout = co.clone();
+            if !prepared.low.is_empty() && prepared.short.is_empty() && prepared.over.is_none() && prepared.over_discount.is_none() {
+                let reason = cart.discount_reason.trim();
+                checkout.stock_override = Some(OwnerOverride {
+                    owner: cashier.clone(),
+                    reason: if reason.is_empty() { "Owner discretion".into() } else { reason.into() },
+                });
+            }
+            check_approval(&prepared, &checkout, false)?;
+            write_sale(tx, cashier, cart, &checkout, &prepared)
+        })
+    }
+
     pub fn finalize_sale(&mut self, cashier: &User, cart: &Cart, co: &Checkout) -> StoreResult<FinalizedSale> {
         if let Some(existing) = find_by_key(self.conn(), &co.client_key)? {
             return Ok(existing);
@@ -451,19 +484,33 @@ impl Store {
 
     /// Holds the bill on the counter under `by`'s name (Held bills shows whose it was).
     pub fn hold_bill(&mut self, by: &User, label: &str, cart: &Cart) -> StoreResult<i64> {
-        self.hold(by, label, cart, false)
+        Self::hold(self.conn(), by, label, cart, false).map(|key| key.id)
     }
 
     /// Holds the bill on the counter when the app locks (by itself after a time without use, or
     /// with the lock button), to give back to `by` when they sign in again (Users and Access PRD
     /// §8). Allowed in any session: nothing is sold.
     pub fn hold_bill_at_lock(&mut self, by: &User, cart: &Cart) -> StoreResult<i64> {
-        let id = self.hold(by, "", cart, true)?;
+        let id = Self::hold(self.conn(), by, "", cart, true)?.id;
         audit(self.conn(), Some(by.id), "bill.held_at_lock", "held_bill", Some(id), &format!("{} items", cart.lines.len()))?;
         Ok(id)
     }
 
-    fn hold(&mut self, by: &User, label: &str, cart: &Cart, at_lock: bool) -> StoreResult<i64> {
+    pub fn hold_counter_bill(&mut self, by: &User, cart: &Cart) -> StoreResult<HeldKey> {
+        self.tx(|tx| Self::hold(tx, by, "", cart, false))
+    }
+
+    /// Save the current cart and take the chosen one in a single transaction.
+    pub fn switch_held_bill(&mut self, by: &User, id: i64, current: &Cart) -> StoreResult<(HeldKey, Cart, Option<HeldKey>)> {
+        self.tx(|tx| {
+            let (token, cart) = Self::read_held(tx, id)?;
+            let held = if current.is_empty() { None } else { Some(Self::hold(tx, by, "", current, false)?) };
+            tx.execute("DELETE FROM held_bills WHERE id = ?1", [id])?;
+            Ok((HeldKey { id, token }, cart, held))
+        })
+    }
+
+    fn hold(conn: &Connection, by: &User, label: &str, cart: &Cart, at_lock: bool) -> StoreResult<HeldKey> {
         if cart.is_empty() {
             return invalid("There is nothing to hold");
         }
@@ -471,7 +518,8 @@ impl Store {
         let label = if label.trim().is_empty() {
             // "Priya Rao, 2 items" or "Bill with 1 item": whose it is and how big, to tell
             // several held bills apart.
-            let items = if cart.lines.len() == 1 { "1 item".to_string() } else { format!("{} items", cart.lines.len()) };
+            let quantity: Qty = cart.lines.iter().map(|l| Qty(l.qty)).sum();
+            let items = if quantity == Qty::ONE { "1 item".to_string() } else { format!("{quantity} items") };
             match cart.customer.as_ref().map(|c| c.name.trim()).filter(|n| !n.is_empty()) {
                 Some(name) => format!("{name}, {items}"),
                 None => format!("Bill with {items}"),
@@ -479,11 +527,13 @@ impl Store {
         } else {
             label.trim().to_string()
         };
-        self.conn().execute(
+        let at = now_string();
+        conn.execute(
             "INSERT INTO held_bills(label, payload, created_at, user_id, at_lock) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![label, payload, now_string(), by.id, at_lock],
+            params![label, payload, at, by.id, at_lock],
         )?;
-        Ok(self.conn().last_insert_rowid())
+        let id = conn.last_insert_rowid();
+        Ok(HeldKey { id, token: held_token(id, &at, &payload) })
     }
 
     /// Held bills, newest first, with whose each is.
@@ -503,12 +553,15 @@ impl Store {
     /// Read without resuming. The token changes even when SQLite reuses the last
     /// hold's row number for a different cart within the same second.
     pub fn held_cart(&self, id: i64) -> StoreResult<(String, Cart)> {
-        let (payload, at): (String, String) = self
-            .conn()
+        Self::read_held(self.conn(), id)
+    }
+
+    fn read_held(conn: &Connection, id: i64) -> StoreResult<(String, Cart)> {
+        let (payload, at): (String, String) = conn
             .query_row("SELECT payload, created_at FROM held_bills WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .ok_or_else(|| StoreError::NotFound("Held bill".into()))?;
-        let token = blake3::hash(format!("{id}:{at}:{payload}").as_bytes()).to_hex().to_string();
+        let token = held_token(id, &at, &payload);
         Ok((token, serde_json::from_str(&payload)?))
     }
 
@@ -795,6 +848,16 @@ pub(crate) struct PreparedSale {
     over_discount: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct HeldKey {
+    pub id: i64,
+    pub token: String,
+}
+
+fn held_token(id: i64, at: &str, payload: &str) -> String {
+    blake3::hash(format!("{id}:{at}:{payload}").as_bytes()).to_hex().to_string()
+}
+
 /// A bill put aside at the counter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldBill {
@@ -841,14 +904,19 @@ pub const APPROVAL_REQUIRED: &str = "Owner approval required";
 /// `limit`: an employee's discount allowance and name (None for the owner).
 pub(crate) fn prepare_sale(conn: &Connection, cart: &Cart, co: &Checkout, hide_floor: bool, limit: Option<(i64, &str)>) -> StoreResult<PreparedSale> {
     let prepared = assess_sale(conn, cart, co, limit)?;
-    let PreparedSale { short, low, over, over_discount, .. } = &prepared;
+    check_approval(&prepared, co, hide_floor || limit.is_some())?;
+    Ok(prepared)
+}
+
+fn check_approval(prepared: &PreparedSale, co: &Checkout, hide_floor: bool) -> StoreResult<()> {
+    let PreparedSale { short, low, over, over_discount, .. } = prepared;
     if !short.is_empty() || !low.is_empty() || over.is_some() || over_discount.is_some() {
         match &co.stock_override {
             Some(o) if o.owner.is_owner() && !o.reason.trim().is_empty() => {}
             Some(o) if o.reason.trim().is_empty() => return invalid("Write why the owner approves this bill"),
             // Give the same answer for a staff limit and a pricing exception, even
             // when the cashier is supplied directly outside a counter session.
-            _ if (hide_floor || limit.is_some()) && (!low.is_empty() || over_discount.is_some()) => {
+            _ if hide_floor && (!low.is_empty() || over_discount.is_some()) => {
                 return Err(StoreError::NeedsApproval(APPROVAL_REQUIRED.into()));
             }
             _ => {
@@ -860,7 +928,7 @@ pub(crate) fn prepare_sale(conn: &Connection, cart: &Cart, co: &Checkout, hide_f
             }
         }
     }
-    Ok(prepared)
+    Ok(())
 }
 
 // Pricing and exception detection only. A request can quote a sale but cannot write it.

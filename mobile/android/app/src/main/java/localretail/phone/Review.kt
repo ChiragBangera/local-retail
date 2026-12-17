@@ -74,6 +74,7 @@ internal fun ReviewScreen(
     val type = MaterialTheme.typography
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val title = if (bill.state == "Held") "Review held bill" else "Review bill"
     val scroll = rememberLazyListState()
     // A replacement quote closes any outstanding confirmation, including on another owner's phone.
     var edit by remember(request.version) { mutableStateOf<Int?>(null) }
@@ -99,11 +100,11 @@ internal fun ReviewScreen(
     var leave by remember { mutableStateOf(false) }
     BackHandler { if (!busy) leave = true }
     LazyColumn(
-        Modifier.fillMaxSize().systemBarsPadding().semantics { paneTitle = "Review bill" },
+        Modifier.fillMaxSize().systemBarsPadding().semantics { paneTitle = title },
         state = scroll, contentPadding = PaddingValues(16.dp),
     ) {
         item {
-            Text("Review bill", style = type.headlineSmall, modifier = Modifier.semantics {
+            Text(title, style = type.headlineSmall, modifier = Modifier.semantics {
                 heading()
                 liveRegion = LiveRegionMode.Assertive
             })

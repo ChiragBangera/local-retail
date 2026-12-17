@@ -463,6 +463,52 @@ fn discount_below_safe_price_needs_owner() {
 }
 
 #[test]
+fn signed_in_owner_can_finish_only_a_discount_exception() {
+    let (mut s, owner) = setup();
+    let id = tshirt(&mut s, &owner)[0];
+    s.post_opening_stock(&owner, id, Qty::units(2), rs(520)).unwrap();
+    let cart = |qty| Cart { lines: vec![cart_line(&s, id, qty, CartDiscount::Percent(3_000))], discount_reason: "Price match".into(), ..Default::default() };
+    let low = cart(1);
+    let short = cart(3);
+    let co = cash(s.preview_sale(&low).unwrap().totals.grand_total);
+    let more = cash(s.preview_sale(&short).unwrap().totals.grand_total);
+    assert!(matches!(s.finish_counter_bill(&owner, &short, &more), Err(StoreError::NeedsApproval(_))));
+    s.add_cashier(&owner, "Staff", "6082").unwrap();
+    let staff = s.sign_in_pin("6082").unwrap();
+    assert!(matches!(s.finish_counter_bill(&staff, &low, &co), Err(StoreError::NeedsApproval(m)) if m == "Owner approval required"));
+    s.set_counter_only(true);
+    assert!(matches!(s.finish_counter_bill(&owner, &low, &co), Err(StoreError::NeedsApproval(_))));
+    s.set_counter_only(false);
+    let sale = s.finish_counter_bill(&owner, &low, &co).unwrap();
+    assert_eq!(s.finish_counter_bill(&owner, &low, &co).unwrap().invoice_id, sale.invoice_id);
+    let log = s.activity(10).unwrap();
+    assert_eq!(log.iter().filter(|(_, who, action, detail)| {
+        who == &owner.name && action == "sale.below_floor_override" && detail.contains("Price match")
+    }).count(), 1);
+    assert_eq!(s.variant(id).unwrap().on_hand, Qty::ONE);
+    assert_healthy(&s);
+}
+
+#[test]
+fn switching_held_bills_is_atomic() {
+    let (mut s, owner) = setup();
+    let id = tshirt(&mut s, &owner)[0];
+    let a = Cart { lines: vec![cart_line(&s, id, 1, CartDiscount::None)], ..Default::default() };
+    let b = Cart { lines: vec![cart_line(&s, id, 2, CartDiscount::None)], ..Default::default() };
+    let key = s.hold_counter_bill(&owner, &a).unwrap();
+    assert!(s.switch_held_bill(&owner, key.id + 1, &b).is_err());
+    assert_eq!(s.held_bills().unwrap().len(), 1);
+    let (loaded, cart, held) = s.switch_held_bill(&owner, key.id, &b).unwrap();
+    assert_eq!(loaded, key);
+    assert_eq!(cart, a);
+    assert_eq!(s.held_bills().unwrap().len(), 1);
+    let held = held.unwrap();
+    assert_eq!(s.held_bills().unwrap()[0].label, "Bill with 2 items");
+    assert_eq!(s.held_cart(held.id).unwrap(), (held.token, b));
+    assert_healthy(&s);
+}
+
+#[test]
 fn old_dues_from_paper_ledger() {
     let (mut s, owner) = setup();
     let c = s.save_customer(&owner, None, &CustomerInput { name: "Old customer".into(), phone: "9000000001".into(), ..Default::default() }).unwrap();

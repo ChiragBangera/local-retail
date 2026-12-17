@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.22 |
+| Version | 0.23 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1175,10 +1175,19 @@ bill before any decision. Put Reject on the left and Approve on the right after
 the receipt. Confirm the total and reason in a dialog. The cashier finishes on
 the PC.
 
+Make Hold bill the primary action while waiting. Free the scanner at once
+after saving the draft. On the phone, identify a held bill in the review
+title. In Held bills, align the customer and time on the left, a status
+pill and a single action on the right. Show Cancel request while pending
+and Open when ready. Keep the next customer's checkout in place when a
+reply arrives. A signed-in owner can finish a discount-only exception
+directly. Employees see the same neutral prompt as before.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-16 | 0.23 | Held approval states and owner discount checkout (§18.13). |
 | 2026-12-15 | 0.22 | Role-specific pricing details on bills and reports. |
 | 2026-12-15 | 0.21 | Review complete bills and preview discounts before an owner decision (§18.13). |
 | 2026-12-15 | 0.20 | Today and read-only receipts on Android (§18.12). |

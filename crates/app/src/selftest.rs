@@ -1341,9 +1341,58 @@ fn run(c: &Shared) -> Vec<String> {
         let decide = |action| answer(c, &phone, pending_version(&state).unwrap(), action);
         check(preview() && decide(Reject { reason: "Reduce discount".into() }).is_empty()
             && b.get_total() == original && !b.get_approved(), "rejecting a phone preview keeps the original bill", &mut f);
-        check(preview() && decide(Approve { reason: "Price match".into() }).is_empty()
-            && b.get_approved() && !b.get_finished() && b.get_total() != original,
-            "phone approval applies the item discount and waits for the cashier", &mut f);
+        b.set_walk_in(true);
+        b.invoke_review("ask".into());
+        let first = pending_version(&state).unwrap();
+        b.invoke_review("hold".into());
+        let newest = || c.store.borrow().held_bills().unwrap()[0].id as i32;
+        let a = newest();
+        check(b.get_rows().row_count() == 0 && b.get_review_stage().is_empty() && b.get_cash_given().is_empty()
+            && pending_version(&state).as_ref() == Some(&first), "holding a request frees the counter and keeps the phone review", &mut f);
+        b.invoke_scan(m.barcode.clone().into());
+        b.set_pay_mode(2);
+        b.invoke_payment_changed();
+        b.invoke_review("ask".into());
+        b.invoke_review("hold".into());
+        let second = newest();
+        b.invoke_scan(m.barcode.clone().into());
+        b.set_cash_given("1000".into());
+        b.invoke_cash_changed();
+        let current = state.borrow().cart.clone();
+        b.invoke_open_held();
+        let badge = |id| b.get_held().iter().find(|h| h.id == id).unwrap().tag;
+        check(badge(a) == "Pending" && badge(second) == "Pending"
+            && pending_version(&state).as_ref() == Some(&first), "multiple pending bills stay in request order", &mut f);
+        let approve = || Approve { reason: "Price match".into() };
+        check(decide(Discount { line: 0, value: "10%".into() }).is_empty()
+            && !answer(c, &phone, first, approve()).is_empty()
+            && decide(approve()).is_empty() && badge(a) == "Approved" && badge(second) == "Pending"
+            && !b.get_approved() && state.borrow().cart == current && b.get_cash_given() == "1000",
+            "a revised held bill needs its latest version and never changes the next customer's checkout", &mut f);
+        check(decide(Reject { reason: "Check payment".into() }).is_empty() && badge(second) == "Declined"
+            && pending_version(&state).is_none() && state.borrow().cart == current,
+            "declining the next queued request leaves the counter alone", &mut f);
+        b.invoke_resume(second);
+        let third = newest();
+        check(b.get_pay_mode() == 2 && !b.get_approved() && b.get_cash_given().is_empty(),
+            "opening a declined bill restores its own payment and holds the other cart", &mut f);
+        b.invoke_clear();
+        b.invoke_open_held();
+        b.invoke_resume(third);
+        b.invoke_review("ask".into());
+        b.invoke_review("hold".into());
+        let cancelled = newest();
+        b.invoke_open_held();
+        b.invoke_cancel_request(cancelled);
+        check(pending_version(&state).is_none() && badge(cancelled).is_empty(),
+            "cancelling a held request keeps its draft", &mut f);
+        b.invoke_resume(cancelled);
+        b.invoke_clear();
+        b.invoke_open_held();
+        b.invoke_resume(a);
+        check(b.get_approved() && !b.get_finished() && b.get_total() != original && b.get_cash_given() == "2000"
+            && b.get_walk_in() && b.get_held_count() == 0,
+            "the approved item discount and original cash return only when the bill is opened", &mut f);
         b.set_cash_given("20".into());
         b.invoke_cash_changed();
         check(!b.get_can_finish() && b.get_message().contains("Cash received"), "short cash still blocks an approved bill", &mut f);
@@ -5930,6 +5979,16 @@ fn auto_lock(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
             &format!("cashier gets the same neutral approval message at {off}"), f);
         app.invoke_pin_cancelled();
     }
+    let state = c.bill_state.borrow().as_ref().unwrap().clone();
+    ui.global::<crate::Phones>().set_reviewers(1);
+    b.invoke_finish();
+    b.invoke_review("ask".into());
+    b.invoke_review("hold".into());
+    let waiting = c.store.borrow().held_bills().unwrap()[0].id;
+    check(crate::bill::review::pending_version(&state).is_some() && b.get_review_stage().is_empty(),
+        "staff can hold a discount exception while the owner reviews it", f);
+    ui.global::<crate::Phones>().set_reviewers(0);
+    b.invoke_scan(m.barcode.clone().into());
     b.invoke_set_discount(0, "".into());
     check(!crate::lock::check(c, Duration::from_secs(9 * 60)), "nine minutes without use: still open", f);
     app.set_pin_open(true);
@@ -5940,6 +5999,8 @@ fn auto_lock(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
         "locked: the bill is held under Kiran's name, the counter is clear, and the owner's PIN window is closed",
         f,
     );
+    check(crate::bill::review::pending_version(&state).is_none() && c.store.borrow_mut().resume_bill(waiting).is_ok(),
+        "locking cancels phone authority and preserves the held original", f);
     check(si.get_note().contains("Kiran's bill is held"), "the sign-in screen says why it locked and whose bill is held", f);
     // Pick your name, then your PIN (Users and Access PRD §8a): everyone is listed, and the
     // person whose session locked is picked; a PIN opens only the person picked.
@@ -5955,7 +6016,7 @@ fn auto_lock(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
     check(c.is_owner() && lines(c) == 0 && app.get_page() == "bill" && si.get_note().is_empty(), "the owner signs in to New bill, empty; Kiran's bill stays held", f);
     b.invoke_open_held();
     let rows = b.get_held();
-    check((0..rows.row_count()).filter_map(|i| rows.row_data(i)).any(|r| r.label.contains("held by Kiran at ") && r.label.contains("when the app locked")), "Held bills says whose it is and that the app held it", f);
+    check((0..rows.row_count()).filter_map(|i| rows.row_data(i)).any(|r| r.sub.starts_with("Kiran · ") && r.sub.contains("At lock")), "Held bills says whose it is and that the app held it", f);
     b.set_held_open(false);
 
     // Kiran comes back: the bill is on the counter again.

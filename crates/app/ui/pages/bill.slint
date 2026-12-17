@@ -3,7 +3,7 @@
 import { ScrollView, ListView, LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { TextBox, Button, IconButton, Field, Select, Segmented, Check, CheckChip, SuggestField, Suggestion, Banner, Pill, Muted, Icons, Icon, Divider, VDivider, Panel, EmptyState, TableHeader, Th, Td, Dialog, PageTitle, Nav } from "../components.slint";
-import { App, Choice, ListRow } from "../state.slint";
+import { App, ListRow } from "../state.slint";
 import { Phones } from "phones.slint";
 import { Upi, WaitingStrip } from "upi.slint";
 
@@ -145,7 +145,8 @@ export global Bill {
     in property <[SearchRow]> unknown-results;
     // Held bills dialog
     in-out property <bool> held-open;
-    in property <[Choice]> held;
+    in property <[ListRow]> held;
+    callback cancel-request(int);
 
     callback scan(string);
     callback search-changed(string);
@@ -493,7 +494,7 @@ export component BillPage inherits Rectangle {
                         has-icon: true;
                         icon: Icons.pause;
                         kind: "subtle";
-                        enabled: Bill.held-count > 0;
+                        enabled: Bill.held-count > 0 && Bill.editing == "";
                         clicked => { Bill.open-held(); }
                     }
                     Button {
@@ -501,7 +502,7 @@ export component BillPage inherits Rectangle {
                         shortcut: "F8";
                         has-icon: true;
                         icon: Icons.pause;
-                        enabled: Bill.rows.length > 0 && !Bill.finished;
+                        enabled: Bill.rows.length > 0 && !Bill.finished && Bill.editing == "";
                         clicked => { Bill.hold(); }
                     }
                     Button {
@@ -866,7 +867,7 @@ export component BillPage inherits Rectangle {
                     }
                     if Bill.discount-open: VerticalLayout {
                         spacing: Theme.s2;
-                        if App.discount-note != "": Muted { text: App.discount-note; }
+                        if App.discount-note != "" && Bill.message == "": Muted { text: App.discount-note; }
                         HorizontalLayout {
                             spacing: Theme.s2;
                             // It counts as it is typed: no Apply button (the user, 2026-12-07).
@@ -1079,14 +1080,41 @@ export component BillPage inherits Rectangle {
 
     if Bill.held-open: Dialog {
         title: "Held bills";
-        dialog-width: 560px;
+        dialog-width: 600px;
         close => { Bill.held-open = false; }
-        Muted { text: "Held bills do not change stock. Open one to continue billing."; }
-        for h in Bill.held: HorizontalLayout {
-            spacing: Theme.s2;
-            // Whose it is and when can take two lines (Users and Access PRD §8).
-            Td { text: h.label; horizontal-stretch: 1; wrap: word-wrap; overflow: clip; }
-            Button { text: "Open"; clicked => { Bill.resume(h.id); } }
+        ListView {
+            height: min(4, Bill.held.length) * 72px;
+            for h in Bill.held: HorizontalLayout {
+                height: 72px;
+                spacing: Theme.s3;
+                padding-right: Theme.s2;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: Theme.s1;
+                    Td { text: h.title; font-weight: 600; }
+                    Muted { text: h.sub; wrap: no-wrap; overflow: elide; }
+                }
+                if h.tag != "": VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Pill { text: h.tag; kind: h.kind; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Button {
+                        min-width: 136px;
+                        height: Theme.control;
+                        text: h.tag == "Pending" ? "Cancel request" : "Open";
+                        kind: h.kind == "success" ? "primary" : "secondary";
+                        clicked => {
+                            if (h.tag == "Pending") { Bill.cancel-request(h.id); }
+                            else { Bill.resume(h.id); }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -333,19 +333,20 @@ export component AppWindow inherits Window {
             max-height: 180px;
             overflow: elide;
         }
-        if Bill.review-stage == "waiting": SectionTitle { text: Bill.total + " · Items " + Bill.item-count; }
+        if Bill.review-stage == "waiting": SectionTitle { text: Bill.total + " · " + Bill.item-count + (Bill.item-count == "1" ? " item" : " items"); }
         if Bill.review-stage == "choose": Button {
             text: "Ask owner's phone"; kind: "primary"; horizontal-stretch: 1;
             init => { self.focus(); }
             clicked => { Bill.review("ask"); }
         }
         if Bill.review-stage == "waiting": Button {
-            text: "Hold bill"; horizontal-stretch: 1;
+            text: "Hold bill"; kind: "primary"; horizontal-stretch: 1;
+            init => { self.focus(); }
             clicked => { Bill.review("hold"); }
         }
         HorizontalLayout {
             spacing: Theme.s3;
-            Button { text: "Cancel"; horizontal-stretch: 1; init => { if (Bill.review-stage == "waiting") { self.focus(); } } clicked => { Bill.review("cancel"); } }
+            Button { text: "Cancel"; horizontal-stretch: 1; clicked => { Bill.review("cancel"); } }
             Button { text: "Use owner PIN"; horizontal-stretch: 1; clicked => { Bill.review("pin"); } }
         }
     }

@@ -4,7 +4,7 @@ S002,Products,Create apparel matrix,One style with sizes S M L and two colors,Cr
 S003,Purchase,Post vendor stock bill,Known and unknown barcodes in a draft vendor bill,Preserve draft resolve barcode require owner approval then post stock and accounting atomically,NEEDS_REVIEW
 S004,Purchase,Draft does not add stock,PB003 remains Draft,No stock payable input GST or journal effect until approval,NEEDS_REVIEW
 S005,Billing,Regular negotiated discount,VAR002 quantity 2 with 10 percent customer negotiation discount,Fast cashier flow records reason discount allocation net sales margin and budget usage,NEEDS_REVIEW
-S006,Discount,High discount approval,VAR007 with 25 percent owner-discretion discount,Request owner PIN record authorizer and show margin and yearly budget impact,NEEDS_REVIEW
+S006,Discount,High discount approval,VAR007 with 25 percent owner-discretion discount,Record signed-in owner or request staff override by phone or owner PIN and show margin only to the owner,NEEDS_REVIEW
 S007,GST,Discount crosses apparel threshold,VAR007 listed at 2799 and sold at 2449 after discount,Apply effective-dated per-piece sale-value rule preserve explanation and flag for accountant golden-test approval,NEEDS_CA_REVIEW
 S008,Stock,Owner negative-stock override,Sell a variant with zero available stock,Block cashier then allow owner PIN plus required reason and show unresolved deficit report,NEEDS_REVIEW
 S009,Returns,Exchange size,Return VAR002 and sell VAR003,Create linked return plus new sale and preserve stock GST payment and journal trail,NEEDS_REVIEW
