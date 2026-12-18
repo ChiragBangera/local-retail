@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -57,24 +58,37 @@ internal fun TodayScreen(live: CounterBill, read: suspend (String?) -> DayBills?
     val type = MaterialTheme.typography
     val scroll = rememberLazyListState()
     // No receipt, customer or lookup key in saved instance state.
-    var selected by remember { mutableStateOf<BillTicket?>(null) }
+    var pages by remember { mutableStateOf(emptyList<String>()) }
+    val cursor = pages.lastOrNull()
+    val historyScroll = remember(cursor) { LazyListState() }
+    var selected by remember(cursor) { mutableStateOf<BillTicket?>(null) }
     val ticket = selected
     var refresh by remember { mutableIntStateOf(0) }
-    var response by remember(ticket) { mutableStateOf<DayBills?>(null) }
-    var loading by remember(ticket) { mutableStateOf(true) }
-    val back: () -> Unit = { if (ticket == null) onBack() else selected = null }
+    var response by remember(cursor, ticket) { mutableStateOf<DayBills?>(null) }
+    var loading by remember(cursor, ticket) { mutableStateOf(true) }
+    val back: () -> Unit = {
+        when {
+            ticket != null -> selected = null
+            cursor != null -> pages = emptyList()
+            else -> onBack()
+        }
+    }
     BackHandler(onBack = back)
-    LaunchedEffect(ticket, refresh, live.held, live.state == "Saved") {
+    LaunchedEffect(cursor, ticket, refresh, live.held, live.state == "Saved") {
         loading = true
-        response = read(ticket?.key)
+        response = read(ticket?.key ?: cursor)
         loading = false
     }
     val data = response
     val title = when {
-        ticket == null -> "Today"
+        ticket == null -> if (cursor == null) "Today" else "Approvals"
         ticket.held -> "Held bill"
         else -> ticket.title
     }
+    val showHistory = ticket == null && cursor == null && data?.history == true
+    val width = LocalWindowInfo.current.containerSize.width
+    val stacked = with(LocalDensity.current) { width.toDp() < 360.dp || fontScale > 1.15f }
+    val openHistory = { pages = listOf("approvals") }
     Column(Modifier.fillMaxSize().systemBarsPadding().semantics { paneTitle = title }) {
         Row(
             Modifier.fillMaxWidth().padding(16.dp),
@@ -83,17 +97,29 @@ internal fun TodayScreen(live: CounterBill, read: suspend (String?) -> DayBills?
         ) {
             ActionIcon(back, R.drawable.ic_arrow_left, "Back", c.surface, c.textPrimary, size = 48.dp)
             Text(title, style = type.headlineSmall, modifier = Modifier.weight(1f).semantics { heading() })
+            if (showHistory && !stacked) TextButton(onClick = openHistory) { Text("Approvals") }
             ActionIcon({ refresh++ }, R.drawable.ic_refresh_cw, "Refresh", c.surface, c.textPrimary, size = 48.dp, enabled = !loading)
+        }
+        if (showHistory && stacked) {
+            TextButton(onClick = openHistory, modifier = Modifier.fillMaxWidth()) { Text("Approvals") }
         }
         when {
             loading && data == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = c.accent)
             }
-            data == null -> Message("Couldn’t load bills", "Retry") { refresh++ }
-            ticket == null && data.tickets.isEmpty() -> Message("No bills yet")
-            ticket == null -> BillList(data.tickets, scroll) { selected = it }
-            data.bill == null -> Message("Bill no longer available", "Back to Today", back)
-            else -> Receipt(requireNotNull(data.bill))
+            data == null -> Message(if (cursor == null) "Couldn’t load bills" else "Couldn’t load approvals", "Retry") { refresh++ }
+            ticket != null && data.bill != null -> Receipt(requireNotNull(data.bill), data.reason)
+            ticket != null && cursor != null -> Message("Decision unavailable", "Approvals", back)
+            ticket != null -> Message("Bill no longer available", "Back to Today", back)
+            cursor != null && data.tickets.isEmpty() && pages.size == 1 -> Message("No decisions yet")
+            cursor != null -> DecisionList(
+                data, historyScroll, pages.size > 1,
+                newer = { pages = pages.dropLast(1) },
+                older = { pages = pages + it },
+                open = { selected = it },
+            )
+            data.tickets.isEmpty() -> Message("No bills yet")
+            else -> BillList(data.tickets, scroll) { selected = it }
         }
     }
 }
@@ -123,6 +149,31 @@ private fun BillList(tickets: List<BillTicket>, scroll: LazyListState, open: (Bi
                 TicketRow(row) { open(row) }
                 if (index < rows.lastIndex) HorizontalDivider(color = colours.border)
                 else Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DecisionList(
+    data: DayBills,
+    scroll: LazyListState,
+    hasNewer: Boolean,
+    newer: () -> Unit,
+    older: (String) -> Unit,
+    open: (BillTicket) -> Unit,
+) {
+    LazyColumn(state = scroll, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+        if (hasNewer) item {
+            TextButton(onClick = newer, modifier = Modifier.fillMaxWidth()) { Text("Newer") }
+        }
+        itemsIndexed(data.tickets, key = { _, t -> t.key }) { index, row ->
+            TicketRow(row) { open(row) }
+            if (index < data.tickets.lastIndex) HorizontalDivider(color = colours.border)
+        }
+        data.older?.let { cursor ->
+            item {
+                TextButton(onClick = { older(cursor) }, modifier = Modifier.fillMaxWidth()) { Text("Older") }
             }
         }
     }
@@ -159,7 +210,7 @@ private fun TicketRow(ticket: BillTicket, open: () -> Unit) {
 }
 
 @Composable
-private fun Receipt(bill: CounterBill) {
+private fun Receipt(bill: CounterBill, reason: String) {
     val c = colours
     val type = MaterialTheme.typography
     LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
@@ -171,6 +222,7 @@ private fun Receipt(bill: CounterBill) {
                 Text(listOf(bill.state, bill.cashier).filter { it.isNotBlank() }.joinToString(" · "), style = type.bodyMedium)
                 Text(bill.total.ifBlank { "—" }, style = type.displaySmall.merge(Figures))
                 Text(bill.customer, style = type.bodyLarge)
+                if (reason.isNotBlank()) Text("Reason · $reason", style = type.bodyMedium)
             }
             Section("Items", bill.items)
         }

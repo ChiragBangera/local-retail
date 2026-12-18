@@ -3,10 +3,110 @@ use retail_domain::sale::SaleTotals;
 use retail_domain::{Paise, Qty};
 use retail_link::{LiveBill, LiveLine, Ticket, Today};
 use retail_store::clock::{display_date, fmt_date, today};
+use retail_store::phones::PairedPhone;
+use retail_store::sales::review::Decision;
 use retail_store::sales::{Cart, InvoiceSummary};
 use retail_store::{Store, StoreResult};
 
 use crate::people::{bill_tag, paid_words};
+
+pub(crate) fn amounts(rows: Vec<(String, i64)>) -> Vec<(String, String)> {
+    rows.into_iter()
+        .map(|(label, value)| (label, Paise(value).format_inr()))
+        .collect()
+}
+
+fn decision_ticket(row: &Decision) -> Ticket {
+    let mut subtitle = join(&[&decision_time(row), &row.cashier, &row.customer]);
+    if let Some(invoice) = &row.invoice_number {
+        subtitle.push('\n');
+        subtitle.push_str(invoice);
+    }
+    Ticket {
+        key: format!("decision/{}", row.id),
+        held: false,
+        title: if row.approved { "Approved" } else { "Declined" }.into(),
+        subtitle,
+        total: row.total.format_inr_short(),
+    }
+}
+
+fn decision_time(row: &Decision) -> String {
+    let date = crate::fmt::date_text(row.at.get(..10).unwrap_or_default());
+    format!("{} {}", date, row.at.get(11..16).unwrap_or_default())
+}
+
+pub(crate) fn read_phone(
+    store: &Store,
+    phone: &PairedPhone,
+    key: Option<&str>,
+) -> StoreResult<Today> {
+    let mut page = Today {
+        history: true,
+        ..Default::default()
+    };
+    let Some(query) = key else {
+        return Ok(Today {
+            history: true,
+            ..read(store, None)?
+        });
+    };
+    if let Some(id) = query.strip_prefix("decision/") {
+        let Ok(id) = id.parse::<i64>() else {
+            return Ok(page);
+        };
+        let Some((row, receipt)) = store.phone_decision(phone, id)? else {
+            return Ok(page);
+        };
+        let time = decision_time(&row);
+        let items = receipt.lines.iter().map(|l| Qty(l.qty)).sum::<Qty>();
+        page.reason = row.reason;
+        page.bill = Some(LiveBill {
+            state: match row.invoice_number {
+                Some(invoice) => format!("{invoice}\n{time}"),
+                None => time,
+            },
+            cashier: row.cashier,
+            customer: customer(&row.customer),
+            items: items.to_string(),
+            total: row.total.format_inr_short(),
+            lines: receipt
+                .lines
+                .into_iter()
+                .map(|l| {
+                    let mut item = line(
+                        &l.description,
+                        Qty(l.qty),
+                        Paise(l.price),
+                        Paise(l.discount),
+                        Some(Paise(l.net)),
+                    );
+                    item.service = l.service;
+                    item
+                })
+                .collect(),
+            summary: amounts(receipt.amounts),
+            ..Default::default()
+        });
+        return Ok(page);
+    }
+    let before = if query == "approvals" {
+        None
+    } else if let Some(cursor) = query.strip_prefix("approvals/") {
+        let Ok(id) = cursor.parse::<i64>() else {
+            return Ok(page);
+        };
+        Some(id)
+    } else {
+        return read(store, key);
+    };
+    let rows = store.phone_decisions(phone, before)?;
+    if rows.len() > 30 {
+        page.older = Some(format!("approvals/{}", rows[29].id));
+    }
+    page.tickets = rows.iter().take(30).map(decision_ticket).collect();
+    Ok(page)
+}
 
 /// Fetch either the index or one receipt. Resolve keys against the shop's
 /// current day and current holds each time, never against a list position.

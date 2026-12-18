@@ -27,6 +27,12 @@ The phone reads each receipt on demand. Viewing a hold uses the till's current
 preview and leaves the cart in place. A completed receipt uses the saved prices
 and payments. Back returns to the list, then to the live counter.
 
+**Today → Approvals** lists your phone decisions across dates, newest first,
+30 at a time. Tap Approved or Declined to see the bill and reason as recorded
+at the time. The invoice number appears once the cashier uses the approval
+to complete the sale. History is read-only. It starts when the PC is updated
+and is available on a connected, paired phone with the updated app.
+
 Locking the till hides the bills until sign-in.
 
 ### Outside the shop

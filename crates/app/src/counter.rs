@@ -158,7 +158,7 @@ fn enable_owner(c: &Shared, session: &Session) {
             let _ = reply.send(message);
         });
     });
-    shop.on_today(move |key| phone.read_snapshot(&path, |s| today::read(s, key.as_deref())).ok());
+    shop.on_today(move |key| phone.read_snapshot(&path, |s| today::read_phone(s, &phone, key.as_deref())).ok());
 }
 
 fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>, latest: LiveBill) {

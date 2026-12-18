@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.28 |
+| Version | 0.29 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1229,10 +1229,21 @@ and Cancel while checking. When a custom relay exists, Use automatic
 restores the default without a network check. Changing the route keeps
 pairings. Show Reconnect on the phone when a paired device needs it.
 
+### 18.18 Phone approval history
+
+Use **Today → Approvals** for the paired owner's decisions across dates.
+Keep the action visible on an empty day. Move it below the title on narrow
+screens or with larger text. Show newest first, with Approved or Declined,
+time, cashier, customer if named, total and any resulting invoice number.
+Reuse the itemised receipt with the reason and original amounts. Keep it
+read-only. Back returns to the same list position. Use Older and Newer
+for longer histories.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-19 | 0.29 | Read-only Android approval history (§18.18). |
 | 2026-12-19 | 0.28 | Optional relay in phone settings (§18.17). |
 | 2026-12-19 | 0.27 | Single-app Android alerts with one switch (§18.16). |
 | 2026-12-18 | 0.26 | Closed-app approval alerts and request-specific reconnect (§18.16). |

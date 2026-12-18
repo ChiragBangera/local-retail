@@ -441,6 +441,12 @@ pub struct Ticket {
 pub struct Today {
     pub tickets: Vec<Ticket>,
     pub bill: Option<LiveBill>,
+    #[serde(default)]
+    pub history: bool,
+    #[serde(default)]
+    pub older: Option<String>,
+    #[serde(default)]
+    pub reason: String,
 }
 
 type TodayReader = Arc<dyn Fn(Option<String>) -> Option<Today> + Send + Sync>;

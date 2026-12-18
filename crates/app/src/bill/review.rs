@@ -30,7 +30,6 @@ impl Request {
         let q = &self.proposal;
         let cart = q.cart();
         let sale = q.sale();
-        let co = q.checkout();
         let discounts = if cart.credits.is_empty() {
             cart.lines
                 .iter()
@@ -88,13 +87,8 @@ impl Request {
             }
             bill.lines.push(line);
         }
-        today::totals(&mut bill, &sale.totals, q.charges_gst());
-        today::add(&mut bill, "Exchange credit", -co.advance_applied);
-        for (mode, amount) in &co.payments {
-            today::add(&mut bill, mode.label(), *amount);
-        }
-        today::add(&mut bill, "UPI waiting", co.upi_waiting);
-        today::add(&mut bill, "Due", q.due());
+        bill.total = sale.totals.grand_total.format_inr_short();
+        bill.summary = today::amounts(q.amounts());
         bill
     }
 }

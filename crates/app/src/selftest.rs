@@ -1352,6 +1352,17 @@ fn run(c: &Shared) -> Vec<String> {
         let decide = |action| answer(c, &phone, pending_version(&state).unwrap(), action);
         check(preview() && decide(Reject { reason: "Reduce discount".into() }).is_empty()
             && b.get_total() == original && !b.get_approved(), "rejecting a phone preview keeps the original bill", &mut f);
+        {
+            let store = c.store.borrow();
+            let page = crate::counter::today::read_phone(&store, &phone, Some("approvals")).unwrap();
+            let row = &page.tickets[0];
+            let detail = crate::counter::today::read_phone(&store, &phone, Some(&row.key)).unwrap();
+            let receipt = detail.bill.unwrap();
+            check(page.history && row.title == "Declined" && detail.reason == "Reduce discount"
+                && receipt.total == row.total && !receipt.lines.is_empty() && !receipt.lines[0].discount.is_empty()
+                && receipt.review.is_none() && receipt.lines.iter().all(|line| line.floor.is_empty()),
+                "phone history opens the declined item prices without approval controls", &mut f);
+        }
         b.set_walk_in(true);
         phones.set_reviewers(0);
         b.invoke_review("ask".into());

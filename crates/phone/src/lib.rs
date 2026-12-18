@@ -148,6 +148,9 @@ pub struct BillTicket {
 pub struct DayBills {
     pub tickets: Vec<BillTicket>,
     pub bill: Option<CounterBill>,
+    pub history: bool,
+    pub older: Option<String>,
+    pub reason: String,
 }
 
 impl From<retail_link::LiveBill> for CounterBill {
@@ -246,6 +249,9 @@ impl ShopLink {
         let phone = self.phone.clone();
         let day = on_runtime(async move { phone.today(key).await }).await??;
         Ok(DayBills {
+            history: day.history,
+            older: day.older,
+            reason: day.reason,
             tickets: day.tickets.into_iter().map(|t| BillTicket {
                 key: t.key, held: t.held, title: t.title, subtitle: t.subtitle, total: t.total,
             }).collect(),

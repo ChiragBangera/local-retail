@@ -133,7 +133,11 @@ fn quote(conn: &Connection, cashier: &User, cart: &Cart, co: &Checkout) -> Store
     })
 }
 
+mod history;
+pub use history::{Decision, DecisionReceipt, RecordedLine};
+
 pub struct Grant {
+    event_id: i64,
     quote: Quote,
     phone: PairedPhone,
     reason: String,
@@ -206,19 +210,22 @@ impl Store {
             } else {
                 "sale.phone_rejected"
             };
-            let reason = format!("Owner phone · {} · {reason}", phone.device);
+            let audit_reason = format!("Owner phone · {} · {reason}", phone.device);
             audit(
                 tx,
                 Some(owner.id),
                 event,
                 "sale",
                 None,
-                &format!("{reason} | {}", q.detail()?),
+                &format!("{audit_reason} | {}", q.detail()?),
             )?;
+            let event_id = tx.last_insert_rowid();
+            history::record(tx, event_id, owner.id, &q, reason)?;
             Ok(approve.then(|| Grant {
+                event_id,
                 quote: q,
                 phone: phone.clone(),
-                reason,
+                reason: audit_reason,
                 until,
             }))
         })
@@ -248,6 +255,12 @@ impl Store {
                 reason: grant.reason.clone(),
             });
             let sale = write_sale(tx, cashier, cart, &checkout, &q.prepared)?;
+            if tx.execute(
+                "UPDATE phone_decisions SET invoice_number=?1 WHERE event_id=?2 AND owner_id=?3 AND invoice_number IS NULL",
+                params![sale.number, grant.event_id, grant.phone.owner_id],
+            )? != 1 {
+                return invalid("Approval unavailable. Ask again.");
+            }
             // Voluntary requests also need a link to the invoice, even below the staff limit.
             audit(
                 tx,
