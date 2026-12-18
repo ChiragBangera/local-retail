@@ -7,6 +7,8 @@ export global Phones {
     in property <[PhoneRow]> devices;
     in property <int> online;
     in property <int> reviewers;
+    in property <bool> can-queue;
+    out property <bool> can-request: reviewers > 0 || can-queue;
     in property <bool> can-add;
     in property <string> device;
     callback remove(int);
@@ -32,7 +34,7 @@ export component PhonesPanel inherits Panel {
             SectionTitle { text: "Live bills"; }
         }
         if Phones.message != "": Muted { text: Phones.message; }
-        if Phones.mode == "": Muted { text: "Owner only · Same Wi-Fi"; }
+        if Phones.mode == "": Muted { text: "Owner only · Wi-Fi or mobile data"; }
         if Phones.mode == "starting": Muted { text: "Starting…"; }
         if Phones.mode == "scan": VerticalLayout {
             spacing: Theme.s3;
@@ -73,7 +75,7 @@ export component PhonesPanel inherits Panel {
             spacing: Theme.s2;
             Muted { text: Phones.device + " · Same number?"; }
             Text { text: Phones.number; font-size: Theme.fs-total; font-weight: 700; color: Theme.accent; accessible-role: text; accessible-label: Phones.number; }
-            Muted { text: "Remember this phone · View only"; }
+            Muted { text: "Allow bills and approvals over the internet"; }
         }
         if Phones.mode == "" && Phones.devices.length > 0: VerticalLayout {
             spacing: Theme.s4;

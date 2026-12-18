@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
+use iroh::address_lookup::{AddrFilter, DnsAddressLookup, PkarrPublisher, PkarrResolver};
+use iroh::endpoint::{Builder, Connection, RecvStream, SendStream, default_relay_mode, presets};
 use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, mpsc, watch};
@@ -37,7 +38,7 @@ const REPLY_TIME: Duration = Duration::from_secs(15);
 pub enum LinkError {
     #[error("That is not a Local Retail invitation. Scan the code on the shop PC again.")]
     NotAnInvite,
-    #[error("The shop PC did not answer ({0}). Check that it is on and has the link test open.")]
+    #[error("The shop PC did not answer ({0}). Check that Local Retail is open.")]
     Unreachable(String),
     #[error("The shop PC did not let this phone in: {0}")]
     Refused(String),
@@ -65,17 +66,27 @@ pub enum Net {
     LocalOnly,
 }
 
-async fn bind(net: Net, alpns: Vec<Vec<u8>>, system_roots: bool) -> Result<Endpoint, LinkError> {
-    let builder = match net {
-        Net::Internet => Endpoint::builder(presets::N0),
-        Net::LocalOnly => Endpoint::builder(presets::Minimal),
-    };
-    let builder = builder.alpns(alpns);
+// A shop publishes only its relay location under its per-owner public key.
+// A phone resolves that key but never publishes its own address. Neither
+// lookup nor the relay grants permission to read a bill.
+fn link_builder(net: Net, shop: bool) -> Builder {
+    let builder = Endpoint::builder(presets::Minimal);
+    if net == Net::LocalOnly { return builder; }
+    let builder = builder.relay_mode(default_relay_mode());
+    if shop {
+        builder.addr_filter(AddrFilter::relay_only()).address_lookup(PkarrPublisher::n0_dns())
+    } else {
+        builder.address_lookup(PkarrResolver::n0_dns()).address_lookup(DnsAddressLookup::n0_dns())
+    }
+}
+
+fn shop_builder(net: Net, system_roots: bool) -> Builder {
+    let builder = link_builder(net, true).alpns(vec![ALPN.to_vec()]);
     #[cfg(feature = "system-roots")]
-    let builder = if system_roots { builder.ca_tls_config(iroh::tls::CaTlsConfig::system()) } else { builder };
+    if system_roots { return builder.ca_tls_config(iroh::tls::CaTlsConfig::system()); }
     #[cfg(not(feature = "system-roots"))]
     let _ = system_roots;
-    builder.bind().await.map_err(|e| LinkError::Start(e.to_string()))
+    builder
 }
 
 /// What the PC's QR code holds: how to reach the PC, the shop's name, and a one-time code.
@@ -471,20 +482,20 @@ pub struct Shop {
 impl Shop {
     /// Starts listening. Events go to the returned receiver until the link is closed.
     pub async fn start(shop: &str, net: Net, system_roots: bool) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
-        let endpoint = bind(net, vec![ALPN.to_vec()], system_roots).await?;
+        let endpoint = shop_builder(net, system_roots).bind().await.map_err(|e| LinkError::Start(e.to_string()))?;
         Self::listen(shop, net, endpoint, None)
     }
 
     /// A different identity per owner lets the PC destroy one pairing independently.
     /// Keep the same IPv4 port when restarting so a phone can reach its saved address.
-    pub async fn start_counter(shop: &str, demo: bool, saved: Option<CounterKeys>) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
+    pub async fn start_counter(shop: &str, demo: bool, saved: Option<CounterKeys>, net: Net) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
         let port = saved.as_ref().map_or(0, |keys| keys.port);
         let addr = std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, port);
         // QUIC shutdown can briefly retain the old socket. Retry only a saved
         // address, off the UI thread. Never silently switch the phone to a new port.
         let mut delays = [50, 100, 200, 400, 800, 1600].into_iter();
         let endpoint = loop {
-            let mut builder = Endpoint::builder(presets::Minimal).alpns(vec![ALPN.to_vec()]).clear_ip_transports();
+            let mut builder = shop_builder(net, true).clear_ip_transports();
             if let Some(keys) = &saved {
                 builder = builder.secret_key(iroh::SecretKey::from_bytes(&keys.secret));
             }
@@ -504,7 +515,7 @@ impl Shop {
             let _ = paired.set(keys.phone);
         }
         let counter = Counter { demo, paired, reviews: AtomicBool::new(false), handler: OnceLock::new(), reader: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
-        Self::listen(shop, Net::LocalOnly, endpoint, Some(counter))
+        Self::listen(shop, net, endpoint, Some(counter))
     }
 
     /// Install once for this owner. SQLite work runs outside both the till and network loops.
@@ -595,7 +606,10 @@ impl Shop {
     /// internet: its relay; never longer than 10 seconds of waiting).
     pub async fn invite(&self) -> Invite {
         if self.net == Net::Internet {
-            let _ = tokio::time::timeout(Duration::from_secs(10), self.endpoint.online()).await;
+            // Keep local pairing fast when the shop has no internet. A returning
+            // phone can still discover the relay later using the pinned identity.
+            let wait = if self.counter.is_some() { 2 } else { 10 };
+            let _ = tokio::time::timeout(Duration::from_secs(wait), self.endpoint.online()).await;
         }
         Invite { shop: self.shop.clone(), addr: self.endpoint.addr(), code: self.code.clone() }
     }
@@ -746,7 +760,7 @@ pub struct Phone {
 impl Phone {
     pub async fn connect(invite: &Invite, phone: &str, net: Net) -> Result<Phone, LinkError> {
         let net = if invite.addr.relay_urls().next().is_none() { Net::LocalOnly } else { net };
-        let endpoint = bind(net, vec![], false).await?;
+        let endpoint = link_builder(net, false).bind().await.map_err(|e| LinkError::Start(e.to_string()))?;
         Self::open(endpoint, invite, phone, false).await
     }
 
@@ -760,16 +774,22 @@ impl Phone {
     }
 
     pub async fn reconnect(record: &[u8], phone: &str) -> Result<Phone, LinkError> {
+        Self::reconnect_with(record, phone, link_builder(Net::Internet, false)).await
+    }
+
+    async fn reconnect_with(record: &[u8], phone: &str, builder: Builder) -> Result<Phone, LinkError> {
         let (secret, text) = record.split_at_checked(32).ok_or(LinkError::NotAnInvite)?;
         let invite = Invite::from_text(std::str::from_utf8(text).map_err(|_| LinkError::NotAnInvite)?)?;
-        if !invite.code.is_empty() || invite.addr.relay_urls().next().is_some() { return Err(LinkError::NotAnInvite); }
+        // Records from local-only releases have no relay hint. The saved
+        // shop ID is sufficient to look up its current relay after an upgrade.
+        if !invite.code.is_empty() { return Err(LinkError::NotAnInvite); }
         let key = iroh::SecretKey::from_bytes(secret.try_into().unwrap());
-        let endpoint = Endpoint::builder(presets::Minimal).secret_key(key).bind().await.map_err(|e| LinkError::Start(e.to_string()))?;
+        let endpoint = builder.secret_key(key).bind().await.map_err(|e| LinkError::Start(e.to_string()))?;
         Self::open(endpoint, &invite, phone, true).await
     }
 
     async fn open(endpoint: Endpoint, invite: &Invite, phone: &str, resume: bool) -> Result<Phone, LinkError> {
-        let timeout = if resume { Duration::from_secs(7) } else { CONNECT_TIME };
+        let timeout = if resume { Duration::from_secs(15) } else { CONNECT_TIME };
         let conn = tokio::time::timeout(timeout, endpoint.connect(invite.addr.clone(), ALPN))
             .await
             .map_err(|_| LinkError::Unreachable("connection timed out".into()))?
@@ -882,7 +902,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn counter_is_single_use_and_silent_until_the_pc_grants_access() {
-        let (shop, mut events) = Shop::start_counter("Demo", true, None).await.unwrap();
+        let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
         let invite = shop.invite().await;
         let mut wrong = invite.clone();
         wrong.code.clear();
@@ -925,7 +945,7 @@ mod tests {
 
     #[tokio::test]
     async fn reviews_require_the_paired_key_and_the_exact_open_version() {
-        let (shop, mut events) = Shop::start_counter("Demo", true, None).await.unwrap();
+        let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
         let phone = Phone::connect(&shop.invite().await, "Reader", Net::LocalOnly).await.unwrap();
         let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
         let action = ReviewAction::Approve { reason: "Price match".into() };
@@ -957,7 +977,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(120)).await;
             drop(held);
         });
-        let (shop, _) = Shop::start_counter("Demo", true, Some(keys)).await.unwrap();
+        let (shop, _) = Shop::start_counter("Demo", true, Some(keys), Net::LocalOnly).await.unwrap();
         release.await.unwrap();
         assert_eq!(shop.keys([1; 32]).unwrap().port, port);
         shop.close().await;
@@ -965,7 +985,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn only_the_paired_phone_returns_after_a_desktop_restart() {
-        let (shop, mut events) = Shop::start_counter("Demo", true, None).await.unwrap();
+        let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
         let invite = shop.invite().await;
         let phone = Phone::connect(&invite, "Reader", Net::LocalOnly).await.unwrap();
         let Some(Event::Check { key, .. }) = events.recv().await else { panic!("expected check") };
@@ -979,13 +999,13 @@ mod tests {
         shop.close().await;
         drop(shop);
 
-        let (shop, mut events) = Shop::start_counter("Demo", true, Some(keys)).await.unwrap();
+        let (shop, mut events) = Shop::start_counter("Demo", true, Some(keys), Net::LocalOnly).await.unwrap();
         assert!(Phone::connect(&address, "Reader", Net::LocalOnly).await.is_err());
         assert!(matches!(events.recv().await, Some(Event::Refused { .. })));
-        let old = Phone::reconnect(&saved, "Reader").await.unwrap();
+        let old = Phone::reconnect_with(&saved, "Reader", link_builder(Net::LocalOnly, false)).await.unwrap();
         assert!(matches!(events.recv().await, Some(Event::Connected { .. })));
         for _ in 0..2 {
-            let phone = Phone::reconnect(&saved, "Reader").await.unwrap();
+            let phone = Phone::reconnect_with(&saved, "Reader", link_builder(Net::LocalOnly, false)).await.unwrap();
             assert!(matches!(events.recv().await, Some(Event::Connected { .. })));
             assert!(tokio::time::timeout(Duration::from_millis(100), phone.next_bill()).await.is_err());
             assert!(old.ping().await.is_err());
@@ -996,6 +1016,87 @@ mod tests {
             assert!(matches!(events.recv().await, Some(Event::Gone { .. })));
         }
         shop.close().await;
+    }
+
+    #[tokio::test]
+    async fn saved_counter_can_move_without_changing_the_pairing() {
+        use iroh::address_lookup::memory::MemoryLookup;
+        let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
+        let invite = shop.invite().await;
+        let phone = Phone::connect(&invite, "Owner", Net::LocalOnly).await.unwrap();
+        let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
+        shop.remember(key);
+        let mut saved = phone.pairing().unwrap();
+        phone.close().await;
+        assert!(matches!(events.recv().await, Some(Event::Gone { .. })));
+        let lookup = MemoryLookup::new();
+        lookup.add_endpoint_info(invite.addr.clone());
+        let local = || link_builder(Net::LocalOnly, false).address_lookup(lookup.clone());
+        // Keep the key but remove all usable routes from the old saved address.
+        let mut old = Invite { addr: EndpointAddr::new(invite.addr.id), shop: invite.shop, code: String::new() };
+        saved.truncate(32);
+        saved.extend_from_slice(old.to_text().as_bytes());
+        let phone = Phone::reconnect_with(&saved, "Owner", local()).await.unwrap();
+        assert!(matches!(events.recv().await, Some(Event::Connected { .. })));
+        shop.publish(LiveBill { state: "Ready".into(), ..Default::default() });
+        assert_eq!(phone.next_bill().await.unwrap().state, "Ready");
+        phone.close().await;
+        old.code = invite.code;
+        saved.truncate(32);
+        saved.extend_from_slice(old.to_text().as_bytes());
+        assert!(matches!(Phone::reconnect_with(&saved, "Owner", local()).await, Err(LinkError::NotAnInvite)));
+        shop.close().await;
+    }
+
+    // Explicit opt-in. Only ephemeral peers and synthetic bills contact the public service.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires public iroh relays"]
+    async fn remote_counter_round_trip() {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::Internet).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(20), shop.endpoint.online()).await.expect("no relay");
+            let invite = shop.invite().await;
+            assert!(invite.addr.relay_urls().next().is_some());
+            let phone = Phone::connect(&invite, "Owner", Net::Internet).await.unwrap();
+            let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
+            shop.remember(key);
+            let mut saved = phone.pairing().unwrap();
+            phone.close().await;
+            assert!(matches!(events.recv().await, Some(Event::Gone { .. })));
+            shop.on_today(|_| Some(Today::default()));
+            shop.on_review(|v, action, result| {
+                assert_eq!(v, "current");
+                assert!(matches!(action, ReviewAction::Approve { .. }));
+                let _ = result.send("OK".into());
+            });
+            for discovery in [false, true] {
+                if discovery {
+                    // Simulate an existing local pairing. No usable IP or cached relay.
+                    let old = Invite { shop: "Demo".into(), addr: EndpointAddr::new(invite.addr.id), code: String::new() };
+                    saved.truncate(32);
+                    saved.extend_from_slice(old.to_text().as_bytes());
+                }
+                // No UDP path on the phone, even though both endpoints run here.
+                let builder = link_builder(Net::Internet, false).clear_ip_transports();
+                let phone = Phone::reconnect_with(&saved, "Owner", builder).await.unwrap();
+                assert!(matches!(events.recv().await, Some(Event::Connected { .. })));
+                assert_eq!(phone.ping().await.unwrap().route, Route::Relay);
+                assert!(matches!(events.recv().await, Some(Event::Pinged { .. })));
+                let bill = LiveBill { state: "Held".into(), review: Some(Review { version: "current".into(), ..Default::default() }), ..Default::default() };
+                shop.publish(bill.clone());
+                assert_eq!(phone.next_bill().await.unwrap(), bill);
+                assert!(phone.today(None).await.is_ok());
+                let approve = ReviewAction::Approve { reason: "Price match".into() };
+                assert_eq!(phone.review("old".into(), approve.clone()).await.unwrap(), "Request closed");
+                assert_eq!(phone.review("current".into(), approve).await.unwrap(), "OK");
+                shop.publish(LiveBill { state: "Locked".into(), ..Default::default() });
+                assert_eq!(phone.next_bill().await.unwrap().state, "Locked");
+                assert!(phone.today(None).await.is_err());
+                phone.close().await;
+                assert!(matches!(events.recv().await, Some(Event::Gone { .. })));
+            }
+            shop.close().await;
+        }).await.unwrap();
     }
 
     /// The whole link on this computer: the right code gets in, pings come back, a question

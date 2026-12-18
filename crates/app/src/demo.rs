@@ -1424,7 +1424,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 }
             }
         }
-        ("bill", "approve" | "approvereason" | "ownerdiscount" | "pending" | "waiting") => {
+        ("bill", "approve" | "approvereason" | "ownerdiscount" | "pending" | "waiting" | "queued") => {
             if extra != "ownerdiscount" {
                 prepare_snapshot(ctx, page, "employee");
             }
@@ -1438,8 +1438,12 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             b.set_discount_open(true);
             b.set_bill_discount("60%".into());
             b.invoke_apply_discount();
-            let phone = matches!(extra, "pending" | "waiting");
-            if phone { ui.global::<crate::Phones>().set_reviewers(1); }
+            let phone = matches!(extra, "pending" | "waiting" | "queued");
+            if extra == "queued" {
+                ui.global::<crate::Phones>().set_can_queue(true);
+            } else if phone {
+                ui.global::<crate::Phones>().set_reviewers(1);
+            }
             b.invoke_finish();
             if extra == "ownerdiscount" { return; }
             if phone {

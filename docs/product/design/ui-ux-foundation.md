@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.23 |
+| Version | 0.24 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1183,10 +1183,19 @@ and Open when ready. Keep the next customer's checkout in place when a
 reply arrives. A signed-in owner can finish a discount-only exception
 directly. Employees see the same neutral prompt as before.
 
+### 18.14 Away from the shop
+
+Use one Reconnect action for Wi-Fi and mobile data. Name remote access to
+bills and approvals when the owner matches a phone. Keep the live status
+label and use a globe for an internet route. When the phone is offline,
+show Queued in the waiting dialog and keep Hold bill available. Opening
+the app brings the owner to the oldest pending request first.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-18 | 0.24 | Mobile data and queued owner requests (§18.14). |
 | 2026-12-16 | 0.23 | Held approval states and owner discount checkout (§18.13). |
 | 2026-12-15 | 0.22 | Role-specific pricing details on bills and reports. |
 | 2026-12-15 | 0.21 | Review complete bills and preview discounts before an owner decision (§18.13). |

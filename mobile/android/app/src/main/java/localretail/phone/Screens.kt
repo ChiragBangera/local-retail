@@ -167,7 +167,7 @@ private fun SavedScreen(notice: String, removing: Boolean, onConnect: () -> Unit
             Spacer(Modifier.height(24.dp))
             Title("Live bills")
             Spacer(Modifier.height(12.dp))
-            StatusLabel(R.drawable.ic_wifi, "Same Wi-Fi", colours.accentSoft, colours.accent)
+            StatusLabel(R.drawable.ic_globe, "Wi-Fi or mobile data", colours.accentSoft, colours.accent)
             if (notice.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
                 Text(notice, color = colours.textSecondary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })

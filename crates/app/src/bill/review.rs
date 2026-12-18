@@ -197,8 +197,8 @@ fn expire(c: &Shared, st: &State, now: Instant) {
 fn open(c: &Shared, st: &State) -> Result<(), String> {
     let ui = c.ui();
     let b = ui.global::<Bill>();
-    if ui.global::<crate::Phones>().get_reviewers() == 0 {
-        return Err("Owner phone offline".into());
+    if !ui.global::<crate::Phones>().get_can_request() {
+        return Err("Owner phone unavailable".into());
     }
     if !b.get_can_finish()
         || b.get_finished()

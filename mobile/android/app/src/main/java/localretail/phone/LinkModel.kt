@@ -228,7 +228,9 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         return try {
             val p = l.ping()
             if (link !== l) return false
-            if (_state.value.step == Step.Connected) {
+            if (_state.value.step == Step.Counter) {
+                if (_state.value.path != p.path) _state.update { it.copy(path = p.path) }
+            } else if (_state.value.step == Step.Connected) {
                 _state.update { it.copy(path = p.path, times = (it.times + p.tookMs.toLong()).takeLast(MAX_TIMES)) }
             }
             true

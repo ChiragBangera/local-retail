@@ -1342,6 +1342,10 @@ fn run(c: &Shared) -> Vec<String> {
         check(preview() && decide(Reject { reason: "Reduce discount".into() }).is_empty()
             && b.get_total() == original && !b.get_approved(), "rejecting a phone preview keeps the original bill", &mut f);
         b.set_walk_in(true);
+        phones.set_reviewers(0);
+        b.invoke_review("ask".into());
+        check(pending_version(&state).is_none(), "no remote request without an available pairing", &mut f);
+        phones.set_can_queue(true);
         b.invoke_review("ask".into());
         let first = pending_version(&state).unwrap();
         b.invoke_review("hold".into());
@@ -1363,6 +1367,8 @@ fn run(c: &Shared) -> Vec<String> {
         let badge = |id| b.get_held().iter().find(|h| h.id == id).unwrap().tag;
         check(badge(a) == "Pending" && badge(second) == "Pending"
             && pending_version(&state).as_ref() == Some(&first), "multiple pending bills stay in request order", &mut f);
+        phones.set_can_queue(false);
+        phones.set_reviewers(1);
         let approve = || Approve { reason: "Price match".into() };
         check(decide(Discount { line: 0, value: "10%".into() }).is_empty()
             && !answer(c, &phone, first, approve()).is_empty()

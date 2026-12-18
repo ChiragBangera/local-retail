@@ -21,7 +21,8 @@ import { ReorderPage, Reorder, ReorderRow } from "pages/reorder.slint";
 import { Opening, OpeningRow } from "pages/opening.slint";
 import { Tags, TagPrint, TagLine, TagChoice, TagPrintDialog } from "pages/tags.slint";
 // The phone link test, a window of its own (`--link-test`).
-export { Phones, PhoneRow } from "pages/phones.slint";
+import { Phones, PhoneRow } from "pages/phones.slint";
+export { Phones, PhoneRow }
 export { LinkTestWindow, LinkTest, LinkLine } from "pages/link_test.slint";
 import { Promo, SaleRow, ClearRow, ComboPartRow, CalMonth, CalRow } from "pages/campaigns.slint";
 import { OldRecordsUi } from "pages/old.slint";
@@ -325,7 +326,8 @@ export component AppWindow inherits Window {
     if App.page != "loading" && App.page != "onboarding" && App.page != "signin": CrmDialogs { }
 
     if Bill.review-stage != "": Dialog {
-        title: Bill.review-stage == "choose" ? "Owner approval required" : "Waiting for owner";
+        title: Bill.review-stage == "choose" ? "Owner approval required"
+            : Phones.reviewers > 0 ? "Waiting for owner" : "Queued · Phone offline";
         dialog-width: 480px;
         close => { Bill.review("cancel"); }
         if Bill.review-stage == "choose" && Bill.review-message != "Owner approval required": Muted {

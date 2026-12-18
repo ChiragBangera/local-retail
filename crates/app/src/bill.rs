@@ -859,7 +859,7 @@ fn finalize(ctx: &Shared, st: &State, stock_override: Option<OwnerOverride>, wit
             }
         }
         Err(StoreError::NeedsApproval(msg)) if stock_override.is_none() => {
-            if editing.is_none() && ui.global::<crate::Phones>().get_reviewers() > 0 {
+            if editing.is_none() && ui.global::<crate::Phones>().get_can_request() {
                 st.borrow_mut().review_qr = with_qr;
                 b.set_review_message(msg.into());
                 b.set_review_stage("choose".into());

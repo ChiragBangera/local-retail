@@ -71,6 +71,9 @@ pub fn refresh(c: &Shared) {
     let mut sessions = c.counter.borrow_mut();
     sessions.retain(|s| s.owner.is_none_or(|id| rows.iter().any(|r| r.owner_id == id)));
     p.set_reviewers(sessions.iter().filter(|s| s.online && s.shop.as_ref().is_some_and(|shop| shop.supports_reviews())).count() as i32);
+    // A paired owner can open the app after the cashier asks. Store the latest
+    // request only in this session until that phone reconnects or the ask expires.
+    p.set_can_queue(sessions.iter().any(|s| s.owner.is_some() && !s.online && s.shop.is_some()));
     p.set_online(sessions.iter().filter(|s| s.online).count() as i32);
     let devices = rows
         .into_iter()
@@ -209,7 +212,7 @@ async fn listen(
     stop_rx: oneshot::Receiver<()>,
 ) -> Result<(), ()> {
     let new = keys.is_none();
-    let (shop, mut events) = Shop::start_counter(&name, demo, keys).await.map_err(|_| ())?;
+    let (shop, mut events) = Shop::start_counter(&name, demo, keys, retail_link::Net::Internet).await.map_err(|_| ())?;
     let invite = if new { Some(shop.invite().await.to_text()) } else { None };
     let listener = shop.clone();
     ctx::later(move |c| {
@@ -219,6 +222,8 @@ async fn listen(
         };
         session.shop = Some(listener);
         enable_owner(c, session);
+        drop(sessions);
+        refresh(c);
         if let Some(invite) = invite {
             let ui = c.ui();
             let p = ui.global::<Phones>();

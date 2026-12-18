@@ -483,7 +483,7 @@ export component BillPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: Theme.s3;
                     PageTitle { text: "New bill"; vertical-alignment: center; horizontal-stretch: 1; }
-                    if Phones.reviewers > 0 && !Bill.finished && Bill.editing == "": Button {
+                    if Phones.can-request && !Bill.finished && Bill.editing == "": Button {
                         text: Bill.approved ? "Approved" : "Ask owner";
                         enabled: Bill.can-finish && !Bill.approved;
                         kind: "subtle";

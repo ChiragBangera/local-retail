@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import localretail.core.CounterBill
 import localretail.core.CounterLine
 import localretail.core.DayBills
+import localretail.core.Path
 import localretail.phone.ui.ActionButton
 import localretail.phone.ui.ActionIcon
 import localretail.phone.ui.Figures
@@ -113,7 +114,7 @@ fun CounterScreen(
         } else if (today) {
             TodayScreen(bill, readToday, onBack = { today = false })
         } else {
-            BillView(bill, state.demo, state.notice, onLeave, onToday = { today = true })
+            BillView(bill, state.demo, state.path, state.notice, onLeave, onToday = { today = true })
         }
     }
 }
@@ -130,7 +131,7 @@ private fun Centered(content: @Composable () -> Unit) {
 private enum class Detail { Breakdown, Margins }
 
 @Composable
-private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: () -> Unit, onToday: () -> Unit) {
+private fun BillView(bill: CounterBill, demo: Boolean, path: Path, notice: String, onLeave: () -> Unit, onToday: () -> Unit) {
     val c = colours
     val type = MaterialTheme.typography
     var details by remember(bill.state) { mutableStateOf<Detail?>(null) }
@@ -179,7 +180,12 @@ private fun BillView(bill: CounterBill, demo: Boolean, notice: String, onLeave: 
                 Column(Modifier.fillMaxWidth().background(c.accentSoft, MaterialTheme.shapes.large).padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("To pay", style = type.titleMedium, modifier = Modifier.weight(1f))
-                        StatusLabel(R.drawable.ic_wifi, bill.state, c.successSoft, c.success)
+                        val icon = when (path) {
+                            Path.SAME_WIFI -> R.drawable.ic_wifi
+                            Path.INTERNET, Path.RELAY -> R.drawable.ic_globe
+                            Path.FINDING -> R.drawable.ic_refresh_cw
+                        }
+                        StatusLabel(icon, bill.state, c.successSoft, c.success)
                     }
                     Text(bill.total, style = type.displaySmall.merge(Figures), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     if (bill.customer.isNotBlank()) Text(bill.customer, style = type.bodyLarge)

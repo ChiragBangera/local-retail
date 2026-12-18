@@ -8,10 +8,9 @@ given to Kotlin through UniFFI by `crates/phone`.
 ## Live counter
 
 Open the desktop demo with `cargo run -p retail_app -- --demo`. Sign in as the
-demo owner (2580) and choose **Settings → Phones → Link phone**. On the same
-network, scan the invitation, tap **Paste code** or use **Enter code → Connect**.
-Compare the six digits
-on both screens. Only if they match, choose **Match and share** and enter the
+demo owner (2580) and choose **Settings → Phones → Link phone**. Scan the
+invitation, tap **Paste code** or use **Enter code → Connect**. Compare the
+six digits on both screens. Only if they match, choose **Match and share** and enter the
 owner PIN on the PC. Add, discount, hold or finish items at the till.
 
 The phone follows the current bill. Tap **Breakdown** for tax, rounding
@@ -30,9 +29,23 @@ and payments. Back returns to the list, then to the live counter.
 
 Locking the till hides the bills until sign-in.
 
+### Outside the shop
+
+Update both apps. Existing pairings work with **Reconnect**. The shop PC must
+be on, online and running Local Retail. Open the phone app over Wi-Fi or
+mobile data, tap **Reconnect** and unlock. When the till is signed in, the
+same live bill, Today and discount reviews are available.
+
+The counter and phone try direct routes and can use iroh's public relays.
+The PC publishes its relay location under the pairing's public shop key.
+The phone looks up that key if the shop changes networks. The service can
+see connection metadata. Bills and decisions travel inside the encrypted
+connection. Remote access depends on service and network availability.
+Local billing works offline. Removing a phone on the PC ends both routes.
+
 ### Ask the owner
 
-Select the customer or Walk-in customer. With an updated owner phone connected,
+Select the customer or Walk-in customer. With an owner phone paired,
 use **Ask owner** to request a price decision before entering a discount. If
 Finish needs approval, choose **Ask owner's phone** or use the owner's PIN.
 
@@ -42,6 +55,9 @@ rupee amount off that whole line. The PC recalculates the proposal. Exchanges
 keep their existing discount restrictions. Scroll to **Approve** or **Reject**,
 choose a reason or type one and confirm. Only an approved proposal changes the
 counter. The cashier checks the payment and finishes the bill on the PC.
+
+When the phone is offline the request waits on the PC. The owner needs to
+open the app and reconnect. This build sends no background notifications.
 
 Choose **Hold bill** while waiting to serve another customer. The phone shows
 requests in order. Open **Held bills** to see the decision or cancel a pending
@@ -62,15 +78,20 @@ data. The demo skips the device credential prompt and resets on desktop exit.
 
 - **Lost phone** — choose **Settings → Phones → Remove** on the PC and confirm
   with an owner PIN. Switching off an owner also removes that pairing.
-- **New PC or changed network address** — remove the old pairing on the PC,
+- **New PC** — remove the old pairing on the PC,
   tap **Forget PC** on Android and scan a new code.
 - **After restoring data on a new PC** — link again. Each saved phone requires
   its own local key file next to the shop database. Keep these files private.
   They are excluded from shop backups.
 
 The phone keeps a single encrypted reconnect record in Android's no-backup
-folder using Android Keystore. It keeps no bills on disk. Reconnection uses
-the saved local IPv4 addresses and UDP port, with no relay or network scan.
+folder using Android Keystore. It keeps no bills on disk. Reconnection can
+still use the saved local IP address and UDP port when internet is down.
+
+To verify the public relay separately, run
+`cargo test -p retail_link --features system-roots remote_counter_round_trip -- --ignored`.
+The test uses disposable identities, disables direct phone routes and checks
+reconnection with and without a cached relay address.
 
 ## Building
 
