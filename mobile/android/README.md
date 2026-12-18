@@ -42,7 +42,7 @@ mobile data, tap **Reconnect** and unlock. When the till is signed in, the
 same live bill, Today and discount reviews are available.
 
 With remote access on, the counter and phone try direct routes and can
-use iroh's public relays. The PC publishes its relay location under the
+use iroh's public relays by default. The PC publishes its relay location under the
 pairing's public shop key.
 The phone looks up that key if the shop changes networks. The service can
 see connection metadata. Bills and decisions travel inside the encrypted
@@ -50,6 +50,27 @@ connection. Remote access depends on service and network availability.
 When remote access is off, the phone may still try to look up the saved
 key. The PC stops publishing and accepts only local connections. Local
 billing works offline. Removing a phone on the PC ends both routes.
+
+### Optional PC relay
+
+Most shops can leave **Relay · Automatic** unchanged. To use an existing
+iroh relay, sign in as an owner on the PC, open **Settings → Phones**,
+enable remote access and select **Relay · Automatic**. Enter the relay's
+HTTPS hostname, optionally with a port, and select **Check and save**.
+For example, use the form `https://relay.example.org:8443`. The server
+must run a compatible iroh relay with a trusted TLS certificate. Paths,
+credentials, query parameters and IP literals are unsupported.
+
+The check uses a temporary identity. If it fails, the previous route stays
+active. After a change, tap **Reconnect** on the phone. Existing pairings
+and pending reviews survive, and the original review deadline still applies.
+To recover from a relay outage, choose **Relay · Custom → Use automatic**.
+Turning remote access off keeps the choice for later and stops using the
+relay on the PC.
+
+This setting selects the PC's relay. Direct connections, public endpoint
+discovery, the phone's relay selection and encrypted alert delivery are
+separate. A custom relay alone does not make every service self-hosted.
 
 ### Ask the owner
 
@@ -132,6 +153,12 @@ To verify the public relay separately, run
 `cargo test -p retail_link --features system-roots remote_counter_round_trip -- --ignored`.
 The test uses disposable identities, disables direct phone routes and checks
 reconnection with and without a cached relay address.
+
+To check the PC relay setting, run
+`cargo test -p retail_link --features system-roots --test relay -- --include-ignored`.
+This needs internet access. It checks local isolation, an unreachable relay,
+and reconnecting to an explicitly selected public relay from both a local
+pairing and one with a stale relay address.
 
 ## Building
 

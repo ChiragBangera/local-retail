@@ -2769,6 +2769,20 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             let _ = ctx.store.borrow().conn().execute("UPDATE sales_invoices SET date = ?1 WHERE id = (SELECT MAX(id) FROM sales_invoices)", [&ahead]);
             crate::ctx::go(ctx, "home");
         }
+        ("settings", variant @ ("relay" | "relay-edit" | "relay-error")) => {
+            settings_section(ctx, 9, 0.0);
+            let window = ctx.ui();
+            let phones = window.global::<crate::Phones>();
+            phones.set_remote(true);
+            if variant != "relay" {
+                phones.set_editing_relay(true);
+                phones.set_relay("https://relay.example.org".into());
+                phones.set_relay_draft(phones.get_relay());
+                if variant == "relay-error" {
+                    phones.set_relay_error("Couldn’t reach this relay. Check the address.".into());
+                }
+            }
+        }
         ("settings", x) if x.starts_with("section") => {
             // Any Settings section from the top, `settings:section3`.
             crate::ctx::go(ctx, "settings");

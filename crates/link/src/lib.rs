@@ -20,7 +20,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use iroh::address_lookup::{AddrFilter, DnsAddressLookup, PkarrPublisher, PkarrResolver};
 use iroh::endpoint::{Builder, Connection, IncomingAddr, RecvStream, SendStream, default_relay_mode, presets};
-use iroh::{Endpoint, EndpointAddr, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, RelayMode, RelayUrl, TransportAddr};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, mpsc, watch};
 
@@ -85,11 +85,36 @@ fn link_builder(net: Net, shop: bool) -> Builder {
 
 fn shop_builder(net: Net, system_roots: bool) -> Builder {
     let builder = link_builder(net, true).alpns(vec![ALPN.to_vec()]);
+    shop_tls(builder, system_roots)
+}
+
+fn shop_tls(builder: Builder, system_roots: bool) -> Builder {
     #[cfg(feature = "system-roots")]
     if system_roots { return builder.ca_tls_config(iroh::tls::CaTlsConfig::system()); }
     #[cfg(not(feature = "system-roots"))]
     let _ = system_roots;
     builder
+}
+
+fn relay_mode(address: &str) -> Result<RelayMode, LinkError> {
+    let url: RelayUrl = address.parse().map_err(|_| LinkError::Start("Invalid relay".into()))?;
+    if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty()
+        || url.password().is_some() || url.path() != "/" || url.query().is_some() || url.fragment().is_some()
+    {
+        return Err(LinkError::Start("Use an HTTPS relay host".into()));
+    }
+    Ok(RelayMode::custom([url]))
+}
+
+/// Test with an ephemeral identity. No discovery publisher, counter listener,
+/// pairing key, phone address or bill participates in this check.
+pub async fn check_relay(address: &str) -> Result<(), LinkError> {
+    let builder = Endpoint::builder(presets::Minimal).relay_mode(relay_mode(address)?);
+    let endpoint = shop_tls(builder, true).bind().await.map_err(|e| LinkError::Start(e.to_string()))?;
+    let ready = tokio::time::timeout(Duration::from_secs(10), endpoint.online()).await.is_ok()
+        && endpoint.addr().relay_urls().next().is_some();
+    endpoint.close().await;
+    if ready { Ok(()) } else { Err(LinkError::Unreachable("Relay unavailable".into())) }
 }
 
 /// What the PC's QR code holds: how to reach the PC, the shop's name, and a one-time code.
@@ -518,6 +543,10 @@ impl Shop {
     /// A different identity per owner lets the PC destroy one pairing independently.
     /// Keep the same IPv4 port when restarting so a phone can reach its saved address.
     pub async fn start_counter(shop: &str, demo: bool, saved: Option<CounterKeys>, net: Net) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
+        Self::start_counter_with_relay(shop, demo, saved, net, None).await
+    }
+
+    pub async fn start_counter_with_relay(shop: &str, demo: bool, saved: Option<CounterKeys>, net: Net, relay: Option<&str>) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
         let port = saved.as_ref().map_or(0, |keys| keys.port);
         let addr = std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, port);
         // QUIC shutdown can briefly retain the old socket. Retry only a saved
@@ -525,6 +554,9 @@ impl Shop {
         let mut delays = [50, 100, 200, 400, 800, 1600].into_iter();
         let endpoint = loop {
             let mut builder = shop_builder(net, true).clear_ip_transports();
+            if net == Net::Internet && let Some(address) = relay {
+                builder = builder.relay_mode(relay_mode(address)?);
+            }
             if let Some(keys) = &saved {
                 builder = builder.secret_key(iroh::SecretKey::from_bytes(&keys.secret));
             }

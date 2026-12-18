@@ -1332,7 +1332,12 @@ fn run(c: &Shared) -> Vec<String> {
         check(!phones.get_remote(), "phone connections start on the shop network", &mut f);
         phones.invoke_set_remote_access(true);
         check(phones.get_remote() && c.store.borrow().remote_connection().unwrap(), "owner enables remote connections", &mut f);
+        phones.set_editing_relay(true);
+        phones.invoke_save_relay("http://relay.example.org".into());
+        check(!phones.get_relay_error().is_empty() && phones.get_relay_check() == 0
+            && c.store.borrow().phone_relay().unwrap().is_none(), "invalid relay leaves automatic routing in place", &mut f);
         phones.invoke_set_remote_access(false);
+        check(!phones.get_editing_relay() && phones.get_relay_error().is_empty(), "local mode closes the relay editor", &mut f);
         check(!phones.get_remote() && !c.store.borrow().remote_connection().unwrap()
             && c.store.borrow().paired_phones().unwrap().len() == 1, "turning remote access off keeps the pairing", &mut f);
         phones.set_reviewers(1);

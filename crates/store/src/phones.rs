@@ -55,7 +55,59 @@ fn active(tx: &Transaction, owner: &User) -> StoreResult<()> {
     Ok(())
 }
 
+/// A relay is an HTTPS origin, never a URL containing credentials, paths
+/// or query parameters. Keep the entire address within the QR length byte.
+pub fn relay_address(input: &str) -> StoreResult<String> {
+    let address = input.trim().to_ascii_lowercase();
+    let authority = address.strip_prefix("https://").unwrap_or(&address);
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    let (host, port) = match authority.split_once(':') {
+        None => (authority, 443),
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => {
+            (host, port.parse::<u16>().unwrap_or(0))
+        }
+        _ => ("", 0),
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let label_ok = |s: &str| {
+        (1..=63).contains(&s.len()) && !s.starts_with('-') && !s.ends_with('-')
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if port == 0 || host.len() > 240 || !host.split('.').all(label_ok)
+        || !host.rsplit_once('.').is_some_and(|(_, tld)| tld.len() >= 2
+            && tld.bytes().all(|b| b.is_ascii_alphabetic())
+            && !matches!(tld, "localhost" | "local" | "internal"))
+    {
+        return invalid("Enter an HTTPS relay host, like relay.example.org");
+    }
+    Ok(if port == 443 { format!("https://{host}") } else { format!("https://{host}:{port}") })
+}
+
 impl Store {
+    pub fn phone_relay(&self) -> StoreResult<Option<String>> {
+        self.setting("phones.relay")?.as_deref().map(relay_address).transpose()
+    }
+
+    pub fn set_phone_relay(&mut self, owner: &User, relay: Option<&str>) -> StoreResult<()> {
+        self.tx(|tx| {
+            active(tx, owner)?;
+            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key='phones.remote' AND value='1')", [], |r| r.get::<_, bool>(0))? {
+                return invalid("Enable remote connection first");
+            }
+            if let Some(address) = relay {
+                tx.execute(
+                    "INSERT INTO settings(key,value) VALUES ('phones.relay',?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [relay_address(address)?],
+                )?;
+            } else {
+                tx.execute("DELETE FROM settings WHERE key='phones.relay'", [])?;
+            }
+            audit(tx, Some(owner.id), "settings.phone_relay", "settings", None,
+                if relay.is_some() { "Custom" } else { "Automatic" })
+        })
+    }
+
     /// Internet routing is an explicit shop-wide choice. Older databases
     /// and unrecognised values start with local phone access only.
     pub fn remote_connection(&self) -> StoreResult<bool> {

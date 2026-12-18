@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.27 |
+| Version | 0.28 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1220,10 +1220,20 @@ must never silently switch to a different request. If the request ended,
 show Request closed and keep Reconnect available. No direct approval action
 or bill information belongs on the lock screen.
 
+### 18.17 Optional shop relay
+
+Keep Relay beside Link phone in Settings → Phones. Only show it when
+remote access is on. Show Automatic or Custom on the button. Editing
+reveals one address field and Check and save. Support Enter, inline errors
+and Cancel while checking. When a custom relay exists, Use automatic
+restores the default without a network check. Changing the route keeps
+pairings. Show Reconnect on the phone when a paired device needs it.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-19 | 0.28 | Optional relay in phone settings (§18.17). |
 | 2026-12-19 | 0.27 | Single-app Android alerts with one switch (§18.16). |
 | 2026-12-18 | 0.26 | Closed-app approval alerts and request-specific reconnect (§18.16). |
 | 2026-12-18 | 0.25 | Owner control of remote access and Android approval alerts (§18.15). |

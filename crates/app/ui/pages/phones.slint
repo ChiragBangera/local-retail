@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { Button, SettingSwitch, SectionTitle, Muted, Panel, Icon, Icons } from "../components.slint";
+import { Button, Field, SettingSwitch, SectionTitle, Muted, Panel, Icon, Icons } from "../components.slint";
 
 export struct PhoneRow { owner-id: int, owner: string, device: string, status: string }
 
@@ -12,6 +12,13 @@ export global Phones {
     in property <bool> can-add;
     in property <bool> remote;
     callback set-remote-access(bool);
+    in property <string> relay;
+    in-out property <string> relay-draft;
+    in-out property <string> relay-error;
+    in-out property <bool> editing-relay;
+    in property <int> relay-check;
+    callback save-relay(string);
+    callback cancel-relay();
     in property <string> device;
     callback remove(int);
     in property <string> mode;
@@ -41,6 +48,37 @@ export component PhonesPanel inherits Panel {
             detail: Phones.remote ? "All owners · Wi-Fi or mobile data" : "All owners · Shop network only";
             checked: Phones.remote;
             toggled(value) => { Phones.set-remote-access(value); }
+        }
+        if Phones.mode == "" && Phones.remote && Phones.editing-relay: VerticalLayout {
+            spacing: Theme.s3;
+            Field {
+                label: "Relay address";
+                placeholder: "https://relay.example.org";
+                proper: false;
+                text <=> Phones.relay-draft;
+                error: Phones.relay-error;
+                read-only: Phones.relay-check != 0;
+                enter-stays: true;
+                edited(_) => { Phones.relay-error = ""; }
+                accepted(address) => { if (address != "" && Phones.relay-check == 0) { Phones.save-relay(address); } }
+                init => { self.focus-input(); }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.s3;
+                Button {
+                    text: Phones.relay-check == 0 ? "Check and save" : "Checking…";
+                    kind: "primary";
+                    enabled: Phones.relay-check == 0 && Phones.relay-draft != "";
+                    clicked => { Phones.save-relay(Phones.relay-draft); }
+                }
+                if Phones.relay != "": Button {
+                    text: "Use automatic";
+                    enabled: Phones.relay-check == 0;
+                    clicked => { Phones.save-relay(""); }
+                }
+                Button { text: "Cancel"; clicked => { Phones.cancel-relay(); } }
+            }
         }
         if Phones.mode == "starting": Muted { text: "Starting…"; }
         if Phones.mode == "scan": VerticalLayout {
@@ -112,7 +150,16 @@ export component PhonesPanel inherits Panel {
         HorizontalLayout {
             alignment: start;
             spacing: Theme.s3;
-            if Phones.mode == "" && Phones.can-add: Button { text: Phones.devices.length > 0 ? "Link another owner" : "Link phone"; kind: "primary"; clicked => { Phones.start(); } }
+            if Phones.mode == "" && Phones.can-add && !Phones.editing-relay: Button { text: Phones.devices.length > 0 ? "Link another owner" : "Link phone"; kind: "primary"; clicked => { Phones.start(); } }
+            if Phones.mode == "" && Phones.remote && !Phones.editing-relay: Button {
+                text: Phones.relay == "" ? "Relay · Automatic" : "Relay · Custom";
+                accessible-label: "Change relay. " + (Phones.relay == "" ? "Automatic" : Phones.relay);
+                clicked => {
+                    Phones.relay-draft = Phones.relay;
+                    Phones.relay-error = "";
+                    Phones.editing-relay = true;
+                }
+            }
             if Phones.mode == "check": Button { text: "Match and share"; kind: "primary"; clicked => { Phones.confirm(); } }
             if Phones.mode != "": Button { text: "Cancel"; clicked => { Phones.stop(); } }
         }

@@ -163,9 +163,10 @@ fn enable_owner(c: &Shared, session: &Session) {
 
 fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>, latest: LiveBill) {
     let net = if c.ui().global::<Phones>().get_remote() { Net::Internet } else { Net::LocalOnly };
+    let relay = c.ui().global::<Phones>().get_relay().to_string();
     let owner = saved.as_ref().map(|(owner, _)| *owner);
     if owner.is_none() {
-        if !c.is_owner() || pending(c).is_some() {
+        if !c.is_owner() || pending(c).is_some() || c.ui().global::<Phones>().get_editing_relay() {
             return;
         }
         clear_invite(c, "");
@@ -194,7 +195,7 @@ fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>, latest: Live
             .enable_all()
             .build()
             .map_err(|_| ())
-            .and_then(|rt| rt.block_on(listen(id, name, demo, net, saved.map(|(_, keys)| keys), expires, rx, changes)));
+            .and_then(|rt| rt.block_on(listen(id, name, demo, net, relay, saved.map(|(_, keys)| keys), expires, rx, changes)));
         if result.is_err() {
             ctx::later(move |c| failed(c, id));
         }
@@ -263,13 +264,15 @@ async fn listen(
     name: String,
     demo: bool,
     net: Net,
+    relay: String,
     keys: Option<CounterKeys>,
     expires: Instant,
     stop_rx: oneshot::Receiver<()>,
     changes: watch::Receiver<push::Destination>,
 ) -> Result<(), ()> {
     let new = keys.is_none();
-    let (shop, mut events) = Shop::start_counter(&name, demo, keys, net).await.map_err(|_| ())?;
+    let custom = (!relay.is_empty()).then_some(relay.as_str());
+    let (shop, mut events) = Shop::start_counter_with_relay(&name, demo, keys, net, custom).await.map_err(|_| ())?;
     let invite = if new { Some(shop.invite().await.to_text()) } else { None };
     let listener = shop.clone();
     ctx::later(move |c| {
@@ -316,10 +319,116 @@ async fn listen(
     Ok(())
 }
 
+fn restart_connections(ctx: &Shared, demo: bool) {
+    let ui = ctx.ui();
+    let p = ui.global::<Phones>();
+    // Replace all endpoints, even those still starting. New session IDs
+    // invalidate late decisions. Retain the exact preview and its expiry.
+    let mut old = std::mem::take(&mut *ctx.counter.borrow_mut());
+    let restart: Vec<_> = old.iter_mut().filter_map(|s| {
+        Some((s.owner?, s.keys.take()?, std::mem::take(&mut s.latest)))
+    }).collect();
+    drop(old);
+    for (id, keys, latest) in restart {
+        start(&ctx, demo, Some((id, keys)), latest);
+    }
+    refresh(&ctx);
+    p.set_message(if ctx.counter.borrow().is_empty() { "" } else { "Reconnect on the phone" }.into());
+}
+
+fn cancel_relay(c: &Shared) {
+    let ui = c.ui();
+    let p = ui.global::<Phones>();
+    p.set_relay_check(0);
+    p.set_editing_relay(false);
+    p.set_relay_draft("".into());
+    p.set_relay_error("".into());
+}
+
+fn apply_relay(c: &Shared, demo: bool, address: Option<&str>) {
+    let owner = c.actor();
+    let result = c.store.borrow_mut().set_phone_relay(&owner, address);
+    if let Err(e) = result {
+        c.error(&e);
+        return;
+    }
+    c.ui().global::<Phones>().set_relay(address.unwrap_or_default().into());
+    cancel_relay(c);
+    restart_connections(c, demo);
+}
+
+fn change_relay(c: &Shared, demo: bool, input: &str) {
+    let ui = c.ui();
+    let p = ui.global::<Phones>();
+    if !c.is_owner() || !p.get_remote() || !p.get_editing_relay() || p.get_relay_check() != 0 || pending(c).is_some() {
+        return;
+    }
+    if input.is_empty() {
+        if !p.get_relay().is_empty() {
+            apply_relay(c, demo, None);
+        }
+        return;
+    }
+    let address = match retail_store::phones::relay_address(input) {
+        Ok(address) => address,
+        Err(_) => {
+            p.set_relay_error("Enter an HTTPS host, like relay.example.org".into());
+            return;
+        }
+    };
+    static NEXT_CHECK: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+    let ticket = NEXT_CHECK.fetch_add(1, Ordering::Relaxed);
+    let owner = c.actor().id;
+    p.set_relay_error("".into());
+    p.set_relay_check(ticket);
+    let task = std::thread::Builder::new().name("relay-check".into()).spawn(move || {
+        let ok = tokio::runtime::Builder::new_current_thread().enable_all().build()
+            .is_ok_and(|rt| rt.block_on(retail_link::check_relay(&address)).is_ok());
+        ctx::later(move |c| {
+            let ui = c.ui();
+            let p = ui.global::<Phones>();
+            if p.get_relay_check() != ticket { return; }
+            p.set_relay_check(0);
+            if !c.is_owner() || c.actor().id != owner || !p.get_remote() || !p.get_editing_relay()
+                || pending(c).is_some() || ui.global::<App>().get_page() != "settings"
+                || ui.global::<crate::Admin>().get_settings_section() != 9
+            {
+                cancel_relay(c);
+                return;
+            }
+            if !ok {
+                p.set_relay_error("Couldn’t reach this relay. Check the address.".into());
+                return;
+            }
+            if p.get_relay().as_str() == address {
+                cancel_relay(c);
+                p.set_message("Relay connected".into());
+            } else {
+                apply_relay(c, demo, Some(&address));
+            }
+        });
+    });
+    if task.is_err() {
+        p.set_relay_check(0);
+        p.set_relay_error("Couldn’t start the check. Try again.".into());
+    }
+}
+
 pub fn wire(c: &Shared, demo: bool) {
     let ui = c.ui();
     let p = ui.global::<Phones>();
     p.set_remote(c.store.borrow().remote_connection().unwrap_or(false));
+    match c.store.borrow().phone_relay() {
+        Ok(relay) => p.set_relay(relay.unwrap_or_default().into()),
+        Err(_) => {
+            p.set_remote(false);
+            p.set_message("Check the saved relay".into());
+        }
+    }
+    let ctx = c.clone();
+    p.on_cancel_relay(move || cancel_relay(&ctx));
+    let ctx = c.clone();
+    p.on_save_relay(move |input| change_relay(&ctx, demo, input.as_str()));
     let saved = c.store.borrow().paired_phones().unwrap_or_default();
     for row in saved {
         let keys = c.store.borrow().phone_keys(&row);
@@ -358,18 +467,8 @@ pub fn wire(c: &Shared, demo: bool) {
             return;
         }
         p.set_remote(enabled);
-        // Replace all endpoints, even those still starting. New session IDs
-        // invalidate late decisions. Retain the exact preview and its expiry.
-        let mut old = std::mem::take(&mut *ctx.counter.borrow_mut());
-        let restart: Vec<_> = old.iter_mut().filter_map(|s| {
-            Some((s.owner?, s.keys.take()?, std::mem::take(&mut s.latest)))
-        }).collect();
-        drop(old);
-        for (id, keys, latest) in restart {
-            start(&ctx, demo, Some((id, keys)), latest);
-        }
-        refresh(&ctx);
-        p.set_message(if ctx.counter.borrow().is_empty() { "" } else { "Reconnect on the phone" }.into());
+        cancel_relay(&ctx);
+        restart_connections(&ctx, demo);
     });
     let ctx = c.clone();
     p.on_stop(move || {
@@ -445,6 +544,9 @@ pub fn wire(c: &Shared, demo: bool) {
         let page = c.ui().global::<App>().get_page();
         if page == "settings" && c.is_owner() {
             refresh(c);
+        }
+        if page != "settings" || !c.is_owner() {
+            cancel_relay(c);
         }
         if page != "settings" && pending(c).is_some() {
             cancel(c, "");

@@ -1,6 +1,24 @@
 use retail_store::{Store, setup::CompanySetup};
 
 #[test]
+fn relay_addresses_are_https_origins_that_fit_an_invitation() {
+    use retail_store::phones::relay_address;
+    assert_eq!(relay_address(" Relay.Example.ORG:443/ ").unwrap(), "https://relay.example.org");
+    assert_eq!(relay_address("https://relay.example.org.:8443").unwrap(), "https://relay.example.org:8443");
+    for bad in [
+        "", "http://relay.example.org", "ftp://relay.example.org", "https://user@relay.example.org",
+        "relay.example.org:0", "relay.example.org:65536", "relay.example.org:443:443",
+        "relay.example.org?x=1", "relay.example.org#fragment", "relay.example.org/path",
+        "localhost", "127.0.0.1", "[::1]", "relay..example", "bad name.example.org",
+        "relay.example.org%2Fpath", "relay.local", "relay.example.org//", "-relay.example.org",
+    ] {
+        assert!(relay_address(bad).is_err(), "accepted {bad}");
+    }
+    assert!(relay_address(&format!("{}.example.org", "x".repeat(64))).is_err());
+    assert!(relay_address(&format!("{}org", "example.".repeat(30))).is_err());
+}
+
+#[test]
 fn only_active_owners_pair_and_restoring_a_database_cannot_revive_a_removed_phone() {
     let dir = std::env::temp_dir().join(format!("retail-phone-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -20,8 +38,15 @@ fn only_active_owners_pair_and_restoring_a_database_cannot_revive_a_removed_phon
     assert!(!s.remote_connection().unwrap());
     assert!(s.set_remote_connection(&staff, true).is_err());
     assert!(s.set_setting("phones.remote", "1").is_err());
+    assert!(s.phone_relay().unwrap().is_none());
+    assert!(s.set_phone_relay(&owner, Some("relay.example.org")).is_err());
+    assert!(s.set_setting("phones.relay", "relay.example.org").is_err());
     assert!(!s.remote_connection().unwrap());
     s.set_remote_connection(&owner, true).unwrap();
+    assert!(s.set_phone_relay(&staff, Some("relay.example.org")).is_err());
+    s.set_phone_relay(&owner, Some("relay.example.org")).unwrap();
+    assert!(s.set_phone_relay(&staff, None).is_err());
+    assert!(s.set_phone_relay(&owner, Some("https://relay.example.org/path")).is_err());
     let keys = [7; 64];
     assert!(s.pair_phone(&staff, "A", 3219, &keys, true).is_err());
     s.pair_phone(&owner, "A", 3219, &keys, true).unwrap();
@@ -41,6 +66,7 @@ fn only_active_owners_pair_and_restoring_a_database_cannot_revive_a_removed_phon
     std::fs::copy(&db, &backup).unwrap();
     let mut s = Store::open(&db).unwrap();
     assert!(s.remote_connection().unwrap());
+    assert_eq!(s.phone_relay().unwrap().as_deref(), Some("https://relay.example.org"));
     assert!(s.set_remote_connection(&staff, false).is_err());
     s.set_remote_connection(&owner, false).unwrap();
     drop(s);
@@ -58,6 +84,10 @@ fn only_active_owners_pair_and_restoring_a_database_cannot_revive_a_removed_phon
     }).unwrap();
     assert!(s.set_phone_alerts(&devices[0], Some("sealed")).is_err());
     s.set_remote_connection(&owner, true).unwrap();
+    assert_eq!(s.phone_relay().unwrap().as_deref(), Some("https://relay.example.org"));
+    s.set_phone_relay(&owner, None).unwrap();
+    assert!(s.phone_relay().unwrap().is_none());
+    assert_eq!(s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action='settings.phone_relay'", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
     s.set_phone_alerts(&devices[0], Some("sealed")).unwrap();
     assert_eq!(s.phone_alerts(&devices[0]).unwrap().as_deref(), Some("sealed"));
     s.set_phone_alerts(&devices[0], None).unwrap();
