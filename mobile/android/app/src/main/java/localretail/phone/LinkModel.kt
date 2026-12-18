@@ -1,6 +1,8 @@
 package localretail.phone
 
 import android.app.Application
+import android.content.Intent
+import androidx.core.content.edit
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,7 +15,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
@@ -70,7 +71,6 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
     private val pairing = PairingStore(app)
     private var tapped: String? = null
     private var registration: Job? = null
-    private var timeout: Job? = null
     private val alerts = ApprovalAlerts(app)
     private val contact = app.getSharedPreferences("connection", Application.MODE_PRIVATE)
     private var lastContact = contact.getLong("lastContact", 0)
@@ -95,9 +95,13 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         visible = value
         if (value) {
             alerts.pending(false)
+            if (pairing.saved && PushInbox.enabled(appContext) && alerts.available()) {
+                AlertService.start(appContext)
+            }
             val current = _state.value
             if (current.alerts != AlertMode.Off && !alerts.available()) {
                 alerts.stop()
+                appContext.stopService(Intent(appContext, AlertService::class.java))
                 _state.update { it.copy(alertsBlocked = true,
                     alerts = if (current.alerts == AlertMode.Connected) AlertMode.Off else current.alerts) }
             }
@@ -132,10 +136,9 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
             return
         }
         registration?.cancel()
-        timeout?.cancel()
         if (PushInbox.instance(appContext) != null) {
             PushInbox.forget(appContext)
-            contact.edit().putBoolean("removePush", true).apply()
+            contact.edit { putBoolean("removePush", true) }
             clearSubscription(current)
         }
         val active = mode == AlertMode.Connected && alerts.start()
@@ -147,7 +150,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
     private fun clearSubscription(current: ShopLink) {
         work = work + viewModelScope.launch {
             if (sendSubscription(current, "", "", "") && link === current) {
-                contact.edit().remove("removePush").apply()
+                contact.edit { remove("removePush") }
             }
         }
     }
@@ -161,54 +164,37 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
             false
         }
 
-    private fun registrationFailed(current: ShopLink) {
-        if (current !== link) return
-        timeout?.cancel()
-        // Keep a previously confirmed opt-in switchable even during a distributor outage.
-        val mode = if (PushInbox.enabled(appContext)) AlertMode.Always else AlertMode.Off
-        _state.update { it.copy(alerts = mode, registering = false, notice = "Check ntfy · Try again") }
-    }
-
     private fun register(current: ShopLink) {
         registration?.cancel()
-        timeout?.cancel()
         _state.update { it.copy(registering = true, alertsBlocked = false, notice = "") }
-        timeout = viewModelScope.launch {
-            delay(25_000)
-            registrationFailed(current)
-        }
         registration = viewModelScope.launch {
-            val instance = try {
-                withContext(Dispatchers.IO) {
-                    check(PushInbox.installed(appContext) && !PushInbox.stopped(appContext))
-                    PushInbox.register(appContext)
+            try {
+                val (keys, sealed) = withContext(Dispatchers.IO) {
+                    val saved = PushInbox.record(appContext)
+                    if (saved != null) pairing.readAlerts(saved) to saved
+                    else WebPush.create().let { it to pairing.protectAlerts(it) }
                 }
+                check(sendSubscription(current, keys.endpoint, keys.public, keys.auth))
+                if (current !== link) return@launch
+                PushInbox.confirm(appContext, sealed)
+                contact.edit { remove("removePush") }
+                val running = AlertService.start(appContext)
+                _state.update { it.copy(alerts = AlertMode.Always, registering = false,
+                    notice = if (running || !visible) "" else "Check notification settings",
+                    alertsBlocked = !running && visible) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                registrationFailed(current)
-                return@launch
-            }
-            PushInbox.registration.collectLatest { result ->
-                if (result?.instance != instance || current !== link || PushInbox.instance(appContext) != instance) return@collectLatest
-                val endpoint = result.endpoint
-                val keys = endpoint?.pubKeySet
-                if (endpoint == null || endpoint.temporary || keys == null ||
-                    !sendSubscription(current, endpoint.url, keys.pubKey, keys.auth)) {
-                    registrationFailed(current)
-                } else if (current === link && instance == PushInbox.instance(appContext)) {
-                    timeout?.cancel()
-                    PushInbox.confirmed(appContext, instance)
-                    contact.edit().remove("removePush").apply()
-                    _state.update { it.copy(alerts = AlertMode.Always, registering = false, notice = "") }
-                }
+                if (current !== link) return@launch
+                val mode = if (PushInbox.enabled(appContext)) AlertMode.Always else AlertMode.Off
+                _state.update { it.copy(alerts = mode, registering = false, notice = "Check alerts · Try again") }
             }
         }
     }
 
     private fun heardFromShop() {
         val now = System.currentTimeMillis()
-        if (now / 60_000 != lastContact / 60_000) contact.edit().putLong("lastContact", now).apply()
+        if (now / 60_000 != lastContact / 60_000) contact.edit { putLong("lastContact", now) }
         lastContact = now
     }
 
@@ -247,7 +233,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { pairing.forget() }
                 PushInbox.forget(appContext)
                 lastContact = 0
-                contact.edit().clear().apply()
+                contact.edit { clear() }
                 startOver()
             } catch (e: CancellationException) {
                 throw e
@@ -363,7 +349,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
                         sync = false
                         when {
                             contact.getBoolean("removePush", false) -> clearSubscription(l)
-                            PushInbox.instance(appContext) != null && _state.value.supportsPush && alerts.available() -> register(l)
+                            PushInbox.enabled(appContext) && _state.value.supportsPush && alerts.available() -> register(l)
                             PushInbox.enabled(appContext) -> _state.update {
                                 it.copy(alerts = AlertMode.Always, alertsBlocked = !alerts.available())
                             }
@@ -469,7 +455,6 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
 
     private fun stop() {
         tapped = null
-        timeout?.cancel()
         registration?.cancel()
         alerts.stop()
         following = false

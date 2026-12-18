@@ -51,7 +51,6 @@ dependencies {
     implementation(libs.camera.lifecycle)
     implementation(libs.camera.compose)
     implementation(libs.zxing.core)
-    implementation("org.unifiedpush.android:connector:3.3.6")
     testImplementation("junit:junit:4.13.2")
 }
 

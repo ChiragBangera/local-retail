@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
 import java.security.KeyStore
+import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -61,6 +62,29 @@ internal class PairingStore(context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, store().getKey(alias, null), GCMParameterSpec(128, data, 1, size))
         return cipher.doFinal(data, size + 1, data.size - size - 1)
+    }
+
+    // Separate authenticated data prevents an alert record being used as PC credentials.
+    fun protectAlerts(keys: WebPush): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, store().getKey(alias, null))
+        cipher.updateAAD("approval-alerts-v1".encodeToByteArray())
+        require(cipher.iv.size == 12)
+        val record = keys.export()
+        return try {
+            Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(record))
+        } finally {
+            record.fill(0)
+        }
+    }
+
+    fun readAlerts(value: String): WebPush {
+        val data = Base64.getDecoder().decode(value)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, store().getKey(alias, null), GCMParameterSpec(128, data, 0, 12))
+        cipher.updateAAD("approval-alerts-v1".encodeToByteArray())
+        val record = cipher.doFinal(data, 12, data.size - 12)
+        return try { WebPush.restore(record) } finally { record.fill(0) }
     }
 
     @Synchronized fun forget() {

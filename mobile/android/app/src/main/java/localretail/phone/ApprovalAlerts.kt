@@ -9,7 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 
-private const val CONNECTION = "counter_connection"
+internal const val CONNECTION = "counter_connection"
 internal const val REQUESTS = "approval_requests"
 private const val CONNECTION_ID = 1
 private const val REQUEST_ID = 2

@@ -69,33 +69,33 @@ open the app and reconnect. The phone shows the last successful contact.
 
 ### Approval alerts
 
-For alerts after closing the app or disconnecting from the counter, turn
-on remote access on the PC. Install [ntfy for Android](https://ntfy.sh/)
-and open it, keeping its default server **ntfy.sh**. Connect the paired
-phone and choose **Approval alerts → Even when closed**. Allow notifications.
-After the PC accepts, tap **Open ntfy** once to start delivery, even if you
-opened it before registering. Allow background activity if prompted.
+Turn on **Enable remote connection** on the PC, then **Approval alerts**
+on the paired phone. Allow notifications when asked. Local Retail handles
+delivery in the same app. No additional app, account or server setup is
+needed. An existing opt-in from the companion-app build migrates on the
+next unlocked connection to an updated PC.
+
+**Even when closed** uses a quiet Android foreground service. The PC must
+stay running, signed in and online. The phone needs internet. If the phone
+loses signal the app reconnects and checks for a still-valid alert. Android
+battery restrictions, force-stop or a relay outage can delay or prevent
+delivery. Reopen Local Retail after a force-stop. For a local-only PC,
+**While connected** ends when you disconnect. Manual reviews work without
+notification permission.
 
 Tapping **Owner approval required** reconnects and opens the full current
 bill after device unlock. A closed request cannot open a different bill.
 The oldest pending request is actionable first. Holding or editing it
 does not send a second alert. The five-minute deadline still applies.
 
-Delivery needs an internet connection on both sides. Keep ntfy running
-and allow background activity. After Android force-stop, open the app
-again. Battery restrictions or a network outage can delay or prevent
-delivery. Open Local Retail and reconnect manually if needed.
-
-Only generated ntfy.sh UnifiedPush endpoints are supported. Web Push
-encryption protects the opaque reference and times. The distributor can
-observe delivery metadata. Receipts, customer data, prices and approval
-credentials stay off the push service. The counter stores the subscription
-encrypted with a key derived from the local pairing secret. Turn off
-**Approval alerts** on the counter screen to unregister. Removing the
-phone on the PC revokes access and deletes the subscription.
-
-**While connected** works without ntfy. This mode ends on disconnect.
-Notification permission is optional for manual reviews.
+The phone subscribes directly to a random topic on ntfy.sh over HTTPS.
+The relay can observe delivery metadata. Web Push encryption protects the
+opaque reference and times. Receipts, customer data, prices and approval
+credentials stay off the push service. The phone protects subscription
+keys with Android Keystore. The counter stores the subscription encrypted
+with a key derived from the local pairing secret. Turn off **Approval alerts**
+to unregister. Removing the phone on the PC revokes access and deletes
+the subscription.
 
 ### Held requests
 
