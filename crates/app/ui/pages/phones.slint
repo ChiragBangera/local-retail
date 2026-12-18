@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { Button, SectionTitle, Muted, Panel, Icon, Icons } from "../components.slint";
+import { Button, SettingSwitch, SectionTitle, Muted, Panel, Icon, Icons } from "../components.slint";
 
 export struct PhoneRow { owner-id: int, owner: string, device: string, status: string }
 
@@ -10,6 +10,8 @@ export global Phones {
     in property <bool> can-queue;
     out property <bool> can-request: reviewers > 0 || can-queue;
     in property <bool> can-add;
+    in property <bool> remote;
+    callback set-remote-access(bool);
     in property <string> device;
     callback remove(int);
     in property <string> mode;
@@ -34,7 +36,12 @@ export component PhonesPanel inherits Panel {
             SectionTitle { text: "Live bills"; }
         }
         if Phones.message != "": Muted { text: Phones.message; }
-        if Phones.mode == "": Muted { text: "Owner only · Wi-Fi or mobile data"; }
+        if Phones.mode == "": SettingSwitch {
+            text: "Enable remote connection";
+            detail: Phones.remote ? "All owners · Wi-Fi or mobile data" : "All owners · Shop network only";
+            checked: Phones.remote;
+            toggled(value) => { Phones.set-remote-access(value); }
+        }
         if Phones.mode == "starting": Muted { text: "Starting…"; }
         if Phones.mode == "scan": VerticalLayout {
             spacing: Theme.s3;
@@ -75,7 +82,7 @@ export component PhonesPanel inherits Panel {
             spacing: Theme.s2;
             Muted { text: Phones.device + " · Same number?"; }
             Text { text: Phones.number; font-size: Theme.fs-total; font-weight: 700; color: Theme.accent; accessible-role: text; accessible-label: Phones.number; }
-            Muted { text: "Allow bills and approvals over the internet"; }
+            Muted { text: Phones.remote ? "Bills and approvals · Internet enabled" : "Bills and approvals · Shop network only"; }
         }
         if Phones.mode == "" && Phones.devices.length > 0: VerticalLayout {
             spacing: Theme.s4;

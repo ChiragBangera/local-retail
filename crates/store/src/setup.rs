@@ -261,6 +261,9 @@ impl Store {
     }
 
     pub fn set_setting(&mut self, key: &str, value: &str) -> StoreResult<()> {
+        if key == "phones.remote" {
+            return crate::invalid("Use the owner phone settings");
+        }
         if self.is_read_only() {
             return Err(StoreError::NeedsApproval(crate::READ_ONLY.into()));
         }

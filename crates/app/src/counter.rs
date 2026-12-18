@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use retail_link::{CounterKeys, Event, LiveBill, LiveLine, Shop};
+use retail_link::{CounterKeys, Net, Event, LiveBill, LiveLine, Shop};
 use retail_store::sales::SaleMargin;
 use slint::{ComponentHandle, Model};
 use tokio::sync::oneshot;
@@ -20,8 +20,17 @@ pub struct Session {
     expires: Instant,
     owner: Option<i64>,
     pending_key: Option<[u8; 32]>,
+    keys: Option<CounterKeys>,
     online: bool,
     latest: LiveBill,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(shop) = &self.shop {
+            shop.stop_sharing();
+        }
+    }
 }
 
 fn locked() -> LiveBill {
@@ -80,6 +89,7 @@ pub fn refresh(c: &Shared) {
         .map(|r| {
             let status = match sessions.iter().find(|s| s.owner == Some(r.owner_id)) {
                 Some(s) if s.online => "Connected",
+                Some(s) if s.shop.is_none() => "Connecting…",
                 Some(_) => "Offline",
                 None => "Remove and link again",
             };
@@ -113,7 +123,8 @@ fn enable_owner(c: &Shared, session: &Session) {
     shop.on_today(move |key| phone.read_snapshot(&path, |s| today::read(s, key.as_deref())).ok());
 }
 
-fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>) {
+fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>, latest: LiveBill) {
+    let net = if c.ui().global::<Phones>().get_remote() { Net::Internet } else { Net::LocalOnly };
     let owner = saved.as_ref().map(|(owner, _)| *owner);
     if owner.is_none() {
         if !c.is_owner() || pending(c).is_some() {
@@ -135,14 +146,15 @@ fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>) {
         owner,
         pending_key: None,
         online: false,
-        latest: locked(),
+        keys: saved.as_ref().map(|(_, keys)| keys.clone()),
+        latest,
     });
     let thread = std::thread::Builder::new().name("counter-phone".into()).spawn(move || {
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| ())
-            .and_then(|rt| rt.block_on(listen(id, name, demo, saved.map(|(_, keys)| keys), expires, rx)));
+            .and_then(|rt| rt.block_on(listen(id, name, demo, net, saved.map(|(_, keys)| keys), expires, rx)));
         if result.is_err() {
             ctx::later(move |c| failed(c, id));
         }
@@ -191,6 +203,9 @@ fn event(c: &Shared, id: u64, event: Event) {
         }
         Event::Connected { .. } | Event::Gone { .. } if session.owner.is_some() => {
             session.online = matches!(event, Event::Connected { .. });
+            if session.online {
+                c.ui().global::<Phones>().set_message("".into());
+            }
             drop(sessions);
             refresh(c);
             if let Some(s) = c.counter.borrow().iter().find(|s| s.id == id && s.online)
@@ -207,12 +222,13 @@ async fn listen(
     id: u64,
     name: String,
     demo: bool,
+    net: Net,
     keys: Option<CounterKeys>,
     expires: Instant,
     stop_rx: oneshot::Receiver<()>,
 ) -> Result<(), ()> {
     let new = keys.is_none();
-    let (shop, mut events) = Shop::start_counter(&name, demo, keys, retail_link::Net::Internet).await.map_err(|_| ())?;
+    let (shop, mut events) = Shop::start_counter(&name, demo, keys, net).await.map_err(|_| ())?;
     let invite = if new { Some(shop.invite().await.to_text()) } else { None };
     let listener = shop.clone();
     ctx::later(move |c| {
@@ -257,6 +273,7 @@ async fn listen(
 pub fn wire(c: &Shared, demo: bool) {
     let ui = c.ui();
     let p = ui.global::<Phones>();
+    p.set_remote(c.store.borrow().remote_connection().unwrap_or(false));
     let saved = c.store.borrow().paired_phones().unwrap_or_default();
     for row in saved {
         let keys = c.store.borrow().phone_keys(&row);
@@ -274,12 +291,40 @@ pub fn wire(c: &Shared, demo: bool) {
                         port: row.port,
                     },
                 )),
+                locked(),
             );
         }
     }
     refresh(c);
     let ctx = c.clone();
-    p.on_start(move || start(&ctx, demo, None));
+    p.on_start(move || start(&ctx, demo, None, locked()));
+    let ctx = c.clone();
+    p.on_set_remote_access(move |enabled| {
+        let ui = ctx.ui();
+        let p = ui.global::<Phones>();
+        if !ctx.is_owner() || pending(&ctx).is_some() || enabled == p.get_remote() {
+            return;
+        }
+        let owner = ctx.actor();
+        let result = ctx.store.borrow_mut().set_remote_connection(&owner, enabled);
+        if let Err(e) = result {
+            ctx.error(&e);
+            return;
+        }
+        p.set_remote(enabled);
+        // Replace all endpoints, even those still starting. New session IDs
+        // invalidate late decisions. Retain the exact preview and its expiry.
+        let mut old = std::mem::take(&mut *ctx.counter.borrow_mut());
+        let restart: Vec<_> = old.iter_mut().filter_map(|s| {
+            Some((s.owner?, s.keys.take()?, std::mem::take(&mut s.latest)))
+        }).collect();
+        drop(old);
+        for (id, keys, latest) in restart {
+            start(&ctx, demo, Some((id, keys)), latest);
+        }
+        refresh(&ctx);
+        p.set_message(if ctx.counter.borrow().is_empty() { "" } else { "Reconnect on the phone" }.into());
+    });
     let ctx = c.clone();
     p.on_stop(move || {
         if ctx.is_owner() {
@@ -340,6 +385,7 @@ pub fn wire(c: &Shared, demo: bool) {
                 return;
             }
             shop.remember(key);
+            s.keys = Some(keys);
             s.owner = Some(user.id);
             s.online = true;
             enable_owner(c, s);

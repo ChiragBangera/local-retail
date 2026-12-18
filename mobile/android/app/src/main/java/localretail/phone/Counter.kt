@@ -1,7 +1,12 @@
 package localretail.phone
 
+import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,6 +26,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Switch
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +66,7 @@ import localretail.phone.ui.colours
 @Composable
 fun CounterScreen(
     state: LinkState,
+    onAlerts: (Boolean) -> Unit,
     onUnlock: () -> Unit,
     onLeave: () -> Unit,
     readToday: suspend (String?) -> DayBills?,
@@ -114,7 +123,7 @@ fun CounterScreen(
         } else if (today) {
             TodayScreen(bill, readToday, onBack = { today = false })
         } else {
-            BillView(bill, state.demo, state.path, state.notice, onLeave, onToday = { today = true })
+            BillView(bill, state, onAlerts, onLeave, onToday = { today = true })
         }
     }
 }
@@ -131,7 +140,40 @@ private fun Centered(content: @Composable () -> Unit) {
 private enum class Detail { Breakdown, Margins }
 
 @Composable
-private fun BillView(bill: CounterBill, demo: Boolean, path: Path, notice: String, onLeave: () -> Unit, onToday: () -> Unit) {
+private fun AlertSwitch(state: LinkState, onAlerts: (Boolean) -> Unit) {
+    val activity = LocalActivity.current ?: return
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // Recheck both the permission and the channel, even after a grant.
+        onAlerts(true)
+    }
+    val change: (Boolean) -> Unit = { enable ->
+        if (enable && Build.VERSION.SDK_INT >= 33 &&
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else onAlerts(enable)
+    }
+    Row(
+        Modifier.fillMaxWidth().toggleable(state.alerts, role = Role.Switch, onValueChange = change),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Approval alerts", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        Switch(checked = state.alerts, onCheckedChange = null, modifier = Modifier.height(48.dp))
+    }
+    if (state.alertsBlocked) {
+        TextButton(onClick = {
+            val settings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+            try {
+                activity.startActivity(settings)
+            } catch (_: android.content.ActivityNotFoundException) {
+                onAlerts(false)
+            }
+        }) { Text("Notification settings") }
+    }
+}
+
+@Composable
+private fun BillView(bill: CounterBill, state: LinkState, onAlerts: (Boolean) -> Unit, onLeave: () -> Unit, onToday: () -> Unit) {
     val c = colours
     val type = MaterialTheme.typography
     var details by remember(bill.state) { mutableStateOf<Detail?>(null) }
@@ -142,7 +184,7 @@ private fun BillView(bill: CounterBill, demo: Boolean, path: Path, notice: Strin
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text(if (demo) "Demo counter" else "Counter", style = type.headlineSmall, modifier = Modifier.semantics { heading() })
+                    Text(if (state.demo) "Demo counter" else "Counter", style = type.headlineSmall, modifier = Modifier.semantics { heading() })
                     val cashier = if (bill.held > 0) "${bill.cashier} · ${bill.held} held" else bill.cashier
                     if (cashier.isNotBlank()) Text(cashier, style = type.bodyMedium, color = c.textSecondary)
                 }
@@ -151,7 +193,9 @@ private fun BillView(bill: CounterBill, demo: Boolean, path: Path, notice: Strin
                 }
                 ActionIcon(onLeave, R.drawable.ic_log_out, "Disconnect", c.surface, c.textPrimary, size = 48.dp)
             }
-            if (notice.isNotBlank()) Text(notice, color = c.danger)
+            if (state.notice.isNotBlank()) Text(state.notice, color = c.danger)
+            Spacer(Modifier.height(8.dp))
+            AlertSwitch(state, onAlerts)
             Spacer(Modifier.height(20.dp))
         }
         if (bill.lines.isEmpty()) {
@@ -180,7 +224,7 @@ private fun BillView(bill: CounterBill, demo: Boolean, path: Path, notice: Strin
                 Column(Modifier.fillMaxWidth().background(c.accentSoft, MaterialTheme.shapes.large).padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("To pay", style = type.titleMedium, modifier = Modifier.weight(1f))
-                        val icon = when (path) {
+                        val icon = when (state.path) {
                             Path.SAME_WIFI -> R.drawable.ic_wifi
                             Path.INTERNET, Path.RELAY -> R.drawable.ic_globe
                             Path.FINDING -> R.drawable.ic_refresh_cw

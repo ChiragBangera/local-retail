@@ -2227,3 +2227,68 @@ export component CountButton inherits Rectangle {
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
+
+// A controlled switch: the caller commits the setting before the thumb moves.
+export component SettingSwitch inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> checked;
+    callback toggled(bool);
+    accessible-role: checkbox;
+    accessible-label: root.text + ". " + root.detail;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+    min-height: max(Theme.control, labels.min-height);
+    vertical-stretch: 0;
+    forward-focus: focus;
+    focus := FocusScope {
+        focus-on-tab-navigation: !Nav.entering;
+        key-pressed(e) => {
+            if e.text == " " {
+                root.toggled(!root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.s4;
+        labels := VerticalLayout {
+            spacing: Theme.s1;
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.text; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; wrap: word-wrap; }
+            Muted { text: root.detail; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 44px;
+                height: 24px;
+                border-radius: 12px;
+                background: root.checked ? Theme.accent : Theme.text-secondary;
+                Rectangle {
+                    x: root.checked ? 23px : 3px;
+                    y: 3px;
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: Theme.on-accent;
+                    animate x { duration: Theme.t-fast; }
+                }
+                Rectangle {
+                    x: -3px; y: -3px;
+                    width: parent.width + 6px; height: parent.height + 6px;
+                    border-radius: 15px;
+                    border-width: focus.has-focus ? 2px : 0px;
+                    border-color: Theme.focus;
+                }
+            }
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { focus.focus(); root.toggled(!root.checked); }
+    }
+}

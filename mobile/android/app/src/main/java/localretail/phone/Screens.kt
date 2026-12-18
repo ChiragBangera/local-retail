@@ -1,5 +1,6 @@
 package localretail.phone
 
+import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -75,6 +76,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -115,7 +117,7 @@ fun OwnerApp(model: LinkModel) {
             label = "step",
         ) { step ->
             when (step) {
-                Step.Saved -> SavedScreen(state.notice, state.removing, model::reconnect, model::forget)
+                Step.Saved -> SavedScreen(state.notice, state.removing, state.lastContact, model::reconnect, model::forget)
                 Step.Start -> StartScreen(onEnter = { enteringCode = true }, onScan = model::scan, onCode = model::useCode)
                 Step.Scan -> {
                     BackHandler(onBack = model::closeScan)
@@ -127,7 +129,7 @@ fun OwnerApp(model: LinkModel) {
                 }
                 Step.Counter -> {
                     BackHandler(onBack = model::startOver)
-                    if (state.step == Step.Counter) CounterScreen(state, onUnlock = model::unlocked, onLeave = model::startOver, readToday = model::today, respond = model::review)
+                    if (state.step == Step.Counter) CounterScreen(state, onAlerts = model::setAlerts, onUnlock = model::unlocked, onLeave = model::startOver, readToday = model::today, respond = model::review)
                 }
                 Step.Connected -> ConnectedScreen(state, onPing = model::pingNow, onLeave = model::startOver)
                 Step.Lost -> {
@@ -159,7 +161,7 @@ private fun Title(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SavedScreen(notice: String, removing: Boolean, onConnect: () -> Unit, onForget: () -> Unit) {
+private fun SavedScreen(notice: String, removing: Boolean, lastContact: Long, onConnect: () -> Unit, onForget: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
     FullPage(
         top = {
@@ -167,7 +169,12 @@ private fun SavedScreen(notice: String, removing: Boolean, onConnect: () -> Unit
             Spacer(Modifier.height(24.dp))
             Title("Live bills")
             Spacer(Modifier.height(12.dp))
-            StatusLabel(R.drawable.ic_globe, "Wi-Fi or mobile data", colours.accentSoft, colours.accent)
+            if (lastContact > 0) {
+                val context = LocalContext.current
+                val flags = DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH
+                val time = DateUtils.formatDateTime(context, lastContact, flags)
+                Text("Last connected · $time", style = MaterialTheme.typography.bodyMedium, color = colours.textSecondary, textAlign = TextAlign.Center)
+            }
             if (notice.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
                 Text(notice, color = colours.textSecondary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })

@@ -17,6 +17,11 @@ fn only_active_owners_pair_and_restoring_a_database_cannot_revive_a_removed_phon
         .unwrap();
     let cashier = s.add_cashier(&owner, "Staff", "5173").unwrap();
     let staff = s.sign_in(cashier, "5173").unwrap();
+    assert!(!s.remote_connection().unwrap());
+    assert!(s.set_remote_connection(&staff, true).is_err());
+    assert!(s.set_setting("phones.remote", "1").is_err());
+    assert!(!s.remote_connection().unwrap());
+    s.set_remote_connection(&owner, true).unwrap();
     let keys = [7; 64];
     assert!(s.pair_phone(&staff, "A", 3219, &keys, true).is_err());
     s.pair_phone(&owner, "A", 3219, &keys, true).unwrap();
@@ -35,6 +40,13 @@ fn only_active_owners_pair_and_restoring_a_database_cannot_revive_a_removed_phon
     let backup = dir.join("backup.sqlite");
     std::fs::copy(&db, &backup).unwrap();
     let mut s = Store::open(&db).unwrap();
+    assert!(s.remote_connection().unwrap());
+    assert!(s.set_remote_connection(&staff, false).is_err());
+    s.set_remote_connection(&owner, false).unwrap();
+    drop(s);
+    let mut s = Store::open(&db).unwrap();
+    assert!(!s.remote_connection().unwrap());
+    assert_eq!(s.conn().query_row("SELECT COUNT(*) FROM audit_events WHERE action='settings.phone_remote'", [], |r| r.get::<_,i64>(0)).unwrap(),2);
     let devices = s.paired_phones().unwrap();
     assert_eq!(devices.len(), 1);
     assert_eq!(s.phone_keys(&devices[0]), Some(keys));

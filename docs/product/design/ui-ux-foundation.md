@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.24 |
+| Version | 0.25 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1166,7 +1166,7 @@ The next Back returns to the current sale.
 
 ### 18.13 Owner decisions
 
-Show Ask owner on a new bill while a compatible owner phone is connected.
+Show Ask owner on a new bill when a compatible phone is connected or a paired owner can reconnect.
 Keep the original checkout visible behind a waiting dialog with cancel, hold
 and PIN actions. On Android, open the complete bill with the customer, cashier,
 exceptions, every line, margins, totals and proposed payment. A line's Discount
@@ -1191,10 +1191,25 @@ label and use a globe for an internet route. When the phone is offline,
 show Queued in the waiting dialog and keep Hold bill available. Opening
 the app brings the owner to the oldest pending request first.
 
+### 18.15 Connection settings and alerts
+
+In Settings → Phones, place Enable remote connection above the paired
+phones. Its supporting line names the scope and available networks. Off
+keeps local access. Changing the setting keeps the pairing and asks the
+owner to reconnect. Make the full row clickable, with Tab focus and Space
+to change the setting. Show the saved value only after the change succeeds.
+
+On Android, show the last contact time above Reconnect. Use an Approval
+alerts switch on the live counter. Ask permission only on opt-in. A blocked
+permission offers Notification settings. Keep notifications generic and
+open the protected counter to decide. Clear alerts when the request ends
+or the owner returns. Disconnecting switches off alerts for that session.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-18 | 0.25 | Owner control of remote access and Android approval alerts (§18.15). |
 | 2026-12-18 | 0.24 | Mobile data and queued owner requests (§18.14). |
 | 2026-12-16 | 0.23 | Held approval states and owner discount checkout (§18.13). |
 | 2026-12-15 | 0.22 | Role-specific pricing details on bills and reports. |

@@ -44,6 +44,9 @@ data class LinkState(
     val returning: Boolean = false,
     val removing: Boolean = false,
     val notice: String = "",
+    val alerts: Boolean = false,
+    val alertsBlocked: Boolean = false,
+    val lastContact: Long = 0,
     val bill: CounterBill? = null,
     val shop: String = "",
     val path: Path = Path.FINDING,
@@ -59,7 +62,11 @@ data class LinkState(
 /** The diagnostic question path and versioned counter decisions are independent. */
 class LinkModel(app: Application) : AndroidViewModel(app) {
     private val pairing = PairingStore(app)
-    private fun home() = LinkState(step = if (pairing.saved) Step.Saved else Step.Start)
+    private val alerts = ApprovalAlerts(app)
+    private val contact = app.getSharedPreferences("connection", Application.MODE_PRIVATE)
+    private var lastContact = contact.getLong("lastContact", 0)
+    private var visible = false
+    private fun home() = if (pairing.saved) LinkState(step = Step.Saved, lastContact = lastContact) else LinkState()
     private val _state = MutableStateFlow(home())
     private var following = false
     val state: StateFlow<LinkState> = _state
@@ -73,6 +80,28 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
     private val phoneName: String = run {
         val maker = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
         if (Build.MODEL.startsWith(maker, ignoreCase = true)) Build.MODEL else "$maker ${Build.MODEL}"
+    }
+
+    fun visible(value: Boolean) {
+        visible = value
+        if (value) {
+            alerts.pending(false)
+            if (_state.value.alerts && !alerts.available()) setAlerts(false)
+            if (_state.value.alertsBlocked && alerts.available()) _state.update { it.copy(alertsBlocked = false) }
+        }
+    }
+
+    fun setAlerts(enabled: Boolean) {
+        if (!following || _state.value.step != Step.Counter) return
+        val active = enabled && visible && alerts.start()
+        if (!active) alerts.stop()
+        _state.update { it.copy(alerts = active, alertsBlocked = enabled && !active) }
+    }
+
+    private fun heardFromShop() {
+        val now = System.currentTimeMillis()
+        if (now / 60_000 != lastContact / 60_000) contact.edit().putLong("lastContact", now).apply()
+        lastContact = now
     }
 
     fun scan() = _state.update { it.copy(step = Step.Scan, badCode = false) }
@@ -108,6 +137,8 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { pairing.forget() }
+                lastContact = 0
+                contact.edit().clear().apply()
                 startOver()
             } catch (e: CancellationException) {
                 throw e
@@ -208,7 +239,11 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
                         _state.update { it.copy(notice = "Pairing unsaved · Remove phone on PC") }
                     }
                 }
-                if (link === l) _state.update { it.copy(bill = bill) }
+                if (link === l) {
+                    heardFromShop()
+                    alerts.pending(!visible && bill.review != null && bill.state != "Locked")
+                    _state.update { it.copy(bill = bill) }
+                }
             }
         } catch (e: PhoneException) {
             if (link === l) end(e)
@@ -229,6 +264,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
             val p = l.ping()
             if (link !== l) return false
             if (_state.value.step == Step.Counter) {
+                if (following && _state.value.bill != null) heardFromShop()
                 if (_state.value.path != p.path) _state.update { it.copy(path = p.path) }
             } else if (_state.value.step == Step.Connected) {
                 _state.update { it.copy(path = p.path, times = (it.times + p.tookMs.toLong()).takeLast(MAX_TIMES)) }
@@ -295,7 +331,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         }
         _state.value = if (pairing.saved) {
             val message = when (ended) {
-                Ended.NotFound -> "Shop PC offline"
+                Ended.NotFound -> "Can’t reach shop PC"
                 Ended.CodeRefused -> "Check pairing on PC"
                 Ended.Closed -> "Disconnected"
             }
@@ -304,6 +340,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun stop() {
+        alerts.stop()
         following = false
         work.forEach { it.cancel() }
         work = emptyList()

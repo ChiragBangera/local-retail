@@ -31,17 +31,25 @@ Locking the till hides the bills until sign-in.
 
 ### Outside the shop
 
-Update both apps. Existing pairings work with **Reconnect**. The shop PC must
-be on, online and running Local Retail. Open the phone app over Wi-Fi or
+Update both apps. On the shop PC sign in as an owner and turn on **Settings →
+Phones → Enable remote connection**. Internet access starts off, including
+after an upgrade. The setting applies to all paired owners. Changing it
+disconnects active phones. Pairings and pending requests remain in place.
+With it off, the PC accepts local network connections only.
+
+The PC must be on, online and running Local Retail. Open the phone app over Wi-Fi or
 mobile data, tap **Reconnect** and unlock. When the till is signed in, the
 same live bill, Today and discount reviews are available.
 
-The counter and phone try direct routes and can use iroh's public relays.
-The PC publishes its relay location under the pairing's public shop key.
+With remote access on, the counter and phone try direct routes and can
+use iroh's public relays. The PC publishes its relay location under the
+pairing's public shop key.
 The phone looks up that key if the shop changes networks. The service can
 see connection metadata. Bills and decisions travel inside the encrypted
 connection. Remote access depends on service and network availability.
-Local billing works offline. Removing a phone on the PC ends both routes.
+When remote access is off, the phone may still try to look up the saved
+key. The PC stops publishing and accepts only local connections. Local
+billing works offline. Removing a phone on the PC ends both routes.
 
 ### Ask the owner
 
@@ -57,7 +65,21 @@ choose a reason or type one and confirm. Only an approved proposal changes the
 counter. The cashier checks the payment and finishes the bill on the PC.
 
 When the phone is offline the request waits on the PC. The owner needs to
-open the app and reconnect. This build sends no background notifications.
+open the app and reconnect. The phone shows the last successful contact.
+
+### Approval alerts
+
+On the live counter, turn on **Approval alerts** and allow notifications.
+Keep the connection open and put the app in the background. A persistent
+notification shows the connection. A second alert opens the counter for
+review. Neither includes bill details. A phone with blocked notifications
+can still review requests in the app.
+
+Alerts apply to this connection. Disconnecting, losing the link or closing
+the app ends them. Android can interrupt delivery under battery or network
+restrictions. Reconnect and enable alerts again after a disconnect.
+
+### Held requests
 
 Choose **Hold bill** while waiting to serve another customer. The phone shows
 requests in order. Open **Held bills** to see the decision or cancel a pending

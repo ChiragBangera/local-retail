@@ -56,6 +56,25 @@ fn active(tx: &Transaction, owner: &User) -> StoreResult<()> {
 }
 
 impl Store {
+    /// Internet routing is an explicit shop-wide choice. Older databases
+    /// and unrecognised values start with local phone access only.
+    pub fn remote_connection(&self) -> StoreResult<bool> {
+        Ok(self.setting("phones.remote")?.as_deref() == Some("1"))
+    }
+
+    pub fn set_remote_connection(&mut self, owner: &User, enabled: bool) -> StoreResult<()> {
+        self.tx(|tx| {
+            active(tx, owner)?;
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES ('phones.remote',?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [if enabled { "1" } else { "0" }],
+            )?;
+            audit(tx, Some(owner.id), "settings.phone_remote", "settings", None,
+                if enabled { "Enabled" } else { "Disabled" })
+        })
+    }
+
     pub fn paired_phones(&self) -> StoreResult<Vec<PairedPhone>> {
         let mut q = self.conn().prepare(
             "SELECT p.owner_id,u.name,p.device,p.port,p.key_id FROM paired_phones p JOIN users u ON u.id=p.owner_id

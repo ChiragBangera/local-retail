@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use iroh::address_lookup::{AddrFilter, DnsAddressLookup, PkarrPublisher, PkarrResolver};
-use iroh::endpoint::{Builder, Connection, RecvStream, SendStream, default_relay_mode, presets};
+use iroh::endpoint::{Builder, Connection, IncomingAddr, RecvStream, SendStream, default_relay_mode, presets};
 use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, mpsc, watch};
@@ -406,6 +406,7 @@ fn check_number(shop: iroh::PublicKey, phone: iroh::PublicKey) -> String {
 }
 
 /// Private PC key, public phone key and listener port. Never log or serialize to a QR.
+#[derive(Clone)]
 pub struct CounterKeys {
     pub secret: [u8; 32],
     pub phone: [u8; 32],
@@ -424,10 +425,11 @@ struct Counter {
 }
 
 // A slow phone skips superseded drafts. At most one complete snapshot is in flight.
-async fn stream_bills(conn: Connection, mut bills: watch::Receiver<Option<Arc<LiveBill>>>) {
+async fn stream_bills(shop: Arc<Shop>, conn: Connection, mut bills: watch::Receiver<Option<Arc<LiveBill>>>) {
     loop {
         let current = bills.borrow_and_update().clone();
         if let Some(bill) = current {
+            if !shop.allowed(&conn) { break; }
             let Ok(bytes) = serde_json::to_vec(&*bill) else { break };
             if bytes.len() > MAX_BILL { break; }
             let sent = async {
@@ -477,6 +479,7 @@ pub struct Shop {
     phones: Arc<Mutex<Vec<(String, Connection)>>>,
     next_ask: AtomicU64,
     counter: Option<Counter>,
+    stopped: AtomicBool,
 }
 
 impl Shop {
@@ -528,7 +531,7 @@ impl Shop {
     async fn today(&self, conn: &Connection, key: Option<String>) -> Option<Today> {
         let counter = self.counter.as_ref()?;
         let allowed = || {
-            counter.paired.get() == Some(conn.remote_id().as_bytes())
+            self.allowed(conn) && counter.paired.get() == Some(conn.remote_id().as_bytes())
                 && counter.latest.borrow().as_ref().is_some_and(|b| !b.state.is_empty() && b.state != "Locked")
                 && conn.close_reason().is_none()
         };
@@ -550,7 +553,7 @@ impl Shop {
 
     async fn review(&self, conn: &Connection, version: String, action: ReviewAction) -> Option<String> {
         let c = self.counter.as_ref()?;
-        if !self.supports_reviews() || c.paired.get() != Some(conn.remote_id().as_bytes())
+        if !self.allowed(conn) || !self.supports_reviews() || c.paired.get() != Some(conn.remote_id().as_bytes())
             || version.is_empty() || version.len() > 96
             || c.active.lock().await.as_ref()?.stable_id() != conn.stable_id()
             || c.latest.borrow().as_ref()?.review.as_ref()?.version != version
@@ -586,11 +589,15 @@ impl Shop {
     }
 
     fn listen(shop: &str, net: Net, endpoint: Endpoint, counter: Option<Counter>) -> Result<(Arc<Shop>, mpsc::UnboundedReceiver<Event>), LinkError> {
-        let s = Arc::new(Shop { endpoint, net, shop: shop.to_string(), counter, code: one_time_code()?, made: Instant::now(), phones: Arc::default(), next_ask: AtomicU64::new(1) });
+        let s = Arc::new(Shop { endpoint, net, stopped: AtomicBool::new(false), shop: shop.to_string(), counter, code: one_time_code()?, made: Instant::now(), phones: Arc::default(), next_ask: AtomicU64::new(1) });
         let (tx, rx) = mpsc::unbounded_channel();
         let me = s.clone();
         tokio::spawn(async move {
             while let Some(incoming) = me.endpoint.accept().await {
+                if net == Net::LocalOnly && !matches!(incoming.remote_addr(), IncomingAddr::Ip(a) if is_local(a.ip())) {
+                    incoming.refuse();
+                    continue;
+                }
                 let (me, tx) = (me.clone(), tx.clone());
                 tokio::spawn(async move {
                     if let Ok(conn) = incoming.await {
@@ -614,10 +621,29 @@ impl Shop {
         Invite { shop: self.shop.clone(), addr: self.endpoint.addr(), code: self.code.clone() }
     }
 
+    // Recheck on every operation as a QUIC path may change after pairing.
+    fn allowed(&self, conn: &Connection) -> bool {
+        if self.stopped.load(Ordering::Acquire) { return false; }
+        // The initial address was checked before accepting. A new connection
+        // can have no selected path yet. Reject any non-local path thereafter.
+        self.net == Net::Internet || conn.paths().iter().all(|p| {
+            matches!(p.remote_addr(), TransportAddr::Ip(a) if is_local(a.ip()))
+        })
+    }
+
+    /// Close the authorization gate synchronously before the listener task winds down.
+    pub fn stop_sharing(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+
     /// One phone's connection: its hello, then its pings, until it goes.
-    async fn serve(&self, conn: Connection, tx: mpsc::UnboundedSender<Event>) {
+    async fn serve(self: Arc<Self>, conn: Connection, tx: mpsc::UnboundedSender<Event>) {
         let Ok(Ok((mut send_s, mut recv_s))) = tokio::time::timeout(REPLY_TIME, conn.accept_bi()).await else { return };
         let Ok(Request::Hello { code, phone, counter: supported, remember, reviews }) = receive(&mut recv_s, REPLY_TIME).await else { return };
+        if !self.allowed(&conn) {
+            conn.close(1u32.into(), b"unavailable");
+            return;
+        }
         let paired = self.counter.as_ref().and_then(|c| c.paired.get());
         let resume = paired.is_some();
         let why = if let Some(key) = paired {
@@ -667,12 +693,16 @@ impl Shop {
                 let number = check_number(self.endpoint.id(), conn.remote_id());
                 let _ = tx.send(Event::Check { number, phone: phone.clone(), key: *conn.remote_id().as_bytes() });
             }
-            tokio::spawn(stream_bills(conn.clone(), counter.latest.subscribe()));
+            tokio::spawn(stream_bills(self.clone(), conn.clone(), counter.latest.subscribe()));
         } else {
             self.phones.lock().await.push((phone.clone(), conn.clone()));
             let _ = tx.send(Event::Connected { phone: phone.clone(), route: route_of(&conn).0 });
         }
         while let Ok((mut send_s, mut recv_s)) = conn.accept_bi().await {
+            if !self.allowed(&conn) {
+                conn.close(1u32.into(), b"unavailable");
+                break;
+            }
             match receive(&mut recv_s, REPLY_TIME).await {
                 Ok(Request::Ping { n }) => {
                     let _ = send(&mut send_s, &Reply::Pong { n }).await;
@@ -1045,6 +1075,29 @@ mod tests {
         saved.truncate(32);
         saved.extend_from_slice(old.to_text().as_bytes());
         assert!(matches!(Phone::reconnect_with(&saved, "Owner", local()).await, Err(LinkError::NotAnInvite)));
+        shop.close().await;
+    }
+
+    #[tokio::test]
+    async fn stopping_sharing_cuts_off_a_paired_session_and_preserves_local_reconnect() {
+        let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
+        let invite = shop.invite().await;
+        assert!(invite.addr.relay_urls().next().is_none());
+        let phone = Phone::connect(&invite, "Owner", Net::LocalOnly).await.unwrap();
+        let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
+        shop.remember(key);
+        let keys = shop.keys(key).unwrap();
+        let saved = phone.pairing().unwrap();
+        shop.publish(LiveBill { state: "Ready".into(), ..Default::default() });
+        assert_eq!(phone.next_bill().await.unwrap().state, "Ready");
+        shop.stop_sharing();
+        assert!(phone.ping().await.is_err());
+        shop.close().await;
+        drop(shop);
+        let (shop, mut events) = Shop::start_counter("Demo", true, Some(keys), Net::LocalOnly).await.unwrap();
+        let phone = Phone::reconnect_with(&saved, "Owner", link_builder(Net::LocalOnly, false)).await.unwrap();
+        assert!(matches!(events.recv().await, Some(Event::Connected { route: Route::SameNetwork, .. })));
+        phone.close().await;
         shop.close().await;
     }
 

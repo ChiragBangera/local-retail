@@ -10,6 +10,16 @@ import localretail.phone.ui.OwnerTheme
 class MainActivity : ComponentActivity() {
     private val model: LinkModel by viewModels()
 
+    override fun onStart() {
+        super.onStart()
+        model.visible(true)
+    }
+
+    override fun onStop() {
+        model.visible(false)
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

@@ -1329,6 +1329,12 @@ fn run(c: &Shared) -> Vec<String> {
         c.store.borrow_mut().pair_phone(&owner, "Demo phone", 4102, &[3; 64], false).unwrap();
         let phone = c.store.borrow().paired_phones().unwrap().remove(0);
         let phones = ui.global::<crate::Phones>();
+        check(!phones.get_remote(), "phone connections start on the shop network", &mut f);
+        phones.invoke_set_remote_access(true);
+        check(phones.get_remote() && c.store.borrow().remote_connection().unwrap(), "owner enables remote connections", &mut f);
+        phones.invoke_set_remote_access(false);
+        check(!phones.get_remote() && !c.store.borrow().remote_connection().unwrap()
+            && c.store.borrow().paired_phones().unwrap().len() == 1, "turning remote access off keeps the pairing", &mut f);
         phones.set_reviewers(1);
         b.invoke_set_discount(0, "".into());
         let original = b.get_total();
