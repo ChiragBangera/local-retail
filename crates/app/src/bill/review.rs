@@ -17,6 +17,8 @@ pub(super) struct Request {
     proposal: Quote,
     version: String,
     until: Instant,
+    alert_id: String,
+    expires_at: i64,
 }
 
 impl Request {
@@ -41,6 +43,8 @@ impl Request {
             state: if held { "Held" } else { "Review" }.into(),
             review: Some(Review {
                 version: self.version.clone(),
+                alert_id: self.alert_id.clone(),
+                expires_at: self.expires_at,
                 alerts: q.alerts(),
                 discounts,
             }),
@@ -220,6 +224,8 @@ fn open(c: &Shared, st: &State) -> Result<(), String> {
         qr,
         proposal,
         version: new_client_key(),
+        alert_id: new_client_key(),
+        expires_at: (time::OffsetDateTime::now_utc() + LIFETIME).unix_timestamp(),
         until,
     };
     st.borrow_mut().request = Some(request);

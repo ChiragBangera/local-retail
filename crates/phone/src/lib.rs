@@ -129,6 +129,7 @@ pub struct CounterBill {
 
 #[derive(uniffi::Record)]
 pub struct BillReview {
+    pub alert_id: String,
     pub version: String,
     pub alerts: Vec<String>,
     pub discounts: Vec<String>,
@@ -152,7 +153,7 @@ pub struct DayBills {
 impl From<retail_link::LiveBill> for CounterBill {
     fn from(b: retail_link::LiveBill) -> Self {
         Self {
-            review: b.review.map(|r| BillReview { version: r.version, alerts: r.alerts, discounts: r.discounts }),
+            review: b.review.map(|r| BillReview { alert_id: r.alert_id, version: r.version, alerts: r.alerts, discounts: r.discounts }),
             state: b.state,
             cashier: b.cashier,
             held: b.held,
@@ -206,6 +207,16 @@ impl ShopLink {
     /// Absent on the diagnostic link.
     pub fn check_number(&self) -> Option<String> {
         self.phone.check.clone()
+    }
+
+    pub fn supports_push(&self) -> bool {
+        self.phone.push
+    }
+
+    pub async fn set_push(&self, endpoint: String, public_key: String, auth: String) -> Result<bool, PhoneError> {
+        let phone = self.phone.clone();
+        let subscription = (!endpoint.is_empty()).then_some(retail_link::Subscription { endpoint, public_key, auth });
+        Ok(on_runtime(async move { phone.alerts(subscription).await }).await??)
     }
 
     pub fn is_demo(&self) -> bool {

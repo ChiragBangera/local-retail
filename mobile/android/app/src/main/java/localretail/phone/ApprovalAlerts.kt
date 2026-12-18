@@ -10,23 +10,31 @@ import android.content.Intent
 import android.os.IBinder
 
 private const val CONNECTION = "counter_connection"
-private const val REQUESTS = "approval_requests"
+internal const val REQUESTS = "approval_requests"
 private const val CONNECTION_ID = 1
 private const val REQUEST_ID = 2
 
-private fun Context.notification(channel: String, title: String): Notification {
+internal fun createChannels(manager: NotificationManager) {
+    manager.createNotificationChannels(listOf(
+        NotificationChannel(CONNECTION, "Shop connection", NotificationManager.IMPORTANCE_LOW),
+        NotificationChannel(REQUESTS, "Approval requests", NotificationManager.IMPORTANCE_HIGH),
+    ))
+}
+
+internal fun Context.notification(channel: String, title: String, ref: String? = null, timeout: Long = 300_000): Notification {
     val open = Intent(this, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    if (ref != null) PushInbox.intent(open, ref)
     return Notification.Builder(this, channel)
         .setSmallIcon(R.drawable.ic_receipt)
         .setContentTitle(title)
         .setVisibility(Notification.VISIBILITY_PRIVATE)
         .setOnlyAlertOnce(true)
-        .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
+        .setContentIntent(PendingIntent.getActivity(this, if (ref == null) 0 else 1, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         .setOngoing(channel == CONNECTION)
         .setAutoCancel(channel == REQUESTS)
         // An abandoned notification cannot outlive the approval window indefinitely.
-        .setTimeoutAfter(if (channel == REQUESTS) 5 * 60_000L else 0L)
+        .setTimeoutAfter(if (channel == REQUESTS) timeout else 0L)
         .build()
 }
 
@@ -62,10 +70,7 @@ internal class ApprovalAlerts(private val app: Context) {
         manager.getNotificationChannel(REQUESTS)?.importance != NotificationManager.IMPORTANCE_NONE
 
     fun start(): Boolean {
-        manager.createNotificationChannels(listOf(
-            NotificationChannel(CONNECTION, "Shop connection", NotificationManager.IMPORTANCE_LOW),
-            NotificationChannel(REQUESTS, "Approval requests", NotificationManager.IMPORTANCE_HIGH),
-        ))
+        createChannels(manager)
         if (!available()) return false
         return try {
             active = app.startForegroundService(service) != null

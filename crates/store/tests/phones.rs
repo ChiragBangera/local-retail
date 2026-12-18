@@ -56,7 +56,16 @@ fn only_active_owners_pair_and_restoring_a_database_cannot_revive_a_removed_phon
         assert!(view.held_bills()?.is_empty());
         Ok(())
     }).unwrap();
+    assert!(s.set_phone_alerts(&devices[0], Some("sealed")).is_err());
+    s.set_remote_connection(&owner, true).unwrap();
+    s.set_phone_alerts(&devices[0], Some("sealed")).unwrap();
+    assert_eq!(s.phone_alerts(&devices[0]).unwrap().as_deref(), Some("sealed"));
+    s.set_phone_alerts(&devices[0], None).unwrap();
+    assert!(s.phone_alerts(&devices[0]).unwrap().is_none());
+    s.set_phone_alerts(&devices[0], Some("sealed")).unwrap();
     s.remove_phone(&owner, owner.id).unwrap();
+    assert!(s.set_phone_alerts(&devices[0], Some("stale")).is_err());
+    assert_eq!(s.conn().query_row("SELECT COUNT(*) FROM settings WHERE key LIKE 'phones.alerts.%'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
     assert!(devices[0].read_snapshot(&db, |_| Ok(())).is_err());
     assert!(s.paired_phones().unwrap().is_empty());
     assert!(s.books_balance().unwrap());

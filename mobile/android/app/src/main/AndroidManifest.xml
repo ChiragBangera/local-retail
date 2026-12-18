@@ -11,6 +11,10 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
+    <queries>
+        <package android:name="io.heckel.ntfy" />
+    </queries>
+
     <!-- No Android backup: the phone will hold the shop's link keys, which stay on this phone. -->
     <application
         android:allowBackup="false"
@@ -21,6 +25,11 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.Owner">
+        <service android:name=".ApprovalPushService" android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
         <service
             android:name=".CounterService"
             android:exported="false"

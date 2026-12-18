@@ -69,15 +69,33 @@ open the app and reconnect. The phone shows the last successful contact.
 
 ### Approval alerts
 
-On the live counter, turn on **Approval alerts** and allow notifications.
-Keep the connection open and put the app in the background. A persistent
-notification shows the connection. A second alert opens the counter for
-review. Neither includes bill details. A phone with blocked notifications
-can still review requests in the app.
+For alerts after closing the app or disconnecting from the counter, turn
+on remote access on the PC. Install [ntfy for Android](https://ntfy.sh/)
+and open it, keeping its default server **ntfy.sh**. Connect the paired
+phone and choose **Approval alerts → Even when closed**. Allow notifications.
+After the PC accepts, tap **Open ntfy** once to start delivery, even if you
+opened it before registering. Allow background activity if prompted.
 
-Alerts apply to this connection. Disconnecting, losing the link or closing
-the app ends them. Android can interrupt delivery under battery or network
-restrictions. Reconnect and enable alerts again after a disconnect.
+Tapping **Owner approval required** reconnects and opens the full current
+bill after device unlock. A closed request cannot open a different bill.
+The oldest pending request is actionable first. Holding or editing it
+does not send a second alert. The five-minute deadline still applies.
+
+Delivery needs an internet connection on both sides. Keep ntfy running
+and allow background activity. After Android force-stop, open the app
+again. Battery restrictions or a network outage can delay or prevent
+delivery. Open Local Retail and reconnect manually if needed.
+
+Only generated ntfy.sh UnifiedPush endpoints are supported. Web Push
+encryption protects the opaque reference and times. The distributor can
+observe delivery metadata. Receipts, customer data, prices and approval
+credentials stay off the push service. The counter stores the subscription
+encrypted with a key derived from the local pairing secret. Turn off
+**Approval alerts** on the counter screen to unregister. Removing the
+phone on the PC revokes access and deletes the subscription.
+
+**While connected** works without ntfy. This mode ends on disconnect.
+Notification permission is optional for manual reviews.
 
 ### Held requests
 

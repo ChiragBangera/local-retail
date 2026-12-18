@@ -75,6 +75,31 @@ impl Store {
         })
     }
 
+    /// The opaque subscription is encrypted with a key derived from the
+    /// pairing's local key file, which is excluded from backups.
+    pub fn phone_alerts(&self, phone: &PairedPhone) -> StoreResult<Option<String>> {
+        phone.active_owner(self.conn())?;
+        self.setting(&format!("phones.alerts.{}", phone.key_id))
+    }
+
+    pub fn set_phone_alerts(&mut self, phone: &PairedPhone, sealed: Option<&str>) -> StoreResult<()> {
+        self.tx(|tx| {
+            let owner = phone.active_owner(tx)?;
+            let key = format!("phones.alerts.{}", phone.key_id);
+            if let Some(value) = sealed {
+                if value.is_empty() || value.len() > 1024 ||
+                    !tx.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key='phones.remote' AND value='1')", [], |r| r.get::<_, bool>(0))? {
+                    return invalid("Enable remote connection first");
+                }
+                tx.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value])?;
+            } else {
+                tx.execute("DELETE FROM settings WHERE key=?1", [key])?;
+            }
+            audit(tx, Some(owner.id), "user.phone_alerts", "user", Some(owner.id),
+                if sealed.is_some() { "Enabled" } else { "Disabled" })
+        })
+    }
+
     pub fn paired_phones(&self) -> StoreResult<Vec<PairedPhone>> {
         let mut q = self.conn().prepare(
             "SELECT p.owner_id,u.name,p.device,p.port,p.key_id FROM paired_phones p JOIN users u ON u.id=p.owner_id
@@ -191,6 +216,7 @@ pub(crate) fn revoke(
     let Some((device, key_id)) = row else {
         return Ok(());
     };
+    tx.execute("DELETE FROM settings WHERE key=?1", [format!("phones.alerts.{key_id}")])?;
     tx.execute("DELETE FROM paired_phones WHERE owner_id=?1", [id])?;
     audit(
         tx,

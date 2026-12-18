@@ -8,6 +8,9 @@
 //! The diagnostic link and the paired counter use separate listeners. Only the latter
 //! admits one phone per listener, first by check number and grant, then by its pinned key.
 
+#[cfg(feature = "push")]
+pub mod push;
+
 use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -223,12 +226,29 @@ fn from_base32(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Provided over the authenticated counter connection only. Never log these fields.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subscription {
+    pub endpoint: String,
+    pub public_key: String,
+    pub auth: String,
+}
+
+impl std::fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Subscription(redacted)")
+    }
+}
+
+type SubscriptionHandler = Box<dyn Fn(Option<Subscription>, tokio::sync::oneshot::Sender<bool>) + Send + Sync>;
+
 /// What the phone asks the PC, one request to a stream.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Request {
     Hello { code: String, phone: String, #[serde(default)] counter: bool, #[serde(default)] remember: bool, #[serde(default)] reviews: bool },
     Ping { n: u32 },
+    Alerts { subscription: Option<Subscription> },
     Today { key: Option<String> },
     Review { version: String, action: ReviewAction },
 }
@@ -237,7 +257,7 @@ enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Reply {
-    Welcome { shop: String, #[serde(default)] counter: bool, #[serde(default)] demo: bool },
+    Welcome { shop: String, #[serde(default)] counter: bool, #[serde(default)] demo: bool, #[serde(default)] push: bool },
     Refused { why: String },
     Pong { n: u32 },
 }
@@ -362,6 +382,11 @@ pub struct LiveLine {
 /// or permission supplied by the phone is ever used to post a sale.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Review {
+    /// Stable across previews. Never valid as an approval token.
+    #[serde(default)]
+    pub alert_id: String,
+    #[serde(default)]
+    pub expires_at: i64,
     pub version: String,
     pub alerts: Vec<String>,
     /// Manual discount inputs only. Empty for exchange bills.
@@ -421,6 +446,7 @@ struct Counter {
     reader: OnceLock<TodayReader>,
     reviews: AtomicBool,
     handler: OnceLock<ReviewHandler>,
+    subscribe: OnceLock<SubscriptionHandler>,
     latest: watch::Sender<Option<Arc<LiveBill>>>,
 }
 
@@ -517,7 +543,7 @@ impl Shop {
         if let Some(keys) = saved {
             let _ = paired.set(keys.phone);
         }
-        let counter = Counter { demo, paired, reviews: AtomicBool::new(false), handler: OnceLock::new(), reader: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
+        let counter = Counter { demo, paired, reviews: AtomicBool::new(false), handler: OnceLock::new(), subscribe: OnceLock::new(), reader: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
         Self::listen(shop, net, endpoint, Some(counter))
     }
 
@@ -545,6 +571,26 @@ impl Shop {
         if let Some(c) = &self.counter {
             let _ = c.handler.set(Box::new(handler));
         }
+    }
+
+    pub fn on_subscription(&self, save: impl Fn(Option<Subscription>, tokio::sync::oneshot::Sender<bool>) + Send + Sync + 'static) {
+        if let Some(c) = &self.counter {
+            let _ = c.subscribe.set(Box::new(save));
+        }
+    }
+
+    async fn subscribe(&self, conn: &Connection, subscription: Option<Subscription>) -> Option<bool> {
+        let c = self.counter.as_ref()?;
+        if !self.allowed(conn) || (subscription.is_some() && self.net != Net::Internet)
+            || c.paired.get() != Some(conn.remote_id().as_bytes())
+            || c.active.lock().await.as_ref()?.stable_id() != conn.stable_id()
+            || c.latest.borrow().as_ref()?.state == "Locked"
+        {
+            return None;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        c.subscribe.get()?(subscription, tx);
+        tokio::time::timeout(REPLY_TIME, rx).await.ok()?.ok()
     }
 
     pub fn supports_reviews(&self) -> bool {
@@ -672,6 +718,7 @@ impl Shop {
             shop: self.shop.clone(),
             counter: self.counter.is_some(),
             demo: self.counter.as_ref().is_some_and(|c| c.demo),
+            push: self.counter.is_some() && self.net == Net::Internet && cfg!(feature = "push"),
         };
         if send(&mut send_s, &welcome).await.is_err() {
             if self.counter.is_some() && !resume { let _ = tx.send(Event::Gone { phone }); }
@@ -708,6 +755,10 @@ impl Shop {
                     let _ = send(&mut send_s, &Reply::Pong { n }).await;
                     let (route, rtt) = route_of(&conn);
                     let _ = tx.send(Event::Pinged { phone: phone.clone(), n, route, rtt });
+                }
+                Ok(Request::Alerts { subscription }) => {
+                    let saved = self.subscribe(&conn, subscription).await.unwrap_or(false);
+                    let _ = send(&mut send_s, &saved).await;
                 }
                 Ok(Request::Review { version, action }) => {
                     let reply = self.review(&conn, version, action).await.unwrap_or_else(|| "Request closed".into());
@@ -784,6 +835,7 @@ pub struct Phone {
     pub check: Option<String>,
     saved_addr: EndpointAddr,
     pub demo: bool,
+    pub push: bool,
     n: AtomicU32,
 }
 
@@ -827,10 +879,10 @@ impl Phone {
         let (mut send_s, mut recv_s) = conn.open_bi().await.map_err(lost)?;
         send(&mut send_s, &Request::Hello { code: invite.code.clone(), phone: phone.to_string(), counter: true, remember: true, reviews: true }).await?;
         match receive(&mut recv_s, REPLY_TIME).await? {
-            Reply::Welcome { shop, counter, demo } => {
+            Reply::Welcome { shop, counter, demo, push } => {
                 if resume && !counter { return Err(lost("wrong counter")); }
                 let check = counter.then(|| check_number(conn.remote_id(), endpoint.id()));
-                Ok(Phone { endpoint, conn, shop, check, demo, saved_addr: invite.addr.clone(), n: AtomicU32::new(0) })
+                Ok(Phone { endpoint, conn, shop, check, demo, push, saved_addr: invite.addr.clone(), n: AtomicU32::new(0) })
             }
             Reply::Refused { why } => Err(LinkError::Refused(why)),
             Reply::Pong { .. } => Err(lost("an unexpected reply")),
@@ -850,6 +902,12 @@ impl Phone {
             }
             _ => Err(lost("an unexpected reply")),
         }
+    }
+
+    pub async fn alerts(&self, subscription: Option<Subscription>) -> Result<bool, LinkError> {
+        let (mut out, mut input) = self.conn.open_bi().await.map_err(lost)?;
+        send(&mut out, &Request::Alerts { subscription }).await?;
+        receive(&mut input, REPLY_TIME).await
     }
 
     pub async fn review(&self, version: String, action: ReviewAction) -> Result<String, LinkError> {
@@ -1117,6 +1175,7 @@ mod tests {
             phone.close().await;
             assert!(matches!(events.recv().await, Some(Event::Gone { .. })));
             shop.on_today(|_| Some(Today::default()));
+            shop.on_subscription(|_, tx| { let _ = tx.send(true); });
             shop.on_review(|v, action, result| {
                 assert_eq!(v, "current");
                 assert!(matches!(action, ReviewAction::Approve { .. }));
@@ -1139,12 +1198,16 @@ mod tests {
                 shop.publish(bill.clone());
                 assert_eq!(phone.next_bill().await.unwrap(), bill);
                 assert!(phone.today(None).await.is_ok());
+                let registration = Subscription { endpoint: "test".into(), public_key: String::new(), auth: String::new() };
+                assert!(phone.alerts(Some(registration.clone())).await.unwrap());
+                assert!(phone.alerts(None).await.unwrap());
                 let approve = ReviewAction::Approve { reason: "Price match".into() };
                 assert_eq!(phone.review("old".into(), approve.clone()).await.unwrap(), "Request closed");
                 assert_eq!(phone.review("current".into(), approve).await.unwrap(), "OK");
                 shop.publish(LiveBill { state: "Locked".into(), ..Default::default() });
                 assert_eq!(phone.next_bill().await.unwrap().state, "Locked");
                 assert!(phone.today(None).await.is_err());
+                assert!(!phone.alerts(Some(registration)).await.unwrap());
                 phone.close().await;
                 assert!(matches!(events.recv().await, Some(Event::Gone { .. })));
             }

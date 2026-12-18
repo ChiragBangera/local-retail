@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use retail_link::{CounterKeys, Net, Event, LiveBill, LiveLine, Shop};
+use retail_link::{CounterKeys, Event, LiveBill, LiveLine, Net, Shop, push};
 use retail_store::sales::SaleMargin;
 use slint::{ComponentHandle, Model};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::{App, Bill, PhoneRow, Phones, Shared, ctx};
 
@@ -23,6 +23,7 @@ pub struct Session {
     keys: Option<CounterKeys>,
     online: bool,
     latest: LiveBill,
+    alerts: watch::Sender<push::Destination>,
 }
 
 impl Drop for Session {
@@ -110,6 +111,43 @@ fn enable_owner(c: &Shared, session: &Session) {
     let Some(path) = store.path().map(|p| p.to_owned()) else { return };
     let Some(phone) = store.paired_phones().unwrap_or_default().into_iter().find(|r| r.owner_id == owner) else { return };
     let id = session.id;
+    if let Some(keys) = &session.keys
+        && let Ok(Some(saved)) = store.phone_alerts(&phone)
+        && let Some(sub) = push::unseal(&saved, &keys.secret)
+    {
+        session.alerts.send_modify(|dest| {
+            dest.subscription = Some(sub);
+            dest.update(session.latest.review.as_ref());
+        });
+    }
+    let grant = phone.clone();
+    shop.on_subscription(move |subscription, reply| {
+        let grant = grant.clone();
+        ctx::later(move |c| {
+            if reply.is_closed() || c.user().is_none() { return; }
+            let sessions = c.counter.borrow();
+            let Some(s) = sessions.iter().find(|s| s.id == id && s.online && s.owner == Some(grant.owner_id)) else { return };
+            let Some(keys) = &s.keys else { return };
+            if s.alerts.borrow().subscription == subscription {
+                let _ = reply.send(true);
+                return;
+            }
+            let sealed = match &subscription {
+                Some(sub) => {
+                    let Some(value) = push::seal(sub, &keys.secret) else { return };
+                    Some(value)
+                }
+                None => None,
+            };
+            if c.store.borrow_mut().set_phone_alerts(&grant, sealed.as_deref()).is_ok() {
+                s.alerts.send_modify(|dest| {
+                    dest.subscription = subscription;
+                    dest.update(s.latest.review.as_ref());
+                });
+                let _ = reply.send(true);
+            }
+        });
+    });
     let paired = phone.clone();
     shop.on_review(move |version, action, reply| {
         let phone = paired.clone();
@@ -136,6 +174,7 @@ fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>, latest: Live
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
+    let (alerts, changes) = watch::channel(push::Destination::default());
     let expires = Instant::now() + retail_link::INVITE_LIFE;
     let name = c.store.borrow().company().map(|r| r.name).unwrap_or_else(|_| "Local Retail".into());
     c.counter.borrow_mut().push(Session {
@@ -148,13 +187,14 @@ fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>, latest: Live
         online: false,
         keys: saved.as_ref().map(|(_, keys)| keys.clone()),
         latest,
+        alerts,
     });
     let thread = std::thread::Builder::new().name("counter-phone".into()).spawn(move || {
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| ())
-            .and_then(|rt| rt.block_on(listen(id, name, demo, net, saved.map(|(_, keys)| keys), expires, rx)));
+            .and_then(|rt| rt.block_on(listen(id, name, demo, net, saved.map(|(_, keys)| keys), expires, rx, changes)));
         if result.is_err() {
             ctx::later(move |c| failed(c, id));
         }
@@ -226,6 +266,7 @@ async fn listen(
     keys: Option<CounterKeys>,
     expires: Instant,
     stop_rx: oneshot::Receiver<()>,
+    changes: watch::Receiver<push::Destination>,
 ) -> Result<(), ()> {
     let new = keys.is_none();
     let (shop, mut events) = Shop::start_counter(&name, demo, keys, net).await.map_err(|_| ())?;
@@ -265,7 +306,12 @@ async fn listen(
         });
         std::future::pending::<()>().await;
     };
-    tokio::select! { _ = stop_rx => (), _ = receive => (), _ = expire, if new => () }
+    tokio::select! {
+        _ = stop_rx => (),
+        _ = receive => (),
+        _ = expire, if new => (),
+        _ = push::deliver(changes), if net == Net::Internet => (),
+    }
     shop.close().await;
     Ok(())
 }
@@ -413,6 +459,7 @@ pub(crate) fn send(c: &Shared, bill: LiveBill) {
     let mut sessions = c.counter.borrow_mut();
     for s in sessions.iter_mut().filter(|s| s.owner.is_some()) {
         // Reconnecting reads the last till preview, without touching payment fields or focus.
+        s.alerts.send_if_modified(|dest| dest.update(bill.review.as_ref()));
         s.latest = bill.clone();
         if s.online
             && let Some(shop) = &s.shop

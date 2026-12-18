@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.25 |
+| Version | 0.26 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1205,10 +1205,27 @@ permission offers Notification settings. Keep notifications generic and
 open the protected counter to decide. Clear alerts when the request ends
 or the owner returns. Disconnecting switches off alerts for that session.
 
+### 18.16 Approval alerts when closed
+
+Keep one Approval alerts switch on Android. When internet access is
+enabled, offer Even when closed and While connected. Identify ntfy.sh
+before opt-in. Without the distributor, offer Get ntfy. For a new or
+stopped installation, offer Open ntfy and return to the choices. Keep the live
+counter usable during setup. After registration, show Finish setup with
+one Open ntfy button until the owner launches the distributor. Remember
+that step on reconnect and reset it when the owner turns alerts off.
+
+A closed-app notification opens the saved counter through the usual device
+unlock. Show the full pending bill with its current prices. A delayed tap
+must never silently switch to a different request. If the request ended,
+show Request closed and keep Reconnect available. No direct approval action
+or bill information belongs on the lock screen.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-18 | 0.26 | Closed-app approval alerts and request-specific reconnect (§18.16). |
 | 2026-12-18 | 0.25 | Owner control of remote access and Android approval alerts (§18.15). |
 | 2026-12-18 | 0.24 | Mobile data and queued owner requests (§18.14). |
 | 2026-12-16 | 0.23 | Held approval states and owner discount checkout (§18.13). |

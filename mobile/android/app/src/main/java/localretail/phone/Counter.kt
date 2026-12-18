@@ -28,6 +28,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Switch
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -66,7 +68,7 @@ import localretail.phone.ui.colours
 @Composable
 fun CounterScreen(
     state: LinkState,
-    onAlerts: (Boolean) -> Unit,
+    onAlerts: (AlertMode) -> Unit,
     onUnlock: () -> Unit,
     onLeave: () -> Unit,
     readToday: suspend (String?) -> DayBills?,
@@ -140,24 +142,98 @@ private fun Centered(content: @Composable () -> Unit) {
 private enum class Detail { Breakdown, Margins }
 
 @Composable
-private fun AlertSwitch(state: LinkState, onAlerts: (Boolean) -> Unit) {
+private fun AlertSwitch(state: LinkState, onAlerts: (AlertMode) -> Unit) {
     val activity = LocalActivity.current ?: return
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        // Recheck both the permission and the channel, even after a grant.
-        onAlerts(true)
+    var choices by remember { mutableStateOf(false) }
+    fun openNtfy(): Boolean {
+        if (PushInbox.openDistributor(activity)) return true
+        android.widget.Toast.makeText(activity, "Check ntfy", android.widget.Toast.LENGTH_SHORT).show()
+        return false
     }
-    val change: (Boolean) -> Unit = { enable ->
-        if (enable && Build.VERSION.SDK_INT >= 33 &&
+    var selected by rememberSaveable { mutableStateOf(AlertMode.Connected) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        onAlerts(selected)
+    }
+    fun select(mode: AlertMode) {
+        choices = false
+        selected = mode
+        if (mode != AlertMode.Off && Build.VERSION.SDK_INT >= 33 &&
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        else onAlerts(enable)
+        else onAlerts(mode)
+    }
+    val enabled = state.alerts != AlertMode.Off
+    var needsStart by remember(state.alerts, state.registering, state.supportsPush) {
+        mutableStateOf(state.alerts == AlertMode.Always && state.supportsPush &&
+            !state.registering && PushInbox.needsStart(activity))
+    }
+    val change: (Boolean) -> Unit = { enable ->
+        when {
+            !enable -> select(AlertMode.Off)
+            state.supportsPush -> choices = true
+            else -> select(AlertMode.Connected)
+        }
+    }
+    if (choices) {
+        val installed = remember { PushInbox.installed(activity) }
+        var firstLaunch by remember { mutableStateOf(installed && PushInbox.stopped(activity)) }
+        AlertDialog(
+            onDismissRequest = { choices = false },
+            title = { Text("Approval alerts") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (installed && !firstLaunch) {
+                        ActionButton({ select(AlertMode.Always) }, colours.accent, colours.onAccent, Modifier.fillMaxWidth()) {
+                            Text("Even when closed")
+                        }
+                        Text("Via ntfy.sh", color = colours.textSecondary, style = MaterialTheme.typography.bodyMedium)
+                    } else if (installed) {
+                        Text("For alerts when closed", color = colours.textSecondary)
+                        ActionButton({
+                            if (openNtfy()) firstLaunch = false
+                        }, colours.accent, colours.onAccent, Modifier.fillMaxWidth()) { Text("Open ntfy") }
+                    } else {
+                        Text("For alerts when closed", color = colours.textSecondary)
+                        ActionButton({
+                            choices = false
+                            try {
+                                activity.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://ntfy.sh/#subscribe-android")))
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                android.widget.Toast.makeText(activity, "Install ntfy", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }, colours.accent, colours.onAccent, Modifier.fillMaxWidth()) { Text("Get ntfy") }
+                    }
+                    ActionButton({ select(AlertMode.Connected) }, colours.accentSoft, colours.accent, Modifier.fillMaxWidth()) {
+                        Text("While connected")
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choices = false }) { Text("Cancel") } },
+        )
     }
     Row(
-        Modifier.fillMaxWidth().toggleable(state.alerts, role = Role.Switch, onValueChange = change),
+        Modifier.fillMaxWidth().toggleable(enabled, enabled = !state.registering, role = Role.Switch, onValueChange = change),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Approval alerts", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        Switch(checked = state.alerts, onCheckedChange = null, modifier = Modifier.height(48.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Approval alerts", style = MaterialTheme.typography.titleMedium)
+            if (enabled || state.registering) {
+                Text(when {
+                    state.registering -> "Setting up…"
+                    state.alerts == AlertMode.Always && !state.supportsPush -> "Remote access off"
+                    needsStart -> "Finish setup"
+                    state.alerts == AlertMode.Always -> "Even when closed"
+                    else -> "While connected"
+                }, style = MaterialTheme.typography.bodyMedium, color = colours.textSecondary)
+            }
+        }
+        Switch(checked = enabled, enabled = !state.registering, onCheckedChange = null, modifier = Modifier.height(48.dp))
+    }
+    if (needsStart && !state.alertsBlocked) {
+        Spacer(Modifier.height(8.dp))
+        ActionButton({
+            if (openNtfy()) needsStart = false
+        }, colours.accent, colours.onAccent, Modifier.fillMaxWidth()) { Text("Open ntfy") }
     }
     if (state.alertsBlocked) {
         TextButton(onClick = {
@@ -166,14 +242,14 @@ private fun AlertSwitch(state: LinkState, onAlerts: (Boolean) -> Unit) {
             try {
                 activity.startActivity(settings)
             } catch (_: android.content.ActivityNotFoundException) {
-                onAlerts(false)
+                onAlerts(AlertMode.Off)
             }
         }) { Text("Notification settings") }
     }
 }
 
 @Composable
-private fun BillView(bill: CounterBill, state: LinkState, onAlerts: (Boolean) -> Unit, onLeave: () -> Unit, onToday: () -> Unit) {
+private fun BillView(bill: CounterBill, state: LinkState, onAlerts: (AlertMode) -> Unit, onLeave: () -> Unit, onToday: () -> Unit) {
     val c = colours
     val type = MaterialTheme.typography
     var details by remember(bill.state) { mutableStateOf<Detail?>(null) }
