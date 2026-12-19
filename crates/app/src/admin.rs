@@ -5154,7 +5154,7 @@ pub fn wire(ctx: &Shared) {
             };
             settings_message(&c, "Sending a test sticker…", "info");
             return crate::tags::test_sticker(&c, &printer, feed, move |c, sent| match sent {
-                Ok(()) if matches!(feed, Some(Feed::Gaps { .. })) => settings_message(c, "Test sticker sent. A few empty ones come out first, while the printer measures the roll. Does the tag sit inside one label, and does the scanner read its code? If the printer stops with a red light, untick Line up on every sticker.", "success"),
+                Ok(()) if matches!(feed, Some(Feed::Gaps { .. })) => settings_message(c, "Test sticker sent. A few empty ones come out first, while the printer measures the roll. Does the tag sit inside one label, and does the scanner read its code? If the printer stops with a red light, untick Line up on every sticker and switch the printer off and on.", "success"),
                 Ok(()) if feed.is_some() => settings_message(c, "Test sticker sent as label commands. Does it sit inside one label, the right way up, and does the scanner read its code? If nothing came out, choose As pages, through its driver.", "success"),
                 Ok(()) => settings_message(c, "Test sticker sent. Does it sit inside one label, and does the scanner read its code? If not, open Change… to adjust the size or nudge it, or choose As label commands.", "success"),
                 Err(e) => settings_message(c, &format!("The test sticker did not print: {e}. Check the sticker printer is switched on and installed in the computer's settings."), "danger"),
