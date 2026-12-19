@@ -329,6 +329,9 @@ export global Admin {
     // (ESC/POS) straight to it (PRD §18.2).
     in-out property <int> p-thermal-mode: 0;
     in-out property <int> p-tags-mode: 0;
+    // With label commands: the printer looks for the gap before every sticker, instead of
+    // moving the same distance each time (the user, 2026-12-19).
+    in-out property <bool> p-tags-gaps: false;
     callback save-printers();
     callback test-print(string);
     callback refresh-printers();
@@ -1186,6 +1189,12 @@ export component SettingsPage inherits Rectangle {
                                 VerticalLayout { alignment: end; padding-bottom: 4px; HelpTip { label: "Tags go to it"; text: "Change… sets the sticker's size, what it shows, and checks the scanner reads it. Choose label commands if tags come out blank or out of place through the driver; the shop's old program printed tags that way."; } }
                                 Rectangle { horizontal-stretch: 1; }
                                 VerticalLayout { alignment: end; Button { text: "Print a test sticker"; has-icon: true; icon: Icons.printer; clicked => { Admin.test-print("tags"); } } }
+                            }
+                            if Admin.p-tags-mode == 1: HorizontalLayout {
+                                spacing: Theme.s2;
+                                alignment: start;
+                                Check { text: "Line up on every sticker"; checked <=> Admin.p-tags-gaps; }
+                                VerticalLayout { alignment: center; HelpTip { label: "Line up on every sticker"; text: "Tick this if tags slide up or down on a long print. The printer then looks for the gap before every sticker, instead of moving the same distance each time. Print a test sticker after ticking it: a few empty ones come out first, while the printer measures the roll."; } }
                             }
                             Divider { }
 

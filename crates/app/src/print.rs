@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use retail_docs::tspl::Feed;
 use retail_docs::{AnnualSummary, InvoiceData, InvoiceLine, Renderer, SlipData, SlipJob, TaxRow, amount_in_words};
 use retail_domain::Paise;
 use retail_domain::accounting::PaymentMode;
@@ -606,10 +607,13 @@ pub fn thermal_as_dots(ctx: &Shared) -> bool {
     ctx.store.borrow().setting("printer.thermal_mode").ok().flatten().as_deref() == Some("escpos")
 }
 
-/// How price tags go to the sticker printer (Settings → Printers): as pages through its driver,
-/// or as TSPL label printer commands straight to it, as the shop's old program sent them.
-pub fn tags_as_tspl(ctx: &Shared) -> bool {
-    ctx.store.borrow().setting("printer.tags_mode").ok().flatten().as_deref() == Some("tspl")
+/// How price tags go to the sticker printer (Settings → Printers): as pages through its driver
+/// (`None`), or as TSPL label printer commands straight to it, as the shop's old program sent
+/// them, stepping from sticker to sticker or lined up on every one.
+pub fn tags_as_tspl(ctx: &Shared) -> Option<Feed> {
+    let store = ctx.store.borrow();
+    let is = |key: &str, value: &str| store.setting(key).ok().flatten().as_deref() == Some(value);
+    is("printer.tags_mode", "tspl").then(|| if is("printer.tags_gaps", "1") { Feed::Gaps { learn: false } } else { Feed::Steps })
 }
 
 /// A document for the printing thread, with its own copy of what it shows.
@@ -634,13 +638,14 @@ impl Doc {
 }
 
 /// A document and where it goes: the printer (empty: the system's default), the name of its
-/// files, the bill printer's roll width and whether it takes printer dots, and tags as TSPL.
+/// files, the bill printer's roll width and whether it takes printer dots, and how tags go as
+/// TSPL (`None`: through the driver).
 pub struct Job {
     pub doc: Doc,
     pub printer: String,
     pub name: String,
     pub thermal: Option<(String, bool)>,
-    pub tspl: bool,
+    pub tspl: Option<Feed>,
 }
 
 /// How printing went: the document's PDF, or why not with the PDF (empty when none was made).
@@ -709,14 +714,14 @@ fn send_job(job: &Job) -> Sent {
         let pdf = r.pdf(doc).map_err(|e| (PathBuf::new(), e.to_string()))?;
         let file = temp_pdf(name);
         std::fs::write(&file, &pdf).map_err(|e| (PathBuf::new(), format!("could not save it: {e}")))?;
-        let out = match (&job.thermal, doc) {
+        let out = match (&job.thermal, doc, job.tspl) {
             // Printer dots for a thermal printer set to them (72 mm line, 48 on 58 mm paper).
-            (Some((width, true)), _) => {
+            (Some((width, true)), _, _) => {
                 let mm = if width == "58" { 48.0 } else { 72.0 };
                 Out::Raw(r.escpos(doc, mm).map_err(|e| (file.clone(), e.to_string()))?)
             }
             // Tags as label printer commands (TSPL), as the old program sent them.
-            (_, retail_docs::PrintDoc::Tags(sheet)) if job.tspl => Out::Raw(r.tspl(sheet).map_err(|e| (file.clone(), e.to_string()))?),
+            (_, retail_docs::PrintDoc::Tags(sheet), Some(feed)) => Out::Raw(r.tspl(sheet, feed).map_err(|e| (file.clone(), e.to_string()))?),
             _ if cfg!(target_os = "windows") && !paths::dry_run() => {
                 // Bills and tags at the printers' own 203 dpi, pure black and white, each page
                 // the size of its picture (one sticker, one bill), so the driver neither
@@ -761,7 +766,7 @@ fn deliver(ctx: &Shared, doc: Result<Doc, String>, name: &str, printer_key: &str
     } else {
         None
     };
-    let tspl = printer_key == "printer.tags" && tags_as_tspl(ctx);
+    let tspl = if printer_key == "printer.tags" { tags_as_tspl(ctx) } else { None };
     let what = what.to_string();
     ctx.toast(format!("Printing the {what}…"), "info");
     let job = Job { doc, printer: printer.clone(), name: name.to_string(), thermal, tspl };
@@ -840,7 +845,7 @@ pub fn test_page(ctx: &Shared, printer: &str, width: &str, dots: bool, done: imp
         upi,
         ..Default::default()
     };
-    let job = Job { doc: Doc::Receipt(d), printer: printer.to_string(), name: "printer-test".into(), thermal: Some((width.to_string(), dots)), tspl: false };
+    let job = Job { doc: Doc::Receipt(d), printer: printer.to_string(), name: "printer-test".into(), thermal: Some((width.to_string(), dots)), tspl: None };
     print_later(ctx, job, move |c, sent| done(c, sent.map(|_| ()).map_err(|(_, e)| e)));
 }
 

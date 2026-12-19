@@ -5797,7 +5797,7 @@ fn printer_dots(c: &Shared, f: &mut Vec<String>) {
     // A dry run prints here and now, so the result is in before the check.
     let result = std::sync::Arc::new(std::sync::Mutex::new(None));
     let r2 = result.clone();
-    crate::tags::test_sticker(c, "", true, move |_, sent| *r2.lock().unwrap() = Some(sent));
+    crate::tags::test_sticker(c, "", Some(retail_docs::tspl::Feed::Steps), move |_, sent| *r2.lock().unwrap() = Some(sent));
     let sent = result.lock().unwrap().take().unwrap_or_else(|| Err("no answer".into()));
     let bin = std::env::temp_dir().join("local-retail-print").join("sticker-test.bin");
     let job = std::fs::read(&bin).unwrap_or_default();
@@ -5807,6 +5807,7 @@ fn printer_dots(c: &Shared, f: &mut Vec<String>) {
         &format!("a test sticker goes to the label printer as TSPL commands ({})", bin.display()),
         f,
     );
+    lined_up_stickers(c, f);
     let code = retail_domain::numbering::bill_scan_code(&inv.number).unwrap_or_default();
     let found = c.store.borrow().invoices(&code, None, None, 5).unwrap_or_default();
     let back = c.store.borrow().find_bills_for_return(&code).unwrap_or_default();
@@ -5815,6 +5816,61 @@ fn printer_dots(c: &Shared, f: &mut Vec<String>) {
         &format!("the bill's barcode {code} finds {} in Bills and Returns", inv.number),
         f,
     );
+}
+
+/// Line up on every sticker (Settings → Printers; the user, 2026-12-19: tags slid up and down
+/// the roll). Ticked, the test sticker makes the printer measure the roll first, and the tags
+/// after it go with the sticker and its gap apart; the tick is kept; a design without a gap is
+/// refused; and unticked, the printer steps from sticker to sticker as it always did.
+fn lined_up_stickers(c: &Shared, f: &mut Vec<String>) {
+    let ui = c.ui();
+    let a = ui.global::<crate::Admin>();
+    let folder = std::env::temp_dir().join("local-retail-print");
+    let job = |name: &str| std::fs::read(folder.join(format!("{name}.bin"))).unwrap_or_default();
+    let has = |job: &[u8], part: &str| job.windows(part.len()).any(|w| w == part.as_bytes());
+    let layout = c.store.borrow().tag_layout().unwrap_or_default();
+    let mm = |tenths: u32| retail_domain::tags::show_mm(tenths as i32);
+    let gap = format!("GAP {} mm,0 mm\r\n", mm(layout.gap_down));
+    let sticker = format!(" mm,{} mm\r\n{gap}", mm(layout.height));
+    let step = format!(" mm,{} mm\r\nGAP 0,0\r\n", mm(layout.height + layout.gap_down));
+    let print = |name: &str| {
+        let tag = retail_docs::Tag { shop_name: "Demo Silks".into(), name: "Cotton Kurti".into(), price: "₹949".into(), code: "200000000017".into(), ..Default::default() };
+        let Ok(tag) = tag.with_code(&layout) else { return Vec::new() };
+        crate::print::print_tag_sheet(c, &retail_docs::TagSheet::new(&layout, vec![tag; 3 * layout.across as usize]), name, "tags");
+        job(name)
+    };
+
+    go(c, "settings");
+    a.set_p_tags_mode(1);
+    a.set_p_tags_gaps(true);
+    a.invoke_test_print("tags".into());
+    let test = job("sticker-test");
+    check(
+        layout.gap_down > 0 && has(&test, &format!("{gap}GAPDETECT\r\n")) && has(&test, &sticker) && a.get_s_message().contains("measures the roll"),
+        &format!("a test sticker lined up on every sticker measures the roll first ({})", a.get_s_message()),
+        f,
+    );
+    a.invoke_save_printers();
+    a.set_p_tags_mode(0);
+    a.set_p_tags_gaps(false);
+    go(c, "settings");
+    check(a.get_p_tags_mode() == 1 && a.get_p_tags_gaps(), "Line up on every sticker stays ticked after saving", f);
+    let tags = print("tags-lined-up");
+    let rows = retail_docs::tspl::decode(&tags).unwrap_or_default();
+    check(has(&tags, &sticker) && !has(&tags, "GAPDETECT") && rows.len() == 3, &format!("tags go with the sticker and its gap apart, without measuring again ({} rows)", rows.len()), f);
+
+    let user = c.actor();
+    let saved = c.store.borrow_mut().save_tag_layout(&user, &retail_domain::tags::TagLayout { gap_down: 0, ..layout });
+    a.invoke_save_printers();
+    check(saved.is_ok() && a.get_s_message_kind() == "danger" && a.get_s_message().contains("no gap down the roll"), &format!("lining up needs the gap in the sticker design ({})", a.get_s_message()), f);
+    let _ = c.store.borrow_mut().save_tag_layout(&user, &layout);
+
+    a.set_p_tags_gaps(false);
+    a.invoke_save_printers();
+    let tags = print("tags-by-steps");
+    check(has(&tags, &step) && a.get_s_message_kind() == "success", "unticked, the printer steps a sticker and its gap at a time as before", f);
+    a.set_p_tags_mode(0);
+    a.invoke_save_printers();
 }
 
 /// Settings opens without waiting for the computer to say which printers it has (that is asked

@@ -394,7 +394,7 @@ mod printed {
         let r = crate::print::renderer().lock().unwrap();
         for (name, label, roll) in samples {
             let s = sheet(&roll, &label, roll.across as usize).unwrap_or_else(|e| panic!("{name}: {e}"));
-            let job = r.tspl(&s).unwrap();
+            let job = r.tspl(&s, retail_docs::tspl::Feed::Steps).unwrap();
             let rows = retail_docs::tspl::decode(&job).unwrap();
             assert_eq!(rows.len(), 1, "{name}");
             let Some(dir) = &dir else { continue };

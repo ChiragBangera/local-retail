@@ -323,12 +323,12 @@ impl Renderer {
 
     /// Price tags for a label printer as TSPL commands (see [`tspl`]), one bitmap per row of
     /// labels at 8 dots per millimetre.
-    pub fn tspl(&self, sheet: &TagSheet) -> Result<Vec<u8>, DocError> {
+    pub fn tspl(&self, sheet: &TagSheet, feed: tspl::Feed) -> Result<Vec<u8>, DocError> {
         let (template, json) = PrintDoc::Tags(sheet).source()?;
         let across = sheet.across.max(1) as f64;
         let width_mm = sheet.width_mm * across + sheet.gap_mm * (across - 1.0);
         let rows: Vec<escpos::Bitmap> = self.pixmaps(template, json, escpos::DOTS_PER_MM)?.iter().map(|(w, h, rgba)| escpos::Bitmap::from_rgba(*w, *h, rgba, w.div_ceil(8) * 8)).collect();
-        Ok(tspl::job(&rows, width_mm, sheet.height_mm, sheet.gap_down_mm))
+        Ok(tspl::job(&rows, width_mm, sheet.height_mm, sheet.gap_down_mm, feed))
     }
 }
 
@@ -1124,10 +1124,14 @@ mod tests {
         assert!(pic.rgba.chunks(4).any(|p| p[0] < 40), "the picture has dark marks");
         // For a label printer as TSPL: one bitmap per row, the row's full width (two labels and
         // the gap: 104.6 mm), 8 dots per millimetre.
-        let job = r.tspl(&TagSheet::new(&two, vec![qr_tag.clone(); 3])).unwrap();
-        assert!(job.starts_with(b"SIZE 104.6 mm,30.8 mm\r\n"), "{}", String::from_utf8_lossy(&job[..30]));
+        let job = r.tspl(&TagSheet::new(&two, vec![qr_tag.clone(); 3]), tspl::Feed::Steps).unwrap();
+        assert!(job.starts_with(b"SIZE 104.6 mm,30.8 mm\r\nGAP 0,0\r\n"), "{}", String::from_utf8_lossy(&job[..40]));
         let rows = tspl::decode(&job).unwrap();
         assert_eq!(rows.len(), 2);
+        // Lined up on every sticker, the same pictures go with the sticker and its gap apart.
+        let lined = r.tspl(&TagSheet::new(&two, vec![qr_tag.clone(); 3]), tspl::Feed::Gaps { learn: false }).unwrap();
+        assert!(lined.starts_with(b"SIZE 104.6 mm,27.4 mm\r\nGAP 3.4 mm,0 mm\r\n"), "{}", String::from_utf8_lossy(&lined[..45]));
+        assert_eq!(tspl::decode(&lined).unwrap(), rows);
         assert!(rows.iter().all(|b| b.width >= 832 && (b.height as i64 - 219).abs() <= 1 && b.bits.iter().any(|x| *x != 0)), "{}x{}", rows[0].width, rows[0].height);
         assert!(tag.clone().with_code(&TagLayout { code: TagCode::Barcode, ..TagLayout::default() }).is_ok());
         assert!(Tag { code: "कोड".into(), ..tag }.with_code(&bar_layout).is_err());

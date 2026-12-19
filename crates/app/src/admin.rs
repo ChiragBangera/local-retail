@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use retail_docs::tspl::Feed;
 use retail_domain::accounting::{AccountKind, PaymentMode};
 use retail_domain::gst::{RateSlab, pct};
 use retail_domain::numbering::financial_year;
@@ -4303,6 +4304,22 @@ fn printer_options(found: &[String], chosen: &[String]) -> Vec<String> {
     v
 }
 
+/// How tags go to the sticker printer as the Printers page shows it, saved or not: `None`
+/// through the driver. To line up on every sticker the printer needs the design's gap down the
+/// roll; without one, says what to change.
+fn shown_tags_feed(ctx: &Shared, a: &Admin) -> Result<Option<Feed>, &'static str> {
+    if a.get_p_tags_mode() != 1 {
+        return Ok(None);
+    }
+    if !a.get_p_tags_gaps() {
+        return Ok(Some(Feed::Steps));
+    }
+    if ctx.store.borrow().tag_layout().is_ok_and(|l| l.gap_down == 0) {
+        return Err("The sticker design has no gap down the roll, so the printer cannot line up on every sticker. Type the gap in Change…, or untick Line up on every sticker.");
+    }
+    Ok(Some(Feed::Gaps { learn: true }))
+}
+
 /// The printer at `i` in the menus shown; empty for the system's default.
 fn shown_printer(a: &Admin, i: i32) -> String {
     if i <= 0 { String::new() } else { a.get_printers().row_data(i as usize).map(|s| s.to_string()).unwrap_or_default() }
@@ -4424,6 +4441,7 @@ pub(crate) fn refresh_settings(ctx: &Shared) {
     a.set_p_width(if store.setting("printer.thermal_width").ok().flatten().as_deref() == Some("58") { 0 } else { 1 });
     a.set_p_thermal_mode(if store.setting("printer.thermal_mode").ok().flatten().as_deref() == Some("escpos") { 1 } else { 0 });
     a.set_p_tags_mode(if store.setting("printer.tags_mode").ok().flatten().as_deref() == Some("tspl") { 1 } else { 0 });
+    a.set_p_tags_gaps(store.setting("printer.tags_gaps").ok().flatten().as_deref() == Some("1"));
     let me = ctx.user().map(|u| u.id);
     let first_owner = store.owner().ok().map(|o| o.id);
     a.set_users(fmt::model(
@@ -5103,6 +5121,9 @@ pub fn wire(ctx: &Shared) {
     a.on_save_printers(move || {
         let ui = c.ui();
         let a = ui.global::<Admin>();
+        if let Err(e) = shown_tags_feed(&c, &a) {
+            return settings_message(&c, e, "danger");
+        }
         let name = |i: i32| shown_printer(&a, i);
         let mut store = c.store.borrow_mut();
         let res = (|| -> retail_store::StoreResult<()> {
@@ -5111,7 +5132,8 @@ pub fn wire(ctx: &Shared) {
             store.set_setting("printer.tags", &name(a.get_p_tags()))?;
             store.set_setting("printer.thermal_width", if a.get_p_width() == 0 { "58" } else { "80" })?;
             store.set_setting("printer.thermal_mode", if a.get_p_thermal_mode() == 1 { "escpos" } else { "driver" })?;
-            store.set_setting("printer.tags_mode", if a.get_p_tags_mode() == 1 { "tspl" } else { "driver" })
+            store.set_setting("printer.tags_mode", if a.get_p_tags_mode() == 1 { "tspl" } else { "driver" })?;
+            store.set_setting("printer.tags_gaps", if a.get_p_tags_gaps() { "1" } else { "0" })
         })();
         drop(store);
         match res {
@@ -5126,10 +5148,14 @@ pub fn wire(ctx: &Shared) {
         let a = ui.global::<Admin>();
         if kind == "tags" {
             let printer = shown_printer(&a, a.get_p_tags());
-            let tspl = a.get_p_tags_mode() == 1;
+            let feed = match shown_tags_feed(&c, &a) {
+                Ok(f) => f,
+                Err(e) => return settings_message(&c, e, "danger"),
+            };
             settings_message(&c, "Sending a test sticker…", "info");
-            return crate::tags::test_sticker(&c, &printer, tspl, move |c, sent| match sent {
-                Ok(()) if tspl => settings_message(c, "Test sticker sent as label commands. Does it sit inside one label, the right way up, and does the scanner read its code? If nothing came out, choose As pages, through its driver.", "success"),
+            return crate::tags::test_sticker(&c, &printer, feed, move |c, sent| match sent {
+                Ok(()) if matches!(feed, Some(Feed::Gaps { .. })) => settings_message(c, "Test sticker sent. A few empty ones come out first, while the printer measures the roll. Does the tag sit inside one label, and does the scanner read its code? If the printer stops with a red light, untick Line up on every sticker.", "success"),
+                Ok(()) if feed.is_some() => settings_message(c, "Test sticker sent as label commands. Does it sit inside one label, the right way up, and does the scanner read its code? If nothing came out, choose As pages, through its driver.", "success"),
                 Ok(()) => settings_message(c, "Test sticker sent. Does it sit inside one label, and does the scanner read its code? If not, open Change… to adjust the size or nudge it, or choose As label commands.", "success"),
                 Err(e) => settings_message(c, &format!("The test sticker did not print: {e}. Check the sticker printer is switched on and installed in the computer's settings."), "danger"),
             });

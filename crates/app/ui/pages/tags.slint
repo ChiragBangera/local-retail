@@ -105,7 +105,8 @@ export global Tags {
     // 0, 1, 2 for one, two, or three labels across.
     in-out property <int> across;
     in-out property <string> gap;
-    // Down the roll to the next sticker (a TSPL printer steps the sticker and this gap).
+    // Down the roll to the next sticker (a TSPL printer steps the sticker and this gap, or
+    // looks for it when it lines up on every sticker).
     in-out property <string> gap-down;
     // 0 QR code, 1 barcode.
     in-out property <int> code;

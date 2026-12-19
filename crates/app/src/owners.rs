@@ -97,7 +97,7 @@ pub fn print_secret_note(ctx: &Shared, note: retail_docs::NoteData, name: &'stat
     let width = note.width.clone();
     drop(store);
     let dots = crate::print::thermal_as_dots(ctx);
-    let job = crate::print::Job { doc: crate::print::Doc::Note(note), printer: printer.clone(), name: name.into(), thermal: Some((width, dots)), tspl: false };
+    let job = crate::print::Job { doc: crate::print::Doc::Note(note), printer: printer.clone(), name: name.into(), thermal: Some((width, dots)), tspl: None };
     crate::print::print_later(ctx, job, move |c, sent| {
         // The code is never left in a file: the copies made for the printer (its PDF, and
         // the printer dots or page pictures sent) go after a minute.

@@ -72,7 +72,8 @@ pub struct TagLayout {
     /// Space between labels side by side, in tenths of a millimetre.
     pub gap: u32,
     /// Space between one label and the next down the roll, in tenths of a millimetre. A label
-    /// printer sent TSPL steps a label and this gap at a time (the shop's: 24 + 3.4 = 27.4 mm).
+    /// printer sent TSPL steps a label and this gap at a time (the shop's: 24 + 3.4 = 27.4 mm),
+    /// or looks for the gap when it lines up on every sticker.
     pub gap_down: u32,
     pub code: TagCode,
     /// The QR code's side, in tenths of a millimetre.

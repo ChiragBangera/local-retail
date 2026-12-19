@@ -5,23 +5,46 @@
 //! printer's 8 dots per millimetre and sent as one `BITMAP`, with the settings the old program
 //! used (speed 4, darkness 10, tear-off), turned half a turn so tags come out the way the old
 //! ones did.
-//! The size sent is a label and the gap after it (the shop's 24 mm stickers 27.4 mm apart),
-//! as the old program sent: the shop's printer steps exactly that far for each label, and a
-//! label size without the gap drifts by the gap on every label (seen on paper 2026-11-22).
+//! The printer gets to the next label in one of two ways ([`Feed`]). By steps, the size sent is
+//! a label and the gap after it (the shop's 24 mm stickers 27.4 mm apart), as the old program
+//! sent: the shop's printer steps exactly that far for each label, and a label size without the
+//! gap drifts by the gap on every label (seen on paper 2026-11-22). By gaps, the label and the
+//! gap are sent apart and the printer's sensor finds each label's edge, so a small error in
+//! every step does not add up down the roll (the user, 2026-12-19: tags slid up and down).
 
 use crate::escpos::Bitmap;
 
+/// How the printer gets from one label to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feed {
+    /// A label and its gap at a time, by the motor alone, as the shop's old program did.
+    Steps,
+    /// To the next label's edge, which the printer's gap sensor finds. With `learn` it first
+    /// feeds a few labels to measure them and their gaps (the test sticker).
+    Gaps { learn: bool },
+}
+
 /// The commands for `rows` (one bitmap per row of labels across the roll) on a roll whose row
-/// is `width_mm` × `height_mm` with `gap_mm` to the next row.
-pub fn job(rows: &[Bitmap], width_mm: f64, height_mm: f64, gap_mm: f64) -> Vec<u8> {
+/// is `width_mm` × `height_mm` with `gap_mm` to the next row. A roll without gaps has no edges
+/// to find, so it always goes by steps.
+pub fn job(rows: &[Bitmap], width_mm: f64, height_mm: f64, gap_mm: f64, feed: Feed) -> Vec<u8> {
+    let find = matches!(feed, Feed::Gaps { .. }) && gap_mm > 0.0;
+    // The gap is always sent, so the printer never goes by one it was given before. 0,0 is a
+    // roll without gaps: it steps the size alone.
+    let size = if find {
+        format!("SIZE {} mm,{} mm\r\nGAP {} mm,0 mm\r\n", mm(width_mm), mm(height_mm), mm(gap_mm))
+    } else {
+        format!("SIZE {} mm,{} mm\r\nGAP 0,0\r\n", mm(width_mm), mm(height_mm + gap_mm))
+    };
+    // Measuring may change the size and gap the printer holds, so both are sent again after it.
+    let learn = if find && feed == (Feed::Gaps { learn: true }) { format!("{size}GAPDETECT\r\n") } else { String::new() };
     let mut out = format!(
-        "SIZE {} mm,{} mm\r\nSPEED 4\r\nDENSITY 10\r\nDIRECTION 0,0\r\nREFERENCE 0,0\r\nOFFSET 0 mm\r\nSHIFT 0\r\nSET PEEL OFF\r\nSET CUTTER OFF\r\nSET TEAR ON\r\n",
-        mm(width_mm),
-        mm(height_mm + gap_mm)
+        "{learn}{size}SPEED 4\r\nDENSITY 10\r\nDIRECTION 0,0\r\nREFERENCE 0,0\r\nOFFSET 0 mm\r\nSHIFT 0\r\nSET PEEL OFF\r\nSET CUTTER OFF\r\nSET TEAR ON\r\n"
     )
     .into_bytes();
-    // Turned half a turn, the label's top is the far end of the step: the gap comes first.
-    let y = (gap_mm * crate::escpos::DOTS_PER_MM).round() as u32;
+    // Turned half a turn, the label's top is the far end of the step: the gap comes first. From
+    // an edge the sensor found, the label starts straight away.
+    let y = if find { 0 } else { (gap_mm * crate::escpos::DOTS_PER_MM).round() as u32 };
     for row in rows {
         let n = row.width as usize / 8;
         out.extend_from_slice(format!("CLS\r\nBITMAP 0,{y},{n},{},0,", row.height).as_bytes());
@@ -79,19 +102,38 @@ mod tests {
     fn rows_print_as_bitmaps_with_the_old_programs_settings() {
         let row = Bitmap { width: 16, height: 2, bits: vec![0x80, 0x00, 0x00, 0x01] };
         // The shop's 24 mm stickers, 3.4 mm apart: a 27.4 mm step, the label after the gap.
-        let j = job(&[row.clone(), row.clone()], 50.8, 24.0, 3.4);
+        let j = job(&[row.clone(), row.clone()], 50.8, 24.0, 3.4, Feed::Steps);
         let text = String::from_utf8_lossy(&j);
-        assert!(text.starts_with("SIZE 50.8 mm,27.4 mm\r\nSPEED 4\r\nDENSITY 10\r\nDIRECTION 0,0\r\n"));
+        assert!(text.starts_with("SIZE 50.8 mm,27.4 mm\r\nGAP 0,0\r\nSPEED 4\r\nDENSITY 10\r\nDIRECTION 0,0\r\n"));
         assert_eq!(text.matches("PRINT 1,1").count(), 2);
         // Black is a 0 bit, and the label is sent turned half a turn: the last dot first.
         let at = find(&j, b"BITMAP 0,27,2,2,0,").unwrap() + 18;
         assert_eq!(&j[at..at + 4], &[0x7F, 0xFF, 0xFF, 0xFE]);
         let one = Bitmap { width: 16, height: 2, bits: vec![0x80, 0x00, 0x00, 0x00] };
-        let j = job(std::slice::from_ref(&one), 50.8, 25.0, 0.0);
+        let j = job(std::slice::from_ref(&one), 50.8, 25.0, 0.0, Feed::Steps);
         let at = find(&j, b"BITMAP 0,0,2,2,0,").unwrap() + 17;
         assert_eq!(&j[at..at + 4], &[0xFF, 0xFF, 0xFF, 0xFE]);
         assert_eq!(decode(&j).unwrap(), vec![one]);
-        assert_eq!(decode(&job(&[row.clone(), row.clone()], 50.8, 24.0, 3.4)).unwrap(), vec![row.clone(), row]);
+        assert_eq!(decode(&job(&[row.clone(), row.clone()], 50.8, 24.0, 3.4, Feed::Steps)).unwrap(), vec![row.clone(), row]);
         assert_eq!(mm(25.0), "25");
+    }
+
+    /// Lined up on every label (2026-12-19): the label and its gap go apart, the label starts at
+    /// the edge the sensor finds, and only the test sticker makes the printer measure the roll.
+    #[test]
+    fn the_sensor_finds_every_label() {
+        let row = Bitmap { width: 16, height: 2, bits: vec![0x80, 0x00, 0x00, 0x01] };
+        let rows = [row.clone(), row.clone(), row];
+        let print = job(&rows, 50.8, 24.0, 3.4, Feed::Gaps { learn: false });
+        let text = String::from_utf8_lossy(&print);
+        assert!(text.starts_with("SIZE 50.8 mm,24 mm\r\nGAP 3.4 mm,0 mm\r\nSPEED 4\r\n"), "{text}");
+        assert!(!text.contains("GAPDETECT"));
+        assert_eq!(text.matches("BITMAP 0,0,2,2,0,").count(), 3);
+        assert_eq!(decode(&print).unwrap(), rows);
+        // The test sticker: the size and gap, the measuring, then the same job from the top.
+        let test = job(&rows, 50.8, 24.0, 3.4, Feed::Gaps { learn: true });
+        assert_eq!(test.strip_prefix(b"SIZE 50.8 mm,24 mm\r\nGAP 3.4 mm,0 mm\r\nGAPDETECT\r\n".as_slice()).unwrap(), print);
+        // No gaps on the roll: nothing to find or measure, so it steps.
+        assert_eq!(job(&rows, 50.8, 24.0, 0.0, Feed::Gaps { learn: true }), job(&rows, 50.8, 24.0, 0.0, Feed::Steps));
     }
 }
