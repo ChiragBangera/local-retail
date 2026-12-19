@@ -3,7 +3,7 @@
 import { ScrollView, ListView } from "std-widgets.slint";
 import { OldBillDialog, OldRecordsUi } from "old.slint";
 import { Theme } from "../theme.slint";
-import { Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, TableHeader, Th, Td, Dialog, PageTitle, SectionTitle, Metric, Check, RowButton } from "../components.slint";
+import { Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, TableHeader, Th, Td, Dialog, DialogBody, PageTitle, SectionTitle, Metric, Check, RowButton } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { Crm, RemindersTab, ListsTab } from "crm.slint";
 import { Stock, VendorBillDialog } from "stock.slint";
@@ -345,7 +345,9 @@ component StatementDialog inherits Dialog {
     close => { People.st-open = false; }
     Muted { text: People.st-summary; }
     ListTable {
-        height: min(420px, root.height - 240px);
+        vertical-stretch: 1;
+        min-height: 160px;
+        preferred-height: 420px;
         rows: People.st-rows;
         // A vendor's bill opens to look at again, with the photo of their bill.
         drill: People.st-party == "vendor";
@@ -375,38 +377,42 @@ component VendorDialog inherits Dialog {
     title: People.vh-title;
     dialog-width: 1040px;
     close => { People.vh-open = false; }
-    if People.vh-info != "": Muted { text: People.vh-info; wrap: word-wrap; }
-    HorizontalLayout {
-        spacing: Theme.s3;
-        Muted { text: People.vh-terms; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
-        if App.is-owner: Button { text: "Edit name and details…"; kind: "subtle"; clicked => { People.ve-open-now(); } }
-        if App.is-owner: Button { text: "Edit terms…"; kind: "subtle"; clicked => { People.vt-open-now(); } }
-        if App.is-owner: Button { text: "Same vendor twice?…"; kind: "subtle"; clicked => { People.vj-open-now(); } }
-        if App.is-owner: Button { text: "Delete vendor…"; kind: "subtle"; has-icon: true; icon: Icons.trash; clicked => { People.vd-ask(); } }
-    }
-    HorizontalLayout {
-        alignment: start;
-        Segmented { options: ["Last 12 months", "This year", "All"]; current <=> People.vh-range; changed => { People.vh-range-changed(); } }
-    }
-    HorizontalLayout {
-        spacing: Theme.s6;
-        Metric { label: "Bought"; value: People.vh-bought; note: People.vh-bought-note; horizontal-stretch: 1; }
-        Metric { label: "Sent back"; value: People.vh-back; note: People.vh-back-note; horizontal-stretch: 1; }
-        Metric { label: "Claims"; value: People.vh-claims; note: People.vh-claims-note; horizontal-stretch: 1; }
-        if App.is-owner: Metric { label: "Expected margin"; value: People.vh-margin; note: People.vh-margin-note; horizontal-stretch: 1; }
-    }
-    if People.vh-rates != "": Muted { text: People.vh-rates; wrap: word-wrap; }
-    ListTable {
-        height: max(150px, min(320px, root.height - 470px));
-        rows: People.vh-items;
-        h-title: "Item";
-        h-a: "Bought";
-        h-b: "Our last cost";
-        h-c: App.is-owner ? "Margin" : "";
-        h-tag: "Our cost";
-        empty-icon: Icons.truck;
-        empty-title: "Nothing bought in this period";
-        empty-text: "Items from this vendor's bills in Add stock show here once they are added to stock.";
+    DialogBody {
+        if People.vh-info != "": Muted { text: People.vh-info; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Muted { text: People.vh-terms; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+            if App.is-owner: Button { text: "Edit name and details…"; kind: "subtle"; compact: true; clicked => { People.ve-open-now(); } }
+            if App.is-owner: Button { text: "Edit terms…"; kind: "subtle"; compact: true; clicked => { People.vt-open-now(); } }
+            if App.is-owner: Button { text: "Same vendor twice?…"; kind: "subtle"; compact: true; clicked => { People.vj-open-now(); } }
+            if App.is-owner: Button { text: "Delete vendor…"; kind: "subtle"; compact: true; has-icon: true; icon: Icons.trash; clicked => { People.vd-ask(); } }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Segmented { options: ["Last 12 months", "This year", "All"]; current <=> People.vh-range; changed => { People.vh-range-changed(); } }
+        }
+        HorizontalLayout {
+            spacing: Theme.s6;
+            Metric { label: "Bought"; value: People.vh-bought; note: People.vh-bought-note; horizontal-stretch: 1; }
+            Metric { label: "Sent back"; value: People.vh-back; note: People.vh-back-note; horizontal-stretch: 1; }
+            Metric { label: "Claims"; value: People.vh-claims; note: People.vh-claims-note; horizontal-stretch: 1; }
+            if App.is-owner: Metric { label: "Expected margin"; value: People.vh-margin; note: People.vh-margin-note; horizontal-stretch: 1; }
+        }
+        if People.vh-rates != "": Muted { text: People.vh-rates; wrap: word-wrap; }
+        ListTable {
+            vertical-stretch: 1;
+            min-height: 160px;
+            preferred-height: 320px;
+            rows: People.vh-items;
+            h-title: "Item";
+            h-a: "Bought";
+            h-b: "Our last cost";
+            h-c: App.is-owner ? "Margin" : "";
+            h-tag: "Our cost";
+            empty-icon: Icons.truck;
+            empty-title: "Nothing bought in this period";
+            empty-text: "Items from this vendor's bills in Add stock show here once they are added to stock.";
+        }
     }
     HorizontalLayout {
         spacing: Theme.s2;
@@ -438,12 +444,14 @@ component VendorEditDialog inherits Dialog {
     title: "Edit " + People.vh-title;
     dialog-width: 560px;
     close => { People.ve-open = false; }
-    Muted { text: "The name is saved in capitals. Bills already entered keep the vendor; only the name and details change."; wrap: word-wrap; }
-    Field { label: "Vendor's name"; caps: true; text <=> People.ve-name; init => { self.focus-input(); } }
-    Field { label: "Phone"; text <=> People.ve-phone; }
-    Field { label: "GSTIN (if they have one)"; text <=> People.ve-gstin; caps: true; }
-    SearchSelect { opens-up: true; z: self.open ? 100 : 0; label: "Vendor's state"; options: People.ve-states; current-index <=> People.ve-state; help: "Decides whether their bill has CGST + SGST or IGST. Filled in from the GSTIN if you enter one."; }
-    Field { label: "Notes"; text <=> People.ve-notes; }
+    DialogBody {
+        Muted { text: "The name is saved in capitals. Bills already entered keep the vendor; only the name and details change."; wrap: word-wrap; }
+        Field { label: "Vendor's name"; caps: true; text <=> People.ve-name; init => { self.focus-input(); } }
+        Field { label: "Phone"; text <=> People.ve-phone; }
+        Field { label: "GSTIN (if they have one)"; text <=> People.ve-gstin; caps: true; }
+        SearchSelect { opens-up: true; z: self.open ? 100 : 0; label: "Vendor's state"; options: People.ve-states; current-index <=> People.ve-state; help: "Decides whether their bill has CGST + SGST or IGST. Filled in from the GSTIN if you enter one."; }
+        Field { label: "Notes"; text <=> People.ve-notes; }
+    }
     if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
     HorizontalLayout {
         alignment: end;
@@ -534,7 +542,9 @@ component CompareDialog inherits Dialog {
         Segmented { options: ["Last 12 months", "This year", "All"]; current <=> People.vc-range; enter-stays: true; changed => { People.vc-range-changed(); } }
     }
     ListTable {
-        height: max(180px, min(420px, root.height - 330px));
+        vertical-stretch: 1;
+        min-height: 160px;
+        preferred-height: 420px;
         rows: People.vc-rows;
         h-title: "Item and vendor";
         h-a: "Bought";
@@ -599,103 +609,109 @@ export component BillsPage inherits Rectangle {
         title: "Bill " + People.bd-number;
         dialog-width: 880px;
         close => { People.bd-open = false; }
-        Muted { text: People.bd-info; wrap: word-wrap; }
-        if People.bd-cancelled != "": Banner { kind: "warning"; text: People.bd-cancelled; }
-        for h in People.bd-history: Text { text: h; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
-        HorizontalLayout {
-            alignment: start;
-            Segmented { label: "Show"; show-label: false; options: ["Bill", "As printed"]; current <=> People.bd-view; changed => { People.bd-view-changed(); } }
-        }
-        if People.bd-view == 0: VerticalLayout {
-            spacing: Theme.s2;
-            Panel {
-                VerticalLayout {
-                    HorizontalLayout {
-                        padding-left: Theme.s4;
-                        padding-right: Theme.s4;
-                        height: 34px;
-                        spacing: Theme.s2;
-                        Th { text: "Item"; horizontal-stretch: 1; }
-                        Th { text: "Quantity"; width: 80px; horizontal-alignment: right; }
-                        Th { text: "Price"; width: 96px; horizontal-alignment: right; }
-                        Th { text: "Discount"; width: 96px; horizontal-alignment: right; }
-                        Th { text: "Amount"; width: 110px; horizontal-alignment: right; }
-                    }
-                    Divider { }
-                    ScrollView {
-                        height: min(260px, People.bd-lines.length * 48px + 4px);
-                        VerticalLayout {
-                            for l in People.bd-lines: Rectangle {
-                                height: 48px;
-                                HorizontalLayout {
-                                    padding-left: Theme.s4;
-                                    padding-right: Theme.s4;
-                                    spacing: Theme.s2;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        horizontal-stretch: 1;
-                                        Td { text: l.name; font-weight: 600; }
-                                        if l.detail != "": Text { text: l.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
-                                    }
-                                    Td { text: l.qty; width: 80px; horizontal-alignment: right; }
-                                    Td { text: l.price; width: 96px; horizontal-alignment: right; }
-                                    Td { text: l.discount; width: 96px; horizontal-alignment: right; }
-                                    Td { text: l.amount; width: 110px; horizontal-alignment: right; font-weight: 600; }
-                                }
-                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
-                            }
-                        }
-                    }
-                }
-            }
+        DialogBody {
+            Muted { text: People.bd-info; wrap: word-wrap; }
+            if People.bd-cancelled != "": Banner { kind: "warning"; text: People.bd-cancelled; }
+            for h in People.bd-history: Text { text: h; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
             HorizontalLayout {
-                spacing: Theme.s6;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: start;
-                    spacing: 2px;
-                    for t in People.bd-pays: Text { text: t; font-size: Theme.fs-table; color: Theme.text-secondary; wrap: word-wrap; }
-                    if People.bd-upi-parts.length > 0 && People.bd-cancelled == "" && !App.is-accountant: HorizontalLayout {
-                        alignment: start;
-                        padding-top: Theme.s1;
-                        Button {
-                            text: "UPI money did not come?";
-                            kind: "subtle";
-                            has-icon: true;
-                            icon: Icons.qr;
-                            clicked => {
-                                People.bd-na-index = 0;
-                                People.bd-na-reason = "";
-                                People.dialog-error = "";
-                                People.bd-na-open = true;
+                alignment: start;
+                Segmented { label: "Show"; show-label: false; options: ["Bill", "As printed"]; current <=> People.bd-view; changed => { People.bd-view-changed(); } }
+            }
+            if People.bd-view == 0: VerticalLayout {
+                spacing: Theme.s2;
+                Panel {
+                    VerticalLayout {
+                        HorizontalLayout {
+                            padding-left: Theme.s4;
+                            padding-right: Theme.s4;
+                            height: 34px;
+                            spacing: Theme.s2;
+                            Th { text: "Item"; horizontal-stretch: 1; }
+                            Th { text: "Quantity"; width: 80px; horizontal-alignment: right; }
+                            Th { text: "Price"; width: 96px; horizontal-alignment: right; }
+                            Th { text: "Discount"; width: 96px; horizontal-alignment: right; }
+                            Th { text: "Amount"; width: 110px; horizontal-alignment: right; }
+                        }
+                        Divider { }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            min-height: min(148px, People.bd-lines.length * 48px + 4px);
+                            preferred-height: min(260px, People.bd-lines.length * 48px + 4px);
+                            VerticalLayout {
+                                for l in People.bd-lines: Rectangle {
+                                    height: 48px;
+                                    HorizontalLayout {
+                                        padding-left: Theme.s4;
+                                        padding-right: Theme.s4;
+                                        spacing: Theme.s2;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            Td { text: l.name; font-weight: 600; }
+                                            if l.detail != "": Text { text: l.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                                        }
+                                        Td { text: l.qty; width: 80px; horizontal-alignment: right; }
+                                        Td { text: l.price; width: 96px; horizontal-alignment: right; }
+                                        Td { text: l.discount; width: 96px; horizontal-alignment: right; }
+                                        Td { text: l.amount; width: 110px; horizontal-alignment: right; font-weight: 600; }
+                                    }
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                                }
                             }
                         }
                     }
                 }
-                VerticalLayout {
-                    width: 300px;
-                    spacing: 2px;
-                    for r in People.bd-sums: HorizontalLayout {
-                        Text { text: r.label; font-size: r.strong ? Theme.fs-body + 2px : Theme.fs-table; font-weight: r.strong ? 700 : 400; color: Theme.text-primary; horizontal-stretch: 1; }
-                        Text { text: r.value; font-size: r.strong ? Theme.fs-body + 2px : Theme.fs-table; font-weight: r.strong ? 700 : 400; color: Theme.text-primary; horizontal-alignment: right; }
+                HorizontalLayout {
+                    spacing: Theme.s6;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: start;
+                        spacing: 2px;
+                        for t in People.bd-pays: Text { text: t; font-size: Theme.fs-table; color: Theme.text-secondary; wrap: word-wrap; }
+                        if People.bd-upi-parts.length > 0 && People.bd-cancelled == "" && !App.is-accountant: HorizontalLayout {
+                            alignment: start;
+                            padding-top: Theme.s1;
+                            Button {
+                                text: "UPI money did not come?";
+                                kind: "subtle";
+                                has-icon: true;
+                                icon: Icons.qr;
+                                clicked => {
+                                    People.bd-na-index = 0;
+                                    People.bd-na-reason = "";
+                                    People.dialog-error = "";
+                                    People.bd-na-open = true;
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        width: 300px;
+                        spacing: 2px;
+                        for r in People.bd-sums: HorizontalLayout {
+                            Text { text: r.label; font-size: r.strong ? Theme.fs-body + 2px : Theme.fs-table; font-weight: r.strong ? 700 : 400; color: Theme.text-primary; horizontal-stretch: 1; }
+                            Text { text: r.value; font-size: r.strong ? Theme.fs-body + 2px : Theme.fs-table; font-weight: r.strong ? 700 : 400; color: Theme.text-primary; horizontal-alignment: right; }
+                        }
                     }
                 }
             }
-        }
-        if People.bd-view == 1: ScrollView {
-            height: 330px;
-            content-width: max(self.visible-width, People.bd-picture-width);
-            content-height: People.bd-picture-height + 16px;
-            Rectangle {
-                width: parent.content-width;
-                height: parent.content-height;
-                background: Theme.surface-sunken;
-                Image {
-                    x: (parent.width - self.width) / 2;
-                    y: 8px;
-                    source: People.bd-picture;
-                    width: People.bd-picture-width;
-                    height: People.bd-picture-height;
+            if People.bd-view == 1: ScrollView {
+                vertical-stretch: 1;
+                min-height: 200px;
+                preferred-height: 330px;
+                content-width: max(self.visible-width, People.bd-picture-width);
+                content-height: People.bd-picture-height + 16px;
+                Rectangle {
+                    width: parent.content-width;
+                    height: parent.content-height;
+                    background: Theme.surface-sunken;
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        y: 8px;
+                        source: People.bd-picture;
+                        width: People.bd-picture-width;
+                        height: People.bd-picture-height;
+                    }
                 }
             }
         }
@@ -711,20 +727,19 @@ export component BillsPage inherits Rectangle {
         }
         if !People.bd-can-edit && People.bd-cancelled == "" && People.bd-edit-blocked != "" && !App.is-accountant: Muted { text: People.bd-edit-blocked; wrap: word-wrap; }
         if People.bd-cancelled == "": Divider { }
-        if People.bd-can-cancel && !App.is-accountant: VerticalLayout {
-            spacing: Theme.s2;
-            Muted { text: People.bd-older ? "A test bill, or one made by mistake? The owner can cancel it, with a reason. A customer bringing items back goes through Returns & exchanges instead." : "Made by mistake? Cancel it today, and make it again with the same items to correct it. Needs the owner."; wrap: word-wrap; }
-            HorizontalLayout {
-                alignment: start;
-                Button { text: "Cancel this bill"; kind: "secondary"; has-icon: true; icon: Icons.x; clicked => { People.bd-confirm = true; } }
-            }
-        }
-        if People.bd-cancelled == "" && !People.bd-can-cancel && !App.is-accountant: Muted { text: People.bd-blocked; wrap: word-wrap; }
         HorizontalLayout {
-            alignment: end;
-            spacing: Theme.s2;
-            Button { text: "Close"; kind: "subtle"; clicked => { People.bd-open = false; } }
-            if People.bd-remake && !App.is-accountant: Button { text: "Make it again"; kind: "primary"; has-icon: true; icon: Icons.rotate; clicked => { People.remake-bill(); } }
+            spacing: Theme.s3;
+            if People.bd-can-cancel && !App.is-accountant: VerticalLayout { alignment: center; Button { text: "Cancel this bill"; kind: "secondary"; has-icon: true; icon: Icons.x; clicked => { People.bd-confirm = true; } } }
+            Muted {
+                text: People.bd-cancelled != "" || App.is-accountant ? ""
+                    : !People.bd-can-cancel ? People.bd-blocked
+                    : People.bd-older ? "A test bill, or one made by mistake? The owner can cancel it, with a reason. A customer bringing items back goes through Returns & exchanges instead."
+                    : "Made by mistake? Cancel it today, and make it again with the same items to correct it. Needs the owner.";
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout { alignment: center; Button { text: "Close"; kind: "subtle"; clicked => { People.bd-open = false; } } }
+            if People.bd-remake && !App.is-accountant: VerticalLayout { alignment: center; Button { text: "Make it again"; kind: "primary"; has-icon: true; icon: Icons.rotate; clicked => { People.remake-bill(); } } }
         }
     }
 
@@ -752,6 +767,7 @@ export component BillsPage inherits Rectangle {
 
     if People.bd-open && People.bd-confirm: Dialog {
         title: "Cancel bill " + People.bd-number + "?";
+        dialog-width: 520px;
         close => { People.bd-confirm = false; }
         for line in People.bd-effects: HorizontalLayout {
             spacing: Theme.s2;
@@ -777,10 +793,8 @@ component PartyImportDialog inherits Dialog {
     title: People.pi-title;
     dialog-width: 640px;
     close => { People.pi-open = false; }
-    // The text wraps to the dialog's width and scrolls when it is long.
-    sv := ScrollView {
-        height: min(txt.preferred-height + 4px, 380px);
-        txt := Text { width: sv.visible-width; text: People.pi-text; wrap: word-wrap; font-size: Theme.fs-table; color: Theme.text-primary; }
+    DialogBody {
+        Text { text: People.pi-text; wrap: word-wrap; font-size: Theme.fs-table; color: Theme.text-primary; }
     }
     HorizontalLayout {
         alignment: end;

@@ -82,7 +82,7 @@ cargo run -p retail_app -- --selftest
 To render a screen to PNG for visual review:
 
 ```bash
-cargo run -p retail_app -- --demo --size 1366x768 --snapshot bill:demo /tmp/bill.png
+cargo run -p retail_app -- --demo --size 1366x705 --snapshot bill:demo /tmp/bill.png
 ```
 
 ## Build a release

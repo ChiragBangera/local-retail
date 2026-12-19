@@ -2,9 +2,8 @@
 // shop's OneDrive or Google Drive keeps in the cloud. Only the recovery key, printed once and
 // kept at home, opens a copy; this computer keeps only the half that locks.
 
-import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { Button, Field, FieldLabel, Banner, Muted, Icons, Icon, Dialog, Panel } from "../components.slint";
+import { Button, Field, FieldLabel, Banner, Muted, Icons, Icon, Dialog, DialogBody, Panel } from "../components.slint";
 import { App } from "../state.slint";
 
 // A cloud folder found on this computer: "OneDrive" and where its backups would go.
@@ -199,80 +198,71 @@ export component CloudSetupDialog inherits Dialog {
     title: Cloud.setup-new-key ? "Make a new recovery key" : "Turn on cloud backup";
     dialog-width: 700px;
     close => { Cloud.close-setup(); }
-    // The steps scroll when the window is short (Bigger text, Windows at 125%), so the buttons
-    // below always show: the title, the buttons, and the window's edges take about 200 px.
-    sv := ScrollView {
-        height: min(steps.preferred-height, max(160px, root.height - 32px - 200px * Theme.scale));
-        steps := VerticalLayout {
-            width: sv.visible-width;
-            // Room for the scroll bar, which is drawn over the content.
-            padding-right: Theme.s3;
-            spacing: Theme.s4;
-            if Cloud.setup-new-key: Muted { text: "For a lost or worn slip. Copies made from now on open with the new key. Keep the old slip if you still have it: it opens the older copies until they are replaced."; }
-            if !Cloud.setup-new-key: VerticalLayout {
+    steps := DialogBody {
+        if Cloud.setup-new-key: Muted { text: "For a lost or worn slip. Copies made from now on open with the new key. Keep the old slip if you still have it: it opens the older copies until they are replaced."; }
+        if !Cloud.setup-new-key: VerticalLayout {
+            spacing: Theme.s2;
+            HorizontalLayout {
                 spacing: Theme.s2;
-                HorizontalLayout {
-                    spacing: Theme.s2;
-                    Step { number: "1"; title: "Where the locked copies go"; }
-                    Button { text: "Choose another folder…"; kind: "subtle"; clicked => { Cloud.choose-other(); } }
-                }
-                if Cloud.places-looked && Cloud.places.length == 0: Muted { text: "No OneDrive or Google Drive folder was found on this computer. Sign in to OneDrive (it comes with Windows) or install Google Drive for desktop, then choose its folder here."; }
-                for place[i] in Cloud.places: PlaceRow {
-                    label: place.label;
-                    path: place.path;
-                    chosen: !Cloud.setup-custom && Cloud.setup-dir == place.path;
-                    clicked => { Cloud.pick-place(i); }
-                }
-                if Cloud.setup-custom: PlaceRow { label: "Chosen"; path: Cloud.setup-dir; chosen: true; }
+                Step { number: "1"; title: "Where the locked copies go"; }
+                Button { text: "Choose another folder…"; kind: "subtle"; clicked => { Cloud.choose-other(); } }
             }
-            VerticalLayout {
-                spacing: Theme.s2;
-                Step { number: Cloud.setup-new-key ? "1" : "2"; title: "Print the recovery key"; }
-                HorizontalLayout {
-                    spacing: Theme.s4;
-                    VerticalLayout {
-                        alignment: start;
-                        Rectangle {
-                            width: 132px;
-                            height: 132px;
-                            background: white;
-                            border-radius: Theme.radius;
-                            Image { source: Cloud.key-qr; width: 124px; height: 124px; image-rendering: pixelated; accessible-role: AccessibleRole.image; accessible-label: "The recovery key as a QR code"; }
-                        }
+            if Cloud.places-looked && Cloud.places.length == 0: Muted { text: "No OneDrive or Google Drive folder was found on this computer. Sign in to OneDrive (it comes with Windows) or install Google Drive for desktop, then choose its folder here."; }
+            for place[i] in Cloud.places: PlaceRow {
+                label: place.label;
+                path: place.path;
+                chosen: !Cloud.setup-custom && Cloud.setup-dir == place.path;
+                clicked => { Cloud.pick-place(i); }
+            }
+            if Cloud.setup-custom: PlaceRow { label: "Chosen"; path: Cloud.setup-dir; chosen: true; }
+        }
+        VerticalLayout {
+            spacing: Theme.s2;
+            Step { number: Cloud.setup-new-key ? "1" : "2"; title: "Print the recovery key"; }
+            HorizontalLayout {
+                spacing: Theme.s4;
+                VerticalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 132px;
+                        height: 132px;
+                        background: white;
+                        border-radius: Theme.radius;
+                        Image { source: Cloud.key-qr; width: 124px; height: 124px; image-rendering: pixelated; accessible-role: AccessibleRole.image; accessible-label: "The recovery key as a QR code"; }
                     }
-                    VerticalLayout {
-                        spacing: Theme.s2;
-                        horizontal-stretch: 1;
-                        KeyText { text: Cloud.key-text; }
-                        HorizontalLayout {
-                            alignment: start;
-                            Button {
-                                text: "Print on the bill printer";
-                                has-icon: true;
-                                icon: Icons.printer;
-                                // Then on to step 3, ready for the scanner.
-                                clicked => {
-                                    Cloud.print-key();
-                                    sv.content-y = min(0px, sv.visible-height - steps.preferred-height);
-                                    key-box.focus-input();
-                                }
+                }
+                VerticalLayout {
+                    spacing: Theme.s2;
+                    horizontal-stretch: 1;
+                    KeyText { text: Cloud.key-text; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: "Print on the bill printer";
+                            has-icon: true;
+                            icon: Icons.printer;
+                            // Then on to step 3, ready for the scanner.
+                            clicked => {
+                                Cloud.print-key();
+                                steps.show-end();
+                                key-box.focus-input();
                             }
                         }
                     }
                 }
-                Muted { text: "Keep the slip at home, away from this computer. Nobody can open the locked copies without it, not even you. The app cannot show this key again."; }
             }
-            VerticalLayout {
-                spacing: Theme.s2;
-                Step { number: Cloud.setup-new-key ? "2" : "3"; title: "Check the slip"; }
-                key-box := Field {
-                    label: "Scan the QR on the printed slip, or type the key";
-                    text <=> Cloud.typed;
-                    caps: true;
-                    proper: false;
-                    placeholder: "AGE-SECRET-KEY-PQ-1…";
-                    accepted => { Cloud.confirm-setup(); }
-                }
+            Muted { text: "Keep the slip at home, away from this computer. Nobody can open the locked copies without it, not even you. The app cannot show this key again."; }
+        }
+        VerticalLayout {
+            spacing: Theme.s2;
+            Step { number: Cloud.setup-new-key ? "2" : "3"; title: "Check the slip"; }
+            key-box := Field {
+                label: "Scan the QR on the printed slip, or type the key";
+                text <=> Cloud.typed;
+                caps: true;
+                proper: false;
+                placeholder: "AGE-SECRET-KEY-PQ-1…";
+                accepted => { Cloud.confirm-setup(); }
             }
         }
     }

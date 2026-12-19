@@ -79,7 +79,8 @@ and thoughtful feedback.
 - Meet WCAG 2.2 AA plus the older-user and cognitive requirements in the
   foundation.
 - Complete primary flows by keyboard and scanner without requiring shortcuts.
-- Check 1366 x 768, 1920 x 1080, scaling, long/localized text, and no overlap.
+- Check 1366 x 768 (1366 x 705 inside the window), 1920 x 1080, scaling,
+  long/localized text, and no overlap.
 - Run automated accessibility, interaction, and screenshot tests when code
   exists; manually test platform assistive technology according to release risk.
 - Use parent/cashier task observation as the final usability evidence.

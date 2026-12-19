@@ -128,7 +128,7 @@ pub fn picture(ctx: &Shared, layout: &TagLayout) -> Result<retail_docs::TagPictu
 fn show_picture(ctx: &Shared, layout: &TagLayout) {
     let ui = ctx.ui();
     let t = ui.global::<Tags>();
-    t.set_qr_help(format!("{} to {} mm on this label", show_mm(retail_domain::tags::MIN_QR as i32), show_mm(layout.max_qr().max(retail_domain::tags::MIN_QR) as i32)).into());
+    t.set_qr_help(format!("{} to {} mm", show_mm(retail_domain::tags::MIN_QR as i32), show_mm(layout.max_qr().max(retail_domain::tags::MIN_QR) as i32)).into());
     match picture(ctx, layout) {
         Ok(p) => {
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(p.width, p.height);

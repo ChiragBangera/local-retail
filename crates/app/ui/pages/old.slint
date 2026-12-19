@@ -87,7 +87,7 @@ export component OldRecordsPanel inherits Panel {
 
 export component OldRecordsDialog inherits Dialog {
     title: OldRecordsUi.pv-title;
-    dialog-width: 720px * Theme.scale;
+    dialog-width: 720px;
     close => { OldRecordsUi.cancel(); }
     Text { text: OldRecordsUi.pv-text; wrap: word-wrap; color: Theme.text-primary; font-size: Theme.fs-body; }
     ScrollView {
@@ -112,7 +112,7 @@ export component OldRecordsDialog inherits Dialog {
 
 export component OldBillDialog inherits Dialog {
     title: OldRecordsUi.ob-title;
-    dialog-width: 720px * Theme.scale;
+    dialog-width: 720px;
     close => { OldRecordsUi.ob-open = false; }
     Muted { text: OldRecordsUi.ob-info; }
     VerticalLayout {

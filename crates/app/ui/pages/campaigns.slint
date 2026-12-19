@@ -6,7 +6,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { DateField, Button, Field, Select, Segmented, Banner, Pill, Muted, Icons, Divider, Panel, Dialog, SectionTitle, Check, Td, Th } from "../components.slint";
+import { DateField, Button, Field, Select, Segmented, Banner, Pill, Muted, Icons, Divider, Panel, Dialog, DialogBody, SectionTitle, Check, Td, Th } from "../components.slint";
 import { ListRow } from "../state.slint";
 
 export struct SaleRow {
@@ -111,7 +111,6 @@ export global Promo {
     callback cb-approve();
     // Curated sets (Promotion PRD §5.5): a part's sizes ticked, and the owner's notes for the set.
     callback cb-size-toggle(int, int);
-    in property <int> cb-size-lines;
     in property <bool> cb-has-set;
     in-out property <string> cb-set-note;
     // Items that go together (Promotion PRD §7.2): the owner's pairs, kept in their own window
@@ -379,100 +378,102 @@ export component SaleDialog inherits Dialog {
     title: Promo.change-id > 0 ? "Change the sale" : Promo.clearing ? "Clear old stock" : "Plan a sale";
     dialog-width: Promo.clearing ? 840px : 680px;
     close => { Promo.open = false; }
-    if Promo.progress != "": Banner { kind: "info"; text: Promo.progress; }
-    HorizontalLayout {
-        spacing: Theme.s3;
-        Field { label: "Name customers know"; placeholder: "e.g. Diwali sale"; text <=> Promo.name; horizontal-stretch: 1; edited => { Promo.changed(); } }
-        DateField { label: "From"; text <=> Promo.starts; width: (Promo.clearing ? 204px : 194px) * Theme.scale; edited => { Promo.changed(); } }
-        DateField { label: "To"; text <=> Promo.ends; width: (Promo.clearing ? 204px : 194px) * Theme.scale; edited => { Promo.changed(); } }
-        if Promo.clearing: DateField { label: "Review on"; text <=> Promo.review; width: 204px * Theme.scale; edited => { Promo.changed(); } }
-    }
-    if Promo.clearing && Promo.clear-new: Segmented { label: "Which stock"; options: ["No sale in a while", "Broken sizes", "Seconds and damaged"]; current: Promo.clear-source; changed(i) => { Promo.clear-source-changed(i); } }
-    if Promo.clearing: HorizontalLayout {
-        spacing: Theme.s3;
-        Field { label: "At most % off"; input-type: InputType.decimal; text <=> Promo.most; width: 160px * Theme.scale; edited => { Promo.most-changed(); } }
-        // A markdown planned ahead (Promotion PRD §11.2): deeper from a later day.
-        DateField { label: "Deeper from"; text <=> Promo.step-on; width: 204px * Theme.scale; edited => { Promo.changed(); } }
-        Field { label: "Then at most %"; placeholder: "e.g. 40"; input-type: InputType.decimal; text <=> Promo.step-most; width: 160px * Theme.scale; edited => { Promo.changed(); } }
-        VerticalLayout { alignment: end; horizontal-stretch: 1; Muted { text: Promo.clear-note; } }
-    }
-    if Promo.clearing: Rectangle {
-        border-width: Theme.border-width;
-        border-color: Theme.border;
-        border-radius: Theme.radius;
-        // Grows with the list, then scrolls; it gives up height first on a small screen.
-        vertical-stretch: 1;
-        min-height: 96px;
-        preferred-height: min(clear-list.preferred-height + 2 * Theme.s2, 300px * Theme.scale);
-        ScrollView {
-            clear-list := VerticalLayout {
-                padding: Theme.s2;
-                padding-right: Theme.s4;
-                spacing: Theme.s1;
-                accessible-role: list;
-                accessible-label: "Items in the sale";
-                if Promo.clear-rows.length == 0: Text { text: "Nothing to clear here right now."; color: Theme.text-secondary; wrap: word-wrap; }
-                for r[i] in Promo.clear-rows: HorizontalLayout {
-                    spacing: Theme.s3;
-                    accessible-role: list-item;
-                    accessible-label: r.title;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 0;
-                        Check { text: r.title; checked: r.ticked; enabled: !r.held; toggled => { Promo.toggle-item(i); } }
-                        HorizontalLayout {
-                            padding-left: 28px * Theme.scale;
-                            padding-bottom: Theme.s1;
-                            Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+    DialogBody {
+        if Promo.progress != "": Banner { kind: "info"; text: Promo.progress; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Name customers know"; placeholder: "e.g. Diwali sale"; text <=> Promo.name; horizontal-stretch: 1; edited => { Promo.changed(); } }
+            DateField { label: "From"; text <=> Promo.starts; width: (Promo.clearing ? 204px : 194px) * Theme.scale; edited => { Promo.changed(); } }
+            DateField { label: "To"; text <=> Promo.ends; width: (Promo.clearing ? 204px : 194px) * Theme.scale; edited => { Promo.changed(); } }
+            if Promo.clearing: DateField { label: "Review on"; text <=> Promo.review; width: 204px * Theme.scale; edited => { Promo.changed(); } }
+        }
+        if Promo.clearing && Promo.clear-new: Segmented { label: "Which stock"; options: ["No sale in a while", "Broken sizes", "Seconds and damaged"]; current: Promo.clear-source; changed(i) => { Promo.clear-source-changed(i); } }
+        if Promo.clearing: HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "At most % off"; input-type: InputType.decimal; text <=> Promo.most; width: 160px * Theme.scale; edited => { Promo.most-changed(); } }
+            // A markdown planned ahead (Promotion PRD §11.2): deeper from a later day.
+            DateField { label: "Deeper from"; text <=> Promo.step-on; width: 204px * Theme.scale; edited => { Promo.changed(); } }
+            Field { label: "Then at most %"; placeholder: "e.g. 40"; input-type: InputType.decimal; text <=> Promo.step-most; width: 160px * Theme.scale; edited => { Promo.changed(); } }
+            VerticalLayout { alignment: end; horizontal-stretch: 1; Muted { text: Promo.clear-note; } }
+        }
+        if Promo.clearing: Rectangle {
+            border-width: Theme.border-width;
+            border-color: Theme.border;
+            border-radius: Theme.radius;
+            // Grows with the list, then scrolls; it gives up height first on a small screen.
+            vertical-stretch: 1;
+            min-height: min(clear-list.preferred-height + 2 * Theme.s2, 200px * Theme.scale);
+            preferred-height: min(clear-list.preferred-height + 2 * Theme.s2, 300px * Theme.scale);
+            ScrollView {
+                clear-list := VerticalLayout {
+                    padding: Theme.s2;
+                    padding-right: Theme.s4;
+                    spacing: Theme.s1;
+                    accessible-role: list;
+                    accessible-label: "Items in the sale";
+                    if Promo.clear-rows.length == 0: Text { text: "Nothing to clear here right now."; color: Theme.text-secondary; wrap: word-wrap; }
+                    for r[i] in Promo.clear-rows: HorizontalLayout {
+                        spacing: Theme.s3;
+                        accessible-role: list-item;
+                        accessible-label: r.title;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 0;
+                            Check { text: r.title; checked: r.ticked; enabled: !r.held; toggled => { Promo.toggle-item(i); } }
+                            HorizontalLayout {
+                                padding-left: 28px * Theme.scale;
+                                padding-bottom: Theme.s1;
+                                Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+                            }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: start;
-                        padding-top: Theme.s2;
-                        width: 170px * Theme.scale;
-                        Text { text: r.off; horizontal-alignment: right; font-size: Theme.fs-body; font-weight: r.held ? 400 : 600; color: r.held ? Theme.text-secondary : Theme.text-primary; wrap: word-wrap; }
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: Theme.s2;
+                            width: 170px * Theme.scale;
+                            Text { text: r.off; horizontal-alignment: right; font-size: Theme.fs-body; font-weight: r.held ? 400 : 600; color: r.held ? Theme.text-secondary : Theme.text-primary; wrap: word-wrap; }
+                        }
                     }
                 }
             }
         }
+        if !Promo.clearing: HorizontalLayout {
+            spacing: Theme.s3;
+            Segmented { label: "How much off"; options: ["% off", "₹ off each piece", "Buy and get free"]; current <=> Promo.off-kind; changed => { Promo.changed(); } }
+            Field { label: Promo.off-kind == 0 ? "Per cent" : Promo.off-kind == 1 ? "Rupees" : "Buy"; input-type: InputType.decimal; text <=> Promo.off-value; width: 110px * Theme.scale; edited => { Promo.changed(); } }
+            if Promo.off-kind == 2: Field { label: "Get free"; input-type: InputType.number; text <=> Promo.free-pieces; width: 110px * Theme.scale; edited => { Promo.changed(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if !Promo.clearing: HorizontalLayout {
+            spacing: Theme.s3;
+            Segmented { label: "On"; options: ["Everything", "An item", "A brand"]; current <=> Promo.scope-kind; changed => { Promo.scope-changed(); } }
+            if Promo.scope-kind > 0: Select { label: "Which"; options: Promo.scope-values; current-index <=> Promo.scope-value; horizontal-stretch: 1; selected => { Promo.changed(); } }
+        }
+        HorizontalLayout {
+            spacing: Theme.s4;
+            // Multi-buy (Promotion PRD §5.2): only when the bill has this many of the sale's pieces.
+            if !Promo.clearing && Promo.off-kind != 2: Field { label: "When buying at least"; placeholder: "1 piece"; input-type: InputType.number; text <=> Promo.min-pieces; width: 170px * Theme.scale; edited => { Promo.changed(); } }
+            if !Promo.clearing: Field { label: "When the bill reaches ₹"; placeholder: "Any amount"; input-type: InputType.decimal; text <=> Promo.min-spend; width: 180px * Theme.scale; edited => { Promo.changed(); } }
+            // What the owner plans the sale to give away (Promotion PRD §11.3): a warning only.
+            Field { label: "Plan to give away ₹"; placeholder: "No budget"; input-type: InputType.decimal; text <=> Promo.budget; width: 180px * Theme.scale; edited => { Promo.changed(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        // A vendor paying part of what the sale takes off; claimed later from the sale's row.
+        if Promo.vendor-names.length > 1: HorizontalLayout {
+            spacing: Theme.s4;
+            Select { label: "A vendor pays part"; options: Promo.vendor-names; current-index <=> Promo.vendor-index; width: 230px * Theme.scale; selected => { Promo.changed(); } }
+            if Promo.vendor-index > 0: Field { label: "Their share of the discount %"; input-type: InputType.decimal; text <=> Promo.vendor-share; width: 200px * Theme.scale; edited => { Promo.changed(); } }
+            if Promo.vendor-index > 0: Field { label: "Up to ₹"; placeholder: "No limit"; input-type: InputType.decimal; text <=> Promo.vendor-cap; width: 150px * Theme.scale; edited => { Promo.changed(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        // On two lines when they do not fit on one.
+        FlexboxLayout {
+            spacing-horizontal: Theme.s6;
+            Check { text: "A counter discount may be added on top of the sale"; checked <=> Promo.stack; toggled => { Promo.changed(); } }
+            if Promo.clearing && Promo.change-id == 0: Check { text: "Stop reordering these items"; checked <=> Promo.stop-reorder; }
+            if !Promo.clearing && Promo.change-id == 0: Check { text: "Keep these terms as a template"; checked <=> Promo.keep-template; }
+        }
+        if Promo.check != "": Banner { kind: Promo.check-kind; text: Promo.check; }
     }
-    if !Promo.clearing: HorizontalLayout {
-        spacing: Theme.s3;
-        Segmented { label: "How much off"; options: ["% off", "₹ off each piece", "Buy and get free"]; current <=> Promo.off-kind; changed => { Promo.changed(); } }
-        Field { label: Promo.off-kind == 0 ? "Per cent" : Promo.off-kind == 1 ? "Rupees" : "Buy"; input-type: InputType.decimal; text <=> Promo.off-value; width: 140px * Theme.scale; edited => { Promo.changed(); } }
-        if Promo.off-kind == 2: Field { label: "Get free"; input-type: InputType.number; text <=> Promo.free-pieces; width: 140px * Theme.scale; edited => { Promo.changed(); } }
-        Rectangle { horizontal-stretch: 1; }
-    }
-    if !Promo.clearing: HorizontalLayout {
-        spacing: Theme.s3;
-        Segmented { label: "On"; options: ["Everything", "An item", "A brand"]; current <=> Promo.scope-kind; changed => { Promo.scope-changed(); } }
-        if Promo.scope-kind > 0: Select { label: "Which"; options: Promo.scope-values; current-index <=> Promo.scope-value; horizontal-stretch: 1; selected => { Promo.changed(); } }
-    }
-    HorizontalLayout {
-        spacing: Theme.s4;
-        // Multi-buy (Promotion PRD §5.2): only when the bill has this many of the sale's pieces.
-        if !Promo.clearing && Promo.off-kind != 2: Field { label: "When buying at least"; placeholder: "1 piece"; input-type: InputType.number; text <=> Promo.min-pieces; width: 170px * Theme.scale; edited => { Promo.changed(); } }
-        if !Promo.clearing: Field { label: "When the bill reaches ₹"; placeholder: "Any amount"; input-type: InputType.decimal; text <=> Promo.min-spend; width: 180px * Theme.scale; edited => { Promo.changed(); } }
-        // What the owner plans the sale to give away (Promotion PRD §11.3): a warning only.
-        Field { label: "Plan to give away ₹"; placeholder: "No budget"; input-type: InputType.decimal; text <=> Promo.budget; width: 180px * Theme.scale; edited => { Promo.changed(); } }
-        Rectangle { horizontal-stretch: 1; }
-    }
-    // A vendor paying part of what the sale takes off; claimed later from the sale's row.
-    if Promo.vendor-names.length > 1: HorizontalLayout {
-        spacing: Theme.s4;
-        Select { label: "A vendor pays part"; options: Promo.vendor-names; current-index <=> Promo.vendor-index; width: 230px * Theme.scale; selected => { Promo.changed(); } }
-        if Promo.vendor-index > 0: Field { label: "Their share of the discount %"; input-type: InputType.decimal; text <=> Promo.vendor-share; width: 200px * Theme.scale; edited => { Promo.changed(); } }
-        if Promo.vendor-index > 0: Field { label: "Up to ₹"; placeholder: "No limit"; input-type: InputType.decimal; text <=> Promo.vendor-cap; width: 150px * Theme.scale; edited => { Promo.changed(); } }
-        Rectangle { horizontal-stretch: 1; }
-    }
-    HorizontalLayout {
-        spacing: Theme.s6;
-        Check { text: "A counter discount may be added on top of the sale"; checked <=> Promo.stack; toggled => { Promo.changed(); } }
-        if Promo.clearing && Promo.change-id == 0: Check { text: "Stop reordering these items"; checked <=> Promo.stop-reorder; }
-        if !Promo.clearing && Promo.change-id == 0: Check { text: "Keep these terms as a template"; checked <=> Promo.keep-template; }
-        Rectangle { horizontal-stretch: 1; }
-    }
-    if Promo.check != "": Banner { kind: Promo.check-kind; text: Promo.check; }
     if Promo.error != "": Banner { kind: "danger"; text: Promo.error; }
     HorizontalLayout {
         spacing: Theme.s2;
@@ -489,44 +490,46 @@ export component SaleReviewDialog inherits Dialog {
     title: Promo.rv-title;
     dialog-width: 760px;
     close => { Promo.rv-open = false; }
-    Muted { text: Promo.rv-summary; }
-    Panel {
-        height: min(Promo.rv-items.length * 48px + 36px, 5 * 48px + 36px);
-        VerticalLayout {
-            HorizontalLayout {
-                padding-left: Theme.s3;
-                padding-right: Theme.s3;
-                height: 34px;
-                spacing: Theme.s3;
-                Th { text: "Item"; horizontal-stretch: 1; }
-                Th { text: "Sold"; width: 90px; horizontal-alignment: right; }
-                Th { text: "In the shop now"; width: 130px; horizontal-alignment: right; }
-                Rectangle { width: 110px; }
-            }
-            Divider { }
-            ScrollView {
-                VerticalLayout {
-                    for i in Promo.rv-items: HorizontalLayout {
-                        padding-left: Theme.s3;
-                        padding-right: Theme.s3;
-                        spacing: Theme.s3;
-                        height: 48px;
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            Td { text: i.title; font-weight: 600; }
-                            if i.sub != "": Text { text: i.sub; font-size: Theme.fs-small; color: Theme.text-secondary; }
+    DialogBody {
+        Muted { text: Promo.rv-summary; }
+        Panel {
+            height: min(Promo.rv-items.length * 48px + 36px, 5 * 48px + 36px);
+            VerticalLayout {
+                HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    height: 34px;
+                    spacing: Theme.s3;
+                    Th { text: "Item"; horizontal-stretch: 1; }
+                    Th { text: "Sold"; width: 90px; horizontal-alignment: right; }
+                    Th { text: "In the shop now"; width: 130px; horizontal-alignment: right; }
+                    Rectangle { width: 110px; }
+                }
+                Divider { }
+                ScrollView {
+                    VerticalLayout {
+                        for i in Promo.rv-items: HorizontalLayout {
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s3;
+                            spacing: Theme.s3;
+                            height: 48px;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Td { text: i.title; font-weight: 600; }
+                                if i.sub != "": Text { text: i.sub; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                            }
+                            Td { text: i.a; width: 90px; horizontal-alignment: right; }
+                            Td { text: i.b; width: 130px; horizontal-alignment: right; }
+                            VerticalLayout { width: 110px; alignment: center; if i.tag != "": Pill { text: i.tag; kind: i.kind; } }
                         }
-                        Td { text: i.a; width: 90px; horizontal-alignment: right; }
-                        Td { text: i.b; width: 130px; horizontal-alignment: right; }
-                        VerticalLayout { width: 110px; alignment: center; if i.tag != "": Pill { text: i.tag; kind: i.kind; } }
                     }
                 }
             }
         }
+        Segmented { label: "Next time"; options: Promo.rv-verdicts; current <=> Promo.rv-verdict; }
+        Field { label: "Note for next time (optional)"; placeholder: "e.g. Start a week before Diwali; 15% was enough"; text <=> Promo.rv-note; }
     }
-    Segmented { label: "Next time"; options: Promo.rv-verdicts; current <=> Promo.rv-verdict; }
-    Field { label: "Note for next time (optional)"; placeholder: "e.g. Start a week before Diwali; 15% was enough"; text <=> Promo.rv-note; }
     if Promo.rv-error != "": Banner { kind: "danger"; text: Promo.rv-error; }
     HorizontalLayout {
         spacing: Theme.s2;
@@ -542,56 +545,54 @@ export component ComboDialog inherits Dialog {
     title: "Plan a combo";
     dialog-width: 900px;
     close => { Promo.cb-open = false; }
-    if Promo.cb-note != "": Banner { kind: "info"; text: Promo.cb-note; }
-    HorizontalLayout {
-        spacing: Theme.s3;
-        Field { label: "Name customers know"; text <=> Promo.cb-name; horizontal-stretch: 1; edited => { Promo.cb-changed(); } }
-        // A set's notes (Promotion PRD §5.5): the occasion, colours that go together.
-        if Promo.cb-has-set: Field { label: "Set notes (not on the bill)"; placeholder: "Occasion, colours that go together"; text <=> Promo.cb-set-note; horizontal-stretch: 1; }
-        DateField { label: "From"; text <=> Promo.cb-starts; width: 194px * Theme.scale; }
-        DateField { label: "To"; text <=> Promo.cb-ends; width: 194px * Theme.scale; }
-    }
-    if Promo.cb-parts.length == 0 && Promo.cb-pairs.length > 0: VerticalLayout {
-        spacing: Theme.s1;
-        SectionTitle { text: "Your items that go together"; }
-        for pair in Promo.cb-pairs: HorizontalLayout {
+    DialogBody {
+        if Promo.cb-note != "": Banner { kind: "info"; text: Promo.cb-note; }
+        HorizontalLayout {
             spacing: Theme.s3;
-            height: 44px;
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                Td { text: pair.title; font-weight: 600; }
-                if pair.sub != "": Text { text: pair.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
-            }
-            VerticalLayout { alignment: center; Button { text: "Use this"; kind: "subtle"; clicked => { Promo.cb-use-pair(pair.id); } } }
+            Field { label: "Name customers know"; text <=> Promo.cb-name; horizontal-stretch: 1; edited => { Promo.cb-changed(); } }
+            // A set's notes (Promotion PRD §5.5): the occasion, colours that go together.
+            if Promo.cb-has-set: Field { label: "Set notes (not on the bill)"; placeholder: "Occasion, colours that go together"; text <=> Promo.cb-set-note; horizontal-stretch: 1; }
+            DateField { label: "From"; text <=> Promo.cb-starts; width: 194px * Theme.scale; }
+            DateField { label: "To"; text <=> Promo.cb-ends; width: 194px * Theme.scale; }
         }
-    }
-    if Promo.cb-parts.length == 0 && Promo.cb-ideas.length > 0: VerticalLayout {
-        spacing: Theme.s1;
-        SectionTitle { text: "Ideas from your shop"; }
-        for idea[i] in Promo.cb-ideas: HorizontalLayout {
+        if Promo.cb-parts.length == 0 && Promo.cb-pairs.length > 0: VerticalLayout {
+            spacing: Theme.s1;
+            SectionTitle { text: "Your items that go together"; }
+            for pair in Promo.cb-pairs: HorizontalLayout {
+                spacing: Theme.s3;
+                height: 44px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Td { text: pair.title; font-weight: 600; }
+                    if pair.sub != "": Text { text: pair.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                }
+                VerticalLayout { alignment: center; Button { text: "Use this"; kind: "subtle"; clicked => { Promo.cb-use-pair(pair.id); } } }
+            }
+        }
+        if Promo.cb-parts.length == 0 && Promo.cb-ideas.length > 0: VerticalLayout {
+            spacing: Theme.s1;
+            SectionTitle { text: "Ideas from your shop"; }
+            for idea[i] in Promo.cb-ideas: HorizontalLayout {
+                spacing: Theme.s3;
+                height: 44px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Td { text: idea.title; font-weight: 600; }
+                    Text { text: idea.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                }
+                VerticalLayout { alignment: center; Button { text: "Use this"; kind: "subtle"; clicked => { Promo.cb-use-idea(i); } } }
+            }
+        }
+        HorizontalLayout {
             spacing: Theme.s3;
-            height: 44px;
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                Td { text: idea.title; font-weight: 600; }
-                Text { text: idea.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
-            }
-            VerticalLayout { alignment: center; Button { text: "Use this"; kind: "subtle"; clicked => { Promo.cb-use-idea(i); } } }
+            SectionTitle { text: "What goes in it: one of each"; vertical-alignment: center; horizontal-stretch: 1; }
+            Button { text: "Items that go together…"; kind: "subtle"; clicked => { Promo.open-pairs(); } }
+            if Promo.cb-parts.length < 4: Button { text: Promo.cb-parts.length == 0 ? "Add the first part" : "Add another part"; has-icon: true; icon: Icons.plus; clicked => { Promo.cb-add-part(); } }
         }
-    }
-    HorizontalLayout {
-        spacing: Theme.s3;
-        SectionTitle { text: "What goes in it: one of each"; vertical-alignment: center; horizontal-stretch: 1; }
-        Button { text: "Items that go together…"; kind: "subtle"; clicked => { Promo.open-pairs(); } }
-        if Promo.cb-parts.length < 4: Button { text: Promo.cb-parts.length == 0 ? "Add the first part" : "Add another part"; has-icon: true; icon: Icons.plus; clicked => { Promo.cb-add-part(); } }
-    }
-    // The parts and what each sells for and costs; scrolls with three or four parts so the
-    // dialog stays inside 768 pixels.
-    if Promo.cb-parts.length > 0: ScrollView {
-        height: min(Promo.cb-parts.length * 56px + Promo.cb-size-lines * 40px + (Promo.cb-facts.length > 0 ? 36px + Promo.cb-facts.length * 42px : 0px), 250px);
-        VerticalLayout {
+        // The parts and what each sells for and costs.
+        if Promo.cb-parts.length > 0: VerticalLayout {
             spacing: Theme.s3;
             for part[i] in Promo.cb-parts: VerticalLayout {
                 spacing: Theme.s1;
@@ -641,17 +642,17 @@ export component ComboDialog inherits Dialog {
                 }
             }
         }
+        if Promo.cb-normal != "": Muted { text: Promo.cb-normal + " " + Promo.cb-safe; }
+        if Promo.cb-parts.length >= 2: HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Combo price ₹ (one of each)"; input-type: InputType.decimal; text <=> Promo.cb-price; width: 230px * Theme.scale; edited => { Promo.cb-changed(); } }
+            if Promo.cb-suggested != "": VerticalLayout { alignment: end; Button { text: "Use " + Promo.cb-suggested; clicked => { Promo.cb-use-suggested(); } } }
+            VerticalLayout { alignment: end; Check { text: "A counter discount may be added on top"; checked <=> Promo.cb-stack; } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        // What the price means, with the planner's verdict under it.
+        for a[i] in Promo.cb-advice: Banner { kind: a.kind; title: i == 0 ? Promo.cb-at : ""; text: a.title; }
     }
-    if Promo.cb-normal != "": Muted { text: Promo.cb-normal + " " + Promo.cb-safe; }
-    if Promo.cb-parts.length >= 2: HorizontalLayout {
-        spacing: Theme.s3;
-        Field { label: "Combo price ₹ (one of each)"; input-type: InputType.decimal; text <=> Promo.cb-price; width: 230px * Theme.scale; edited => { Promo.cb-changed(); } }
-        if Promo.cb-suggested != "": VerticalLayout { alignment: end; Button { text: "Use " + Promo.cb-suggested; clicked => { Promo.cb-use-suggested(); } } }
-        VerticalLayout { alignment: end; Check { text: "A counter discount may be added on top"; checked <=> Promo.cb-stack; } }
-        Rectangle { horizontal-stretch: 1; }
-    }
-    // What the price means, with the planner's verdict under it.
-    for a[i] in Promo.cb-advice: Banner { kind: a.kind; title: i == 0 ? Promo.cb-at : ""; text: a.title; }
     if Promo.cb-error != "": Banner { kind: "danger"; text: Promo.cb-error; }
     HorizontalLayout {
         spacing: Theme.s2;
@@ -669,57 +670,59 @@ export component CompareDialog inherits Dialog {
     title: "Compare offers";
     dialog-width: 940px;
     close => { Promo.cmp-open = false; }
-    HorizontalLayout {
-        spacing: Theme.s4;
-        VerticalLayout { alignment: end; horizontal-stretch: 1; Muted { text: Promo.cmp-intro; } }
-        Field { label: "If sales go up by %"; input-type: InputType.decimal; text <=> Promo.cmp-lift; enter-stays: true; width: 170px * Theme.scale; edited => { Promo.cmp-changed(); } }
-    }
-    if Promo.cmp-heads.length == 0: Banner { kind: "info"; text: Promo.cmp-note; }
-    if Promo.cmp-heads.length > 0: Panel {
-        VerticalLayout {
-            HorizontalLayout {
-                padding-left: Theme.s3;
-                padding-right: Theme.s3;
-                height: 36px;
-                spacing: Theme.s3;
-                Rectangle { width: 230px * Theme.scale; }
-                for h[i] in Promo.cmp-heads: Th { text: i == Promo.cmp-typed ? h + " (yours)" : h; horizontal-stretch: 1; preferred-width: 0px; }
-            }
-            Divider { }
-            for r in Promo.cmp-rows: VerticalLayout {
+    DialogBody {
+        HorizontalLayout {
+            spacing: Theme.s4;
+            VerticalLayout { alignment: end; horizontal-stretch: 1; Muted { text: Promo.cmp-intro; } }
+            Field { label: "If sales go up by %"; input-type: InputType.decimal; text <=> Promo.cmp-lift; enter-stays: true; width: 170px * Theme.scale; edited => { Promo.cmp-changed(); } }
+        }
+        if Promo.cmp-heads.length == 0: Banner { kind: "info"; text: Promo.cmp-note; }
+        if Promo.cmp-heads.length > 0: Panel {
+            VerticalLayout {
                 HorizontalLayout {
                     padding-left: Theme.s3;
                     padding-right: Theme.s3;
-                    padding-top: Theme.s1;
-                    padding-bottom: Theme.s1;
+                    height: 36px;
                     spacing: Theme.s3;
-                    min-height: 38px;
-                    VerticalLayout {
-                        alignment: center;
-                        width: 230px * Theme.scale;
-                        Td { text: r.title; font-weight: 600; wrap: word-wrap; }
-                        if r.sub != "": Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
-                    }
-                    VerticalLayout { alignment: center; horizontal-stretch: 1; preferred-width: 0px; Td { text: r.a; wrap: word-wrap; } }
-                    if Promo.cmp-heads.length > 1: VerticalLayout { alignment: center; horizontal-stretch: 1; preferred-width: 0px; Td { text: r.b; wrap: word-wrap; } }
-                    if Promo.cmp-heads.length > 2: VerticalLayout { alignment: center; horizontal-stretch: 1; preferred-width: 0px; Td { text: r.c; wrap: word-wrap; } }
+                    Rectangle { width: 230px * Theme.scale; }
+                    for h[i] in Promo.cmp-heads: Th { text: i == Promo.cmp-typed ? h + " (yours)" : h; horizontal-stretch: 1; preferred-width: 0px; }
                 }
-                Divider { }
-            }
-            HorizontalLayout {
-                padding: Theme.s3;
-                spacing: Theme.s3;
-                Rectangle { width: 230px * Theme.scale; }
-                for h[i] in Promo.cmp-heads: HorizontalLayout {
-                    horizontal-stretch: 1;
-                    preferred-width: 0px;
-                    Button { text: i == Promo.cmp-typed ? "Keep this" : "Use this"; kind: i == Promo.cmp-typed ? "subtle" : "secondary"; clicked => { Promo.cmp-use(i); } }
-                    Rectangle { horizontal-stretch: 1; }
+                for r in Promo.cmp-rows: VerticalLayout {
+                    Divider { }
+                    HorizontalLayout {
+                        padding-left: Theme.s3;
+                        padding-right: Theme.s3;
+                        padding-top: Theme.s1;
+                        padding-bottom: Theme.s1;
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            alignment: center;
+                            width: 230px * Theme.scale;
+                            Td { text: r.title; font-weight: 600; wrap: word-wrap; }
+                            if r.sub != "": Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+                        }
+                        VerticalLayout { alignment: center; horizontal-stretch: 1; preferred-width: 0px; Td { text: r.a; wrap: word-wrap; } }
+                        if Promo.cmp-heads.length > 1: VerticalLayout { alignment: center; horizontal-stretch: 1; preferred-width: 0px; Td { text: r.b; wrap: word-wrap; } }
+                        if Promo.cmp-heads.length > 2: VerticalLayout { alignment: center; horizontal-stretch: 1; preferred-width: 0px; Td { text: r.c; wrap: word-wrap; } }
+                    }
                 }
             }
         }
+        if Promo.cmp-heads.length > 0 && Promo.cmp-note != "": Muted { text: Promo.cmp-note; }
     }
-    if Promo.cmp-heads.length > 0 && Promo.cmp-note != "": Muted { text: Promo.cmp-note; }
+    // Each under its column.
+    if Promo.cmp-heads.length > 0: HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s3;
+        Rectangle { width: 230px * Theme.scale; }
+        for h[i] in Promo.cmp-heads: HorizontalLayout {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            Button { text: i == Promo.cmp-typed ? "Keep this" : "Use this"; kind: i == Promo.cmp-typed ? "subtle" : "secondary"; clicked => { Promo.cmp-use(i); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
 }
 
 // Start from a goal (Promotion PRD §6 step 1): what the owner wants the sale to do, each
@@ -728,26 +731,25 @@ export component GoalDialog inherits Dialog {
     title: "What should the sale do?";
     dialog-width: 720px;
     close => { Promo.goal-open = false; }
-    for g[i] in Promo.goal-rows: VerticalLayout {
-        Divider { }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            padding-top: Theme.s2;
-            padding-bottom: Theme.s2;
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                spacing: 2px;
-                Td { text: g.title; font-weight: 600; }
-                Text { text: g.sub; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+    DialogBody {
+        for g[i] in Promo.goal-rows: VerticalLayout {
+            Divider { }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                padding-top: Theme.s2;
+                padding-bottom: Theme.s2;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Td { text: g.title; font-weight: 600; }
+                    Text { text: g.sub; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+                }
+                VerticalLayout { alignment: center; Button { text: "Start"; kind: "secondary"; clicked => { Promo.goal-pick(i); } } }
             }
-            VerticalLayout { alignment: center; Button { text: "Start"; kind: "secondary"; clicked => { Promo.goal-pick(i); } } }
         }
-    }
-    if Promo.tpl-rows.length > 0: SectionTitle { text: "Or start from one of your templates"; }
-    if Promo.tpl-rows.length > 0: ScrollView {
-        height: min(Promo.tpl-rows.length * 54px, 162px);
-        VerticalLayout {
+        if Promo.tpl-rows.length > 0: SectionTitle { text: "Or start from one of your templates"; }
+        if Promo.tpl-rows.length > 0: VerticalLayout {
             for t in Promo.tpl-rows: VerticalLayout {
                 Divider { }
                 HorizontalLayout {
@@ -863,70 +865,72 @@ export component TestBillDialog inherits Dialog {
     title: Promo.tb-title;
     dialog-width: 820px;
     close => { Promo.tb-open = false; }
-    Muted { text: "Scan or find items to see what the counter will give each one once this is on, with today's prices and costs and any other sale on that day. Nothing here is saved or sold."; }
-    Field {
-        label: "Scan or find an item";
-        placeholder: "Scan a tag, or type a name, colour, or size";
-        text <=> Promo.tb-search;
-        proper: false; enter-stays: true;
-        edited(t) => { Promo.tb-search-changed(t); }
-        accepted(t) => { Promo.tb-search-accepted(t); }
-    }
-    if Promo.tb-results.length > 0: Panel {
-        height: min(Promo.tb-results.length * 44px, 4 * 44px);
-        ScrollView {
-            VerticalLayout {
-                for r[i] in Promo.tb-results: Rectangle {
-                    height: 44px;
-                    background: ta.has-hover ? Theme.surface-hover : transparent;
-                    accessible-role: button;
-                    accessible-label: "Add " + r.title;
-                    accessible-action-default => { Promo.tb-add(i); }
-                    ta := TouchArea { mouse-cursor: pointer; clicked => { Promo.tb-add(i); } }
-                    HorizontalLayout {
-                        padding-left: Theme.s3;
-                        padding-right: Theme.s3;
-                        spacing: Theme.s3;
-                        Td { text: r.title; font-weight: 600; horizontal-stretch: 1; }
-                        Td { text: r.a; width: 120px; horizontal-alignment: right; }
+    DialogBody {
+        Muted { text: "Scan or find items to see what the counter will give each one once this is on, with today's prices and costs and any other sale on that day. Nothing here is saved or sold."; }
+        Field {
+            label: "Scan or find an item";
+            placeholder: "Scan a tag, or type a name, colour, or size";
+            text <=> Promo.tb-search;
+            proper: false; enter-stays: true;
+            edited(t) => { Promo.tb-search-changed(t); }
+            accepted(t) => { Promo.tb-search-accepted(t); }
+        }
+        if Promo.tb-results.length > 0: Panel {
+            height: min(Promo.tb-results.length * 44px, 4 * 44px);
+            ScrollView {
+                VerticalLayout {
+                    for r[i] in Promo.tb-results: Rectangle {
+                        height: 44px;
+                        background: ta.has-hover ? Theme.surface-hover : transparent;
+                        accessible-role: button;
+                        accessible-label: "Add " + r.title;
+                        accessible-action-default => { Promo.tb-add(i); }
+                        ta := TouchArea { mouse-cursor: pointer; clicked => { Promo.tb-add(i); } }
+                        HorizontalLayout {
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s3;
+                            spacing: Theme.s3;
+                            Td { text: r.title; font-weight: 600; horizontal-stretch: 1; }
+                            Td { text: r.a; width: 120px; horizontal-alignment: right; }
+                        }
                     }
                 }
             }
         }
-    }
-    if Promo.tb-lines.length > 0: Panel {
-        height: min(Promo.tb-lines.length * 64px + 36px, 4 * 64px + 36px);
-        VerticalLayout {
-            HorizontalLayout {
-                padding-left: Theme.s3;
-                padding-right: Theme.s3;
-                height: 34px;
-                spacing: Theme.s3;
-                Th { text: "Item"; horizontal-stretch: 1; }
-                Th { text: "Listed"; width: 100px; horizontal-alignment: right; }
-                Th { text: "Sale"; width: 100px; horizontal-alignment: right; }
-                Th { text: "Pays"; width: 100px; horizontal-alignment: right; }
-                Rectangle { width: 84px; }
-            }
-            Divider { }
-            ScrollView {
-                VerticalLayout {
-                    for l[i] in Promo.tb-lines: HorizontalLayout {
-                        padding-left: Theme.s3;
-                        padding-right: Theme.s3;
-                        spacing: Theme.s3;
-                        height: 64px;
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            Td { text: l.title; font-weight: 600; }
-                            // Why a sale is left off a line can take two lines.
-                            if l.sub != "": Text { text: l.sub; font-size: Theme.fs-small; color: l.kind == "success" ? Theme.success : l.kind == "warning" ? Theme.warning : Theme.text-secondary; wrap: word-wrap; max-height: 2 * Theme.fs-small * 1.4; overflow: elide; }
+        if Promo.tb-lines.length > 0: Panel {
+            height: min(Promo.tb-lines.length * 64px + 36px, 4 * 64px + 36px);
+            VerticalLayout {
+                HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    height: 34px;
+                    spacing: Theme.s3;
+                    Th { text: "Item"; horizontal-stretch: 1; }
+                    Th { text: "Listed"; width: 100px; horizontal-alignment: right; }
+                    Th { text: "Sale"; width: 100px; horizontal-alignment: right; }
+                    Th { text: "Pays"; width: 100px; horizontal-alignment: right; }
+                    Rectangle { width: 84px; }
+                }
+                Divider { }
+                ScrollView {
+                    VerticalLayout {
+                        for l[i] in Promo.tb-lines: HorizontalLayout {
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s3;
+                            spacing: Theme.s3;
+                            height: 64px;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Td { text: l.title; font-weight: 600; }
+                                // Why a sale is left off a line can take two lines.
+                                if l.sub != "": Text { text: l.sub; font-size: Theme.fs-small; color: l.kind == "success" ? Theme.success : l.kind == "warning" ? Theme.warning : Theme.text-secondary; wrap: word-wrap; max-height: 2 * Theme.fs-small * 1.4; overflow: elide; }
+                            }
+                            Td { text: l.a; width: 100px; horizontal-alignment: right; }
+                            Td { text: l.b; width: 100px; horizontal-alignment: right; }
+                            Td { text: l.c; width: 100px; horizontal-alignment: right; font-weight: 600; }
+                            VerticalLayout { width: 84px; alignment: center; Button { text: "Remove"; kind: "subtle"; clicked => { Promo.tb-remove(i); } } }
                         }
-                        Td { text: l.a; width: 100px; horizontal-alignment: right; }
-                        Td { text: l.b; width: 100px; horizontal-alignment: right; }
-                        Td { text: l.c; width: 100px; horizontal-alignment: right; font-weight: 600; }
-                        VerticalLayout { width: 84px; alignment: center; Button { text: "Remove"; kind: "subtle"; clicked => { Promo.tb-remove(i); } } }
                     }
                 }
             }

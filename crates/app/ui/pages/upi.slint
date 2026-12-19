@@ -4,7 +4,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { Button, HelpTip, Field, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, Dialog, SectionTitle, Check, Td } from "../components.slint";
+import { Button, HelpTip, Field, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, Dialog, DialogBody, SectionTitle, Check, Td } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 
 // One line in Settings → Bank accounts and UPI: a bank account, or a UPI ID under it.
@@ -240,18 +240,20 @@ export component UpiDialogs inherits Rectangle {
 
     if Upi.id-open: Dialog {
         title: "Add a UPI ID to " + Upi.id-bank-name;
-        dialog-width: 600px;
+        dialog-width: 640px;
         close => { Upi.id-open = false; }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            Field { label: "UPI ID"; placeholder: "e.g. demosilks@sbi"; text <=> Upi.id-upi; proper: false; horizontal-stretch: 1; init => { self.focus-input(); } }
-            Field { label: "Name the customer's app shows"; placeholder: "e.g. Demo Silks"; text <=> Upi.id-payee; horizontal-stretch: 1; }
+        DialogBody {
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Field { label: "UPI ID"; placeholder: "e.g. demosilks@sbi"; text <=> Upi.id-upi; proper: false; horizontal-stretch: 1; init => { self.focus-input(); } }
+                Field { label: "Name the customer's app shows"; placeholder: "e.g. Demo Silks"; text <=> Upi.id-payee; horizontal-stretch: 1; }
+            }
+            Segmented { label: "Kind"; options: ["Business (merchant) UPI ID", "Personal UPI ID"]; current <=> Upi.id-kind; }
+            if Upi.id-kind == 1: Banner { kind: "warning"; text: "Some UPI apps limit or warn on payments to a personal UPI ID from a QR with an amount. Test it with Google Pay, PhonePe, Paytm, and BHIM before using it."; }
+            Segmented { label: "Where the money arrives"; options: ["Straight into this bank account", "In a settlement from a payment app"]; current <=> Upi.id-arrives; }
+            if Upi.id-kind == 0: Field { label: "Merchant category code (optional)"; help: "Only if the bank gave one, 4 digits. Leave it empty otherwise."; input-type: InputType.number; text <=> Upi.id-mc; }
+            Check { text: "Cashiers may take UPI on it (the counter's default is always open to them)"; checked <=> Upi.id-cashier; }
         }
-        Segmented { label: "Kind"; options: ["Business (merchant) UPI ID", "Personal UPI ID"]; current <=> Upi.id-kind; }
-        if Upi.id-kind == 1: Banner { kind: "warning"; text: "Some UPI apps limit or warn on payments to a personal UPI ID from a QR with an amount. Test it with Google Pay, PhonePe, Paytm, and BHIM before using it."; }
-        Segmented { label: "Where the money arrives"; options: ["Straight into this bank account", "In a settlement from a payment app"]; current <=> Upi.id-arrives; }
-        if Upi.id-kind == 0: Field { label: "Merchant category code (optional)"; help: "Only if the bank gave one, 4 digits. Leave it empty otherwise."; input-type: InputType.number; text <=> Upi.id-mc; }
-        Check { text: "Cashiers may take UPI on it (the counter's default is always open to them)"; checked <=> Upi.id-cashier; }
         if Upi.id-error != "": Banner { kind: "danger"; text: Upi.id-error; }
         HorizontalLayout {
             spacing: Theme.s2;
@@ -299,29 +301,31 @@ export component UpiDialogs inherits Rectangle {
         title: Upi.qr-title;
         dialog-width: 460px;
         close => { Upi.qr-open = false; }
-        HorizontalLayout {
-            alignment: center;
-            Rectangle {
-                width: 300px;
-                height: 300px;
-                background: white;
-                Image {
-                    source: Upi.qr;
+        DialogBody {
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
                     width: 300px;
                     height: 300px;
-                    image-rendering: pixelated;
-                    accessible-role: image;
-                    accessible-label: "UPI QR code to pay " + Upi.qr-amount + " to " + Upi.qr-payee;
+                    background: white;
+                    Image {
+                        source: Upi.qr;
+                        width: 300px;
+                        height: 300px;
+                        image-rendering: pixelated;
+                        accessible-role: image;
+                        accessible-label: "UPI QR code to pay " + Upi.qr-amount + " to " + Upi.qr-payee;
+                    }
                 }
             }
+            VerticalLayout {
+                spacing: 2px;
+                Text { text: Upi.qr-amount; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; horizontal-alignment: center; }
+                Text { text: Upi.qr-payee; font-size: Theme.fs-body; color: Theme.text-primary; horizontal-alignment: center; wrap: word-wrap; }
+                Text { text: Upi.qr-note; font-size: Theme.fs-small; color: Theme.text-secondary; horizontal-alignment: center; }
+            }
+            Banner { kind: "info"; text: Upi.qr-hint; }
         }
-        VerticalLayout {
-            spacing: 2px;
-            Text { text: Upi.qr-amount; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; horizontal-alignment: center; }
-            Text { text: Upi.qr-payee; font-size: Theme.fs-body; color: Theme.text-primary; horizontal-alignment: center; wrap: word-wrap; }
-            Text { text: Upi.qr-note; font-size: Theme.fs-small; color: Theme.text-secondary; horizontal-alignment: center; }
-        }
-        Banner { kind: "info"; text: Upi.qr-hint; }
         HorizontalLayout {
             spacing: Theme.s2;
             alignment: end;

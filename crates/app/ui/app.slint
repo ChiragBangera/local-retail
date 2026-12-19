@@ -256,7 +256,8 @@ export component AppWindow inherits Window {
     preferred-width: 1366px;
     preferred-height: 768px;
     min-width: 1024px;
-    min-height: 640px;
+    // A 1366 × 768 screen at 125% has 551 for the window: never ask for more than there is.
+    min-height: 520px;
     background: Theme.canvas;
     default-font-size: Theme.fs-body;
     icon: @image-url("icons/app.svg");

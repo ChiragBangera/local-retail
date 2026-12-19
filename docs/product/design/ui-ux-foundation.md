@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.30 |
+| Version | 0.31 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -729,6 +729,22 @@ Rules:
   reference numbers, email, UPI ID, folders, and dates. Passwords and PINs are
   never changed, and multi-line messages stay as typed.
 
+### 8.7 Windows on a short screen
+
+- The title, its close button, and the row of buttons always show. What is
+  between them scrolls when the screen is too short (`DialogBody`), with a line
+  at the edge where more is hidden.
+- What a button just answered (an error, a question to confirm, a short result)
+  sits by the buttons, outside the part that scrolls.
+- A long list gives way first (`vertical-stretch: 1` with a smallest and a
+  preferred height), down to about three rows; only then does the middle
+  scroll. Never guess a list's height from the window's.
+- A row keeps the height of its words: no fixed `min-height` on a row whose text
+  wraps, or a short screen squeezes it until lines overlap.
+- A window's width follows bigger text (the `Dialog` frame does it). A row of
+  ticks or buttons that can be long wraps (`FlexboxLayout`); a sideways scroll
+  bar is the last resort, never the plan.
+
 ## 9. Content design
 
 ### 9.1 Voice
@@ -922,7 +938,9 @@ Each shared component documents:
 
 At minimum test:
 
-- 1366 x 768 at Windows 100% and 125% scaling;
+- 1366 x 768 at Windows 100% and 125% scaling. The taskbar and the title bar
+  leave the app 1366 x 705 at 100% and about 1093 x 551 at 125%, so pictures are
+  taken at those sizes, not at 1366 x 768;
 - 1920 x 1080 at Windows 100%, 125%, and 150% scaling;
 - representative macOS display scaling in maximized and ordinary windows;
 - representative Linux GNOME and one additional common desktop environment at
@@ -1011,7 +1029,7 @@ A screen is ready to build or merge only when:
 - consequence and recovery are clear;
 - copy uses approved terminology and sentence case;
 - contrast, focus, targets, labels, and semantics meet the baseline;
-- 1366 x 768 and scaling behavior are verified;
+- 1366 x 768 (1366 x 705 inside the window) and scaling behavior are verified;
 - no anti-slop rule is violated;
 - visual hierarchy works without relying on color;
 - the product manager has reviewed anchor-level changes; and
@@ -1252,6 +1270,7 @@ available.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-19 | 0.31 | Windows on a short screen (§8.7), from the user (the buttons of Tag design were below the edge of the shop's screen): the title and the buttons always show and the middle scrolls, widths follow bigger text, and checks are made at the room a 1366 x 768 screen really leaves (§14.1), with wider and taller text than a Mac draws. |
 | 2026-12-19 | 0.30 | Direct owner APK download and phone camera code (§18.19). |
 | 2026-12-19 | 0.29 | Read-only Android approval history (§18.18). |
 | 2026-12-19 | 0.28 | Optional relay in phone settings (§18.17). |

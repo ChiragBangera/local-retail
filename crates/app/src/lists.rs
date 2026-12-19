@@ -855,6 +855,10 @@ pub fn wire(ctx: &Shared, lists: &Rc<Lists>) {
             let others: Vec<DetailValue> = store.suggest_detail(detail.clone(), &text, 6).unwrap_or_default().into_iter().filter(|v| v.key != from.key).take(5).collect();
             (effect, action, others)
         };
+        // A name on the list typed in full leaves nothing to pick: the list closes, and the
+        // note under the box says what this will do.
+        let whole = detail_key(&text);
+        let list = if list.iter().any(|v| v.key == whole) { vec![] } else { list };
         p.set_rename_effect(effect.into());
         p.set_rename_action(action.into());
         p.set_sug_rename(suggestion_model(&list));

@@ -2,7 +2,7 @@
 
 import { ScrollView, LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { TextBox, Button, IconButton, Field, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, PageTitle, SectionTitle, Dialog } from "../components.slint";
+import { TextBox, Button, IconButton, Field, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, PageTitle, SectionTitle, Dialog, DialogBody } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { ListTable } from "people.slint";
 
@@ -178,20 +178,22 @@ component NoBillDialog inherits Dialog {
     title: Returns.nb-title;
     dialog-width: 640px;
     close => { Returns.nb-open = false; }
-    Banner { kind: "info"; text: Returns.nb-price; }
-    HorizontalLayout {
-        spacing: Theme.s3;
-        Field { label: "How many"; input-type: InputType.number; text <=> Returns.nb-qty; width: 140px * Theme.scale; edited => { Returns.nb-changed(); } }
-        Select { label: "Why is it coming back?"; options: Returns.reasons; current-index <=> Returns.nb-reason; horizontal-stretch: 1; }
-        Select { label: "Condition of the item"; options: Returns.conditions; current-index <=> Returns.nb-condition; horizontal-stretch: 1; selected => { Returns.nb-changed(); } }
+    DialogBody {
+        Banner { kind: "info"; text: Returns.nb-price; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "How many"; input-type: InputType.number; text <=> Returns.nb-qty; width: 140px * Theme.scale; edited => { Returns.nb-changed(); } }
+            Select { label: "Why is it coming back?"; options: Returns.reasons; current-index <=> Returns.nb-reason; horizontal-stretch: 1; }
+            Select { label: "Condition of the item"; options: Returns.conditions; current-index <=> Returns.nb-condition; horizontal-stretch: 1; selected => { Returns.nb-changed(); } }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            Field { label: "Customer's mobile (optional)"; input-type: InputType.number; text <=> Returns.nb-phone; horizontal-stretch: 1; }
+            Field { label: "Name (optional)"; text <=> Returns.nb-name; horizontal-stretch: 1; }
+        }
+        Field { label: "Why it is taken back without a bill (needed)"; placeholder: "e.g. Regular customer, bought it last week, lost the bill"; text <=> Returns.nb-why; }
+        if Returns.nb-preview != "": Muted { text: Returns.nb-preview; }
     }
-    HorizontalLayout {
-        spacing: Theme.s3;
-        Field { label: "Customer's mobile (optional)"; input-type: InputType.number; text <=> Returns.nb-phone; horizontal-stretch: 1; }
-        Field { label: "Name (optional)"; text <=> Returns.nb-name; horizontal-stretch: 1; }
-    }
-    Field { label: "Why it is taken back without a bill (needed)"; placeholder: "e.g. Regular customer, bought it last week, lost the bill"; text <=> Returns.nb-why; }
-    if Returns.nb-preview != "": Muted { text: Returns.nb-preview; }
     if Returns.nb-error != "": Banner { kind: "danger"; text: Returns.nb-error; }
     HorizontalLayout {
         alignment: end;

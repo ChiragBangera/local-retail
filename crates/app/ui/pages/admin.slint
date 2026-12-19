@@ -8,7 +8,7 @@ import { TagDesignDialog, Tags } from "tags.slint";
 import { OldRecordsPanel, OldRecordsDialog, OldRecordsUi } from "old.slint";
 import { AndroidDownload, Phones, PhonesPanel } from "phones.slint";
 import { Theme } from "../theme.slint";
-import { DateField, Button, IconButton, HelpTip, Field, FieldLabel, Select, Segmented, Check, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, Metric, NavItem, Chip, Kpi, KpiBand } from "../components.slint";
+import { DateField, Button, IconButton, HelpTip, Field, FieldLabel, Select, Segmented, Check, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Dialog, DialogBody, PageTitle, SectionTitle, Metric, NavItem, Chip, Kpi, KpiBand } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { ListTable } from "people.slint";
 import { SearchRow } from "bill.slint";
@@ -774,51 +774,44 @@ export component ReportsPage inherits Rectangle {
         title: Admin.ex-title;
         dialog-width: 720px;
         close => { Admin.ex-open = false; }
-        Text { text: Admin.ex-about; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.fs-body; }
-        ScrollView {
-            // Grows with what it holds, up to what fits on a 1366 × 768 screen with bigger text.
-            preferred-height: ex-body.preferred-height;
-            max-height: 380px * Theme.scale;
-            ex-body := VerticalLayout {
-                spacing: Theme.s4;
-                padding-right: Theme.s3;
-                if Admin.ex-looks.length > 0: VerticalLayout {
+        DialogBody {
+            Text { text: Admin.ex-about; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.fs-body; }
+            if Admin.ex-looks.length > 0: VerticalLayout {
+                spacing: Theme.s2;
+                SectionTitle { text: "Worth a look"; }
+                VerticalLayout {
                     spacing: Theme.s2;
-                    SectionTitle { text: "Worth a look"; }
-                    VerticalLayout {
+                    accessible-role: list;
+                    accessible-label: "Worth a look";
+                    for line in Admin.ex-looks: HorizontalLayout {
                         spacing: Theme.s2;
-                        accessible-role: list;
-                        accessible-label: "Worth a look";
-                        for line in Admin.ex-looks: HorizontalLayout {
-                            spacing: Theme.s2;
-                            accessible-role: list-item;
-                            accessible-label: line.title;
-                            VerticalLayout {
-                                alignment: start;
-                                padding-top: 2px;
-                                width: 16px * Theme.scale;
-                                if line.kind != "advice": Icon { source: Icons.alert; colorize: Theme.warning; width: 16px * Theme.scale; height: 16px * Theme.scale; }
-                            }
-                            Text { text: line.title; wrap: word-wrap; color: line.kind == "advice" ? Theme.text-secondary : Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; }
+                        accessible-role: list-item;
+                        accessible-label: line.title;
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 2px;
+                            width: 16px * Theme.scale;
+                            if line.kind != "advice": Icon { source: Icons.alert; colorize: Theme.warning; width: 16px * Theme.scale; height: 16px * Theme.scale; }
                         }
+                        Text { text: line.title; wrap: word-wrap; color: line.kind == "advice" ? Theme.text-secondary : Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; }
                     }
-                    if Admin.ex-more != "": Muted { text: Admin.ex-more; }
                 }
-                if Admin.ex-checked != "": Banner { kind: "success"; title: "Nothing stands out"; text: Admin.ex-checked; }
-                if Admin.ex-terms.length > 0: VerticalLayout {
+                if Admin.ex-more != "": Muted { text: Admin.ex-more; }
+            }
+            if Admin.ex-checked != "": Banner { kind: "success"; title: "Nothing stands out"; text: Admin.ex-checked; }
+            if Admin.ex-terms.length > 0: VerticalLayout {
+                spacing: Theme.s2;
+                SectionTitle { text: "What the words mean"; }
+                VerticalLayout {
                     spacing: Theme.s2;
-                    SectionTitle { text: "What the words mean"; }
-                    VerticalLayout {
-                        spacing: Theme.s2;
-                        accessible-role: list;
-                        accessible-label: "What the words mean";
-                        for t in Admin.ex-terms: HorizontalLayout {
-                            spacing: Theme.s3;
-                            accessible-role: list-item;
-                            accessible-label: t.title + ": " + t.sub;
-                            Text { text: t.title; width: 170px * Theme.scale; wrap: word-wrap; font-weight: 600; color: Theme.text-primary; font-size: Theme.fs-body; }
-                            Text { text: t.sub; wrap: word-wrap; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; }
-                        }
+                    accessible-role: list;
+                    accessible-label: "What the words mean";
+                    for t in Admin.ex-terms: HorizontalLayout {
+                        spacing: Theme.s3;
+                        accessible-role: list-item;
+                        accessible-label: t.title + ": " + t.sub;
+                        Text { text: t.title; width: 170px * Theme.scale; wrap: word-wrap; font-weight: 600; color: Theme.text-primary; font-size: Theme.fs-body; }
+                        Text { text: t.sub; wrap: word-wrap; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; }
                     }
                 }
             }
@@ -833,29 +826,31 @@ export component ReportsPage inherits Rectangle {
         title: "Year-end reports";
         dialog-width: 640px;
         close => { Admin.yp-open = false; }
-        Text {
-            text: "Saves a financial year's reports for your accountant in one folder: the year summary, each report as a PDF to print and a spreadsheet (CSV), and the year's bill photos and receipts. Nothing is sent anywhere.";
-            wrap: word-wrap;
-            color: Theme.text-secondary;
-        }
-        HorizontalLayout {
-            alignment: start;
-            Select { label: "Financial year"; width: 380px; options: Admin.yp-years; current-index <=> Admin.yp-year; selected => { Admin.yp-year-changed(); } }
-        }
-        VerticalLayout {
-            spacing: Theme.s2;
-            accessible-role: list;
-            accessible-label: "What the folder holds";
-            for line in Admin.yp-lines: HorizontalLayout {
-                spacing: Theme.s2;
-                accessible-role: list-item;
-                accessible-label: line;
-                VerticalLayout { alignment: start; padding-top: 2px; Icon { source: Icons.chevron-right; width: 16px; height: 16px; } }
-                Text { text: line; wrap: word-wrap; color: Theme.text-primary; horizontal-stretch: 1; }
+        DialogBody {
+            Text {
+                text: "Saves a financial year's reports for your accountant in one folder: the year summary, each report as a PDF to print and a spreadsheet (CSV), and the year's bill photos and receipts. Nothing is sent anywhere.";
+                wrap: word-wrap;
+                color: Theme.text-secondary;
             }
+            HorizontalLayout {
+                alignment: start;
+                Select { label: "Financial year"; width: 380px; options: Admin.yp-years; current-index <=> Admin.yp-year; selected => { Admin.yp-year-changed(); } }
+            }
+            VerticalLayout {
+                spacing: Theme.s1;
+                accessible-role: list;
+                accessible-label: "What the folder holds";
+                for line in Admin.yp-lines: HorizontalLayout {
+                    spacing: Theme.s2;
+                    accessible-role: list-item;
+                    accessible-label: line;
+                    VerticalLayout { alignment: start; padding-top: 2px; Icon { source: Icons.chevron-right; width: 16px; height: 16px; } }
+                    Text { text: line; wrap: word-wrap; color: Theme.text-primary; horizontal-stretch: 1; }
+                }
+            }
+            Banner { kind: Admin.yp-ok ? "success" : "warning"; title: Admin.yp-ok ? "The books check out" : "Check before sending"; text: Admin.yp-checks; }
+            Muted { text: Admin.yp-folder; }
         }
-        Banner { kind: Admin.yp-ok ? "success" : "warning"; title: Admin.yp-ok ? "The books check out" : "Check before sending"; text: Admin.yp-checks; }
-        Muted { text: Admin.yp-folder; }
         HorizontalLayout {
             alignment: end;
             spacing: Theme.s2;
@@ -869,22 +864,24 @@ export component ReportsPage inherits Rectangle {
         title: "Composition tax (CMP-08)";
         dialog-width: 560px;
         close => { Admin.cmp-open = false; }
-        Muted { text: "Under the Composition Scheme the shop pays 1% of its sales every quarter from its own pocket (CMP-08), and files GSTR-4 once a year. The app works out the figures; file them on the GST portal or give them to your CA."; wrap: word-wrap; }
-        Select { label: "Quarter"; width: 240px; options: Admin.cmp-quarters; current-index <=> Admin.cmp-quarter; selected => { Admin.cmp-changed(); } }
-        VerticalLayout {
-            spacing: 2px;
-            for label[i] in Admin.cmp-labels: HorizontalLayout {
-                spacing: Theme.s3;
-                height: 26px;
-                Text { text: label; color: Theme.text-secondary; vertical-alignment: center; horizontal-stretch: 1; }
-                Text { text: Admin.cmp-values[i]; color: Theme.text-primary; font-weight: 600; vertical-alignment: center; }
+        DialogBody {
+            Muted { text: "Under the Composition Scheme the shop pays 1% of its sales every quarter from its own pocket (CMP-08), and files GSTR-4 once a year. The app works out the figures; file them on the GST portal or give them to your CA."; wrap: word-wrap; }
+            Select { label: "Quarter"; width: 240px; options: Admin.cmp-quarters; current-index <=> Admin.cmp-quarter; selected => { Admin.cmp-changed(); } }
+            VerticalLayout {
+                spacing: 2px;
+                for label[i] in Admin.cmp-labels: HorizontalLayout {
+                    spacing: Theme.s3;
+                    height: 26px;
+                    Text { text: label; color: Theme.text-secondary; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: Admin.cmp-values[i]; color: Theme.text-primary; font-weight: 600; vertical-alignment: center; }
+                }
             }
-        }
-        Banner { kind: Admin.cmp-can-pay ? "warning" : "info"; text: Admin.cmp-status; }
-        if Admin.cmp-can-pay: HorizontalLayout {
-            spacing: Theme.s3;
-            Segmented { label: "Paid from"; options: ["Cash", "Bank"]; current <=> Admin.cmp-mode; width: 200px; }
-            Field { label: "Challan or reference (optional)"; text <=> Admin.cmp-ref; proper: false; horizontal-stretch: 1; }
+            Banner { kind: Admin.cmp-can-pay ? "warning" : "info"; text: Admin.cmp-status; }
+            if Admin.cmp-can-pay: HorizontalLayout {
+                spacing: Theme.s3;
+                Segmented { label: "Paid from"; options: ["Cash", "Bank"]; current <=> Admin.cmp-mode; width: 200px; }
+                Field { label: "Challan or reference (optional)"; text <=> Admin.cmp-ref; proper: false; horizontal-stretch: 1; }
+            }
         }
         HorizontalLayout {
             alignment: end;
@@ -899,30 +896,32 @@ export component ReportsPage inherits Rectangle {
         title: "GST return files";
         dialog-width: 640px;
         close => { Admin.gx-open = false; }
-        Text {
-            text: "Saves the sections your accountant files GSTR-1 from, and your vendor bills with input GST, as spreadsheet (CSV) files in one folder. Nothing is sent to the GST portal.";
-            wrap: word-wrap;
-            color: Theme.text-secondary;
-        }
-        HorizontalLayout {
-            alignment: start;
-            Select { label: "Month"; width: 240px; options: Admin.gx-months; current-index <=> Admin.gx-month; selected => { Admin.gx-month-changed(); } }
-        }
-        if !Admin.gx-registered: Banner { kind: "warning"; title: "No GST returns to file"; text: "The shop is not registered for GST in Settings, so there is nothing to save."; }
-        if Admin.gx-registered: VerticalLayout {
-            spacing: Theme.s2;
-            accessible-role: list;
-            accessible-label: "What the files contain";
-            for line in Admin.gx-lines: HorizontalLayout {
-                spacing: Theme.s2;
-                accessible-role: list-item;
-                accessible-label: line;
-                VerticalLayout { alignment: start; padding-top: 2px; Icon { source: Icons.chevron-right; width: 16px; height: 16px; } }
-                Text { text: line; wrap: word-wrap; color: Theme.text-primary; horizontal-stretch: 1; }
+        DialogBody {
+            Text {
+                text: "Saves the sections your accountant files GSTR-1 from, and your vendor bills with input GST, as spreadsheet (CSV) files in one folder. Nothing is sent to the GST portal.";
+                wrap: word-wrap;
+                color: Theme.text-secondary;
             }
+            HorizontalLayout {
+                alignment: start;
+                Select { label: "Month"; width: 240px; options: Admin.gx-months; current-index <=> Admin.gx-month; selected => { Admin.gx-month-changed(); } }
+            }
+            if !Admin.gx-registered: Banner { kind: "warning"; title: "No GST returns to file"; text: "The shop is not registered for GST in Settings, so there is nothing to save."; }
+            if Admin.gx-registered: VerticalLayout {
+                spacing: Theme.s2;
+                accessible-role: list;
+                accessible-label: "What the files contain";
+                for line in Admin.gx-lines: HorizontalLayout {
+                    spacing: Theme.s2;
+                    accessible-role: list-item;
+                    accessible-label: line;
+                    VerticalLayout { alignment: start; padding-top: 2px; Icon { source: Icons.chevron-right; width: 16px; height: 16px; } }
+                    Text { text: line; wrap: word-wrap; color: Theme.text-primary; horizontal-stretch: 1; }
+                }
+            }
+            if Admin.gx-registered && Admin.gx-warnings != "": Banner { kind: "warning"; title: "Check before sending"; text: Admin.gx-warnings; }
+            if Admin.gx-registered: Muted { text: Admin.gx-folder; }
         }
-        if Admin.gx-registered && Admin.gx-warnings != "": Banner { kind: "warning"; title: "Check before sending"; text: Admin.gx-warnings; }
-        if Admin.gx-registered: Muted { text: Admin.gx-folder; }
         HorizontalLayout {
             alignment: end;
             spacing: Theme.s2;
@@ -1522,37 +1521,39 @@ export component SettingsPage inherits Rectangle {
         title: "What " + Admin.al-who + " may do";
         dialog-width: 780px;
         close => { Admin.al-open = false; }
-        Muted { text: "Billing, held bills, exchanges, reprinting a bill, and finding an item are always open. Changes apply from their next action."; }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            Segmented { label: "Starting point"; options: ["Counter staff", "Senior staff", "Own choice"]; current <=> Admin.al-preset; changed(i) => { Admin.al-preset-picked(i); } horizontal-stretch: 1; }
-            Select { label: "Discount without asking you, up to"; options: Admin.al-discounts; current-index <=> Admin.al-discount; selected => { Admin.al-changed(); } horizontal-stretch: 1; }
-        }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            VerticalLayout {
-                spacing: 0px;
-                horizontal-stretch: 1;
-                Check { text: "Collect dues at the counter"; checked <=> Admin.al-dues; toggled => { Admin.al-changed(); } }
-                Check { text: "Stitching orders"; checked <=> Admin.al-stitching; toggled => { Admin.al-changed(); } }
-                Check { text: "Add products from an unknown barcode"; checked <=> Admin.al-products; toggled => { Admin.al-changed(); } }
-                Check { text: "Print price tags for items in stock"; checked <=> Admin.al-tags; toggled => { Admin.al-changed(); } }
+        DialogBody {
+            Muted { text: "Billing, held bills, exchanges, reprinting a bill, and finding an item are always open. Changes apply from their next action."; }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Segmented { label: "Starting point"; options: ["Counter staff", "Senior staff", "Own choice"]; current <=> Admin.al-preset; changed(i) => { Admin.al-preset-picked(i); } horizontal-stretch: 1; }
+                Select { label: "Discount without asking you, up to"; options: Admin.al-discounts; current-index <=> Admin.al-discount; selected => { Admin.al-changed(); } horizontal-stretch: 1; }
             }
-            VerticalLayout {
-                spacing: 0px;
-                horizontal-stretch: 1;
-                Check { text: "See everyone's bills today"; checked <=> Admin.al-all-bills; toggled => { Admin.al-changed(); } }
-                Check { text: "See their own sales total on Home"; checked <=> Admin.al-own-total; toggled => { Admin.al-changed(); } }
-                Check { text: "Count the drawer (blind)"; checked <=> Admin.al-drawer; toggled => { Admin.al-changed(); } }
-                Rectangle { }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                VerticalLayout {
+                    spacing: 0px;
+                    horizontal-stretch: 1;
+                    Check { text: "Collect dues at the counter"; checked <=> Admin.al-dues; toggled => { Admin.al-changed(); } }
+                    Check { text: "Stitching orders"; checked <=> Admin.al-stitching; toggled => { Admin.al-changed(); } }
+                    Check { text: "Add products from an unknown barcode"; checked <=> Admin.al-products; toggled => { Admin.al-changed(); } }
+                    Check { text: "Print price tags for items in stock"; checked <=> Admin.al-tags; toggled => { Admin.al-changed(); } }
+                }
+                VerticalLayout {
+                    spacing: 0px;
+                    horizontal-stretch: 1;
+                    Check { text: "See everyone's bills today"; checked <=> Admin.al-all-bills; toggled => { Admin.al-changed(); } }
+                    Check { text: "See their own sales total on Home"; checked <=> Admin.al-own-total; toggled => { Admin.al-changed(); } }
+                    Check { text: "Count the drawer (blind)"; checked <=> Admin.al-drawer; toggled => { Admin.al-changed(); } }
+                    Rectangle { }
+                }
             }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Field { label: "Small expenses from the drawer, ₹ a day"; placeholder: "0: none"; input-type: InputType.decimal; text <=> Admin.al-expense; width: 300px; edited => { Admin.al-changed(); } }
+                Muted { text: "Tea, a courier, an auto fare: cash, with a note, under their name. Count the drawer (blind): they type what is in it without seeing what the app expects; you see the difference when closing the day."; vertical-alignment: center; horizontal-stretch: 1; }
+            }
+            Muted { text: "Stitching orders: book, take an advance, mark ready, hand over. Products from an unknown barcode are added without costs. A discount below the safe price always needs your PIN, and they never see costs, margins, or the shop's takings."; }
         }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            Field { label: "Small expenses from the drawer, ₹ a day"; placeholder: "0: none"; input-type: InputType.decimal; text <=> Admin.al-expense; width: 300px; edited => { Admin.al-changed(); } }
-            Muted { text: "Tea, a courier, an auto fare: cash, with a note, under their name. Count the drawer (blind): they type what is in it without seeing what the app expects; you see the difference when closing the day."; vertical-alignment: center; horizontal-stretch: 1; }
-        }
-        Muted { text: "Stitching orders: book, take an advance, mark ready, hand over. Products from an unknown barcode are added without costs. A discount below the safe price always needs your PIN, and they never see costs, margins, or the shop's takings."; }
         HorizontalLayout {
             spacing: Theme.s2;
             alignment: end;

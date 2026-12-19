@@ -3,7 +3,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { DateField, Button, Field, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, Dialog, SectionTitle, Check, Td, Th, TextArea, EmptyState, RowButton } from "../components.slint";
+import { DateField, Button, Field, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, Dialog, DialogBody, SectionTitle, Check, Td, Th, TextArea, EmptyState, RowButton } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 
 export global Crm {
@@ -307,37 +307,39 @@ export component CrmDialogs inherits Rectangle {
         title: "Customer details";
         dialog-width: 720px;
         close => { Crm.ed-open = false; }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            Field { label: "Name"; text <=> Crm.ed-name; horizontal-stretch: 1; init => { self.focus-input(); } }
-            Field { label: "Mobile number"; input-type: InputType.number; text <=> Crm.ed-phone; horizontal-stretch: 1; }
-            Field { label: "Second mobile (optional)"; input-type: InputType.number; text <=> Crm.ed-phone2; horizontal-stretch: 1; }
+        DialogBody {
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Field { label: "Name"; text <=> Crm.ed-name; horizontal-stretch: 1; init => { self.focus-input(); } }
+                Field { label: "Mobile number"; input-type: InputType.number; text <=> Crm.ed-phone; horizontal-stretch: 1; }
+                Field { label: "Second mobile (optional)"; input-type: InputType.number; text <=> Crm.ed-phone2; horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Field { label: "Area or locality"; placeholder: "e.g. Kuvempunagar"; text <=> Crm.ed-area; horizontal-stretch: 1; }
+                Field { label: "Address"; text <=> Crm.ed-address; horizontal-stretch: 2; }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                DateField { label: "Birthday"; with-year: false; help: "Year optional"; text <=> Crm.ed-birthday; horizontal-stretch: 1; }
+                DateField { label: "Anniversary"; with-year: false; text <=> Crm.ed-anniversary; horizontal-stretch: 1; }
+                Field { label: "Email"; text <=> Crm.ed-email; proper: false; horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Segmented { label: "Messages in"; options: ["English", "Kannada", "Hindi"]; current <=> Crm.ed-language; }
+                Field { label: "GSTIN"; caps: true; placeholder: "Businesses only"; text <=> Crm.ed-gstin; horizontal-stretch: 1; }
+                if App.is-owner && Crm.ed-lists.length <= 1: Field { label: "Most they may owe ₹"; help: Crm.ed-limit-help; input-type: InputType.decimal; text <=> Crm.ed-limit; width: 190px * Theme.scale; }
+            }
+            // With price lists, the limit and the list share a row of their own (owner only).
+            if App.is-owner && Crm.ed-lists.length > 1: HorizontalLayout {
+                spacing: Theme.s3;
+                alignment: start;
+                Field { label: "Most they may owe ₹"; help: Crm.ed-limit-help; input-type: InputType.decimal; text <=> Crm.ed-limit; width: 190px * Theme.scale; }
+                Select { label: "Price list"; options: Crm.ed-lists; current-index <=> Crm.ed-list; width: 280px * Theme.scale; }
+            }
+            Check { text: "Do not message (no reminders of any kind; call only)"; checked <=> Crm.ed-no-messages; }
         }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            Field { label: "Area or locality"; placeholder: "e.g. Kuvempunagar"; text <=> Crm.ed-area; horizontal-stretch: 1; }
-            Field { label: "Address"; text <=> Crm.ed-address; horizontal-stretch: 2; }
-        }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            DateField { label: "Birthday"; with-year: false; help: "Year optional"; text <=> Crm.ed-birthday; horizontal-stretch: 1; }
-            DateField { label: "Anniversary"; with-year: false; text <=> Crm.ed-anniversary; horizontal-stretch: 1; }
-            Field { label: "Email"; text <=> Crm.ed-email; proper: false; horizontal-stretch: 1; }
-        }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            Segmented { label: "Messages in"; options: ["English", "Kannada", "Hindi"]; current <=> Crm.ed-language; }
-            Field { label: "GSTIN"; caps: true; placeholder: "Businesses only"; text <=> Crm.ed-gstin; horizontal-stretch: 1; }
-            if App.is-owner && Crm.ed-lists.length <= 1: Field { label: "Most they may owe ₹"; help: Crm.ed-limit-help; input-type: InputType.decimal; text <=> Crm.ed-limit; width: 190px * Theme.scale; }
-        }
-        // With price lists, the limit and the list share a row of their own (owner only).
-        if App.is-owner && Crm.ed-lists.length > 1: HorizontalLayout {
-            spacing: Theme.s3;
-            alignment: start;
-            Field { label: "Most they may owe ₹"; help: Crm.ed-limit-help; input-type: InputType.decimal; text <=> Crm.ed-limit; width: 190px * Theme.scale; }
-            Select { label: "Price list"; options: Crm.ed-lists; current-index <=> Crm.ed-list; width: 280px * Theme.scale; }
-        }
-        Check { text: "Do not message (no reminders of any kind; call only)"; checked <=> Crm.ed-no-messages; }
         if Crm.ed-error != "": Banner { kind: "danger"; text: Crm.ed-error; }
         HorizontalLayout {
             spacing: Theme.s2;
@@ -426,16 +428,18 @@ export component CrmDialogs inherits Rectangle {
         title: "Reminder messages and days";
         dialog-width: 760px;
         close => { Crm.msg-open = false; }
-        Segmented { label: "Message"; options: ["Dues", "Ready", "Not collected", "Tomorrow", "Birthday", "Anniversary"]; current <=> Crm.msg-kind; changed => { Crm.msg-pick(); } }
-        Segmented { label: "Language"; options: ["English", "Kannada", "Hindi"]; current <=> Crm.msg-lang; changed => { Crm.msg-pick(); } }
-        TextArea { label: "Message"; text <=> Crm.msg-text; min-height: 110px; }
-        Muted { text: Crm.msg-note; }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            Field { label: "Dues: first after (days)"; input-type: InputType.number; text <=> Crm.d-after; }
-            Field { label: "Then every (days)"; input-type: InputType.number; text <=> Crm.d-every; }
-            Field { label: "At most (times)"; input-type: InputType.number; text <=> Crm.d-max; }
-            Field { label: "Not collected after (days)"; input-type: InputType.number; text <=> Crm.d-uncollected; }
+        DialogBody {
+            Segmented { label: "Message"; options: ["Dues", "Ready", "Not collected", "Tomorrow", "Birthday", "Anniversary"]; current <=> Crm.msg-kind; changed => { Crm.msg-pick(); } }
+            Segmented { label: "Language"; options: ["English", "Kannada", "Hindi"]; current <=> Crm.msg-lang; changed => { Crm.msg-pick(); } }
+            TextArea { label: "Message"; text <=> Crm.msg-text; min-height: 110px; }
+            Muted { text: Crm.msg-note; }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Field { label: "Dues: first after (days)"; input-type: InputType.number; text <=> Crm.d-after; }
+                Field { label: "Then every (days)"; input-type: InputType.number; text <=> Crm.d-every; }
+                Field { label: "At most (times)"; input-type: InputType.number; text <=> Crm.d-max; }
+                Field { label: "Not collected after (days)"; input-type: InputType.number; text <=> Crm.d-uncollected; }
+            }
         }
         if Crm.msg-error != "": Banner { kind: "danger"; text: Crm.msg-error; }
         HorizontalLayout {

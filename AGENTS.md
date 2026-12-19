@@ -48,7 +48,10 @@ not replace Windows/Linux packaging, VM, CI, and real-hardware validation.
   that starts at shop setup (also never the real data).
 - Before finishing a change: `cargo test --workspace` and
   `cargo run -p retail_app -- --selftest` must pass, and screens you touched
-  should be checked with `--demo --size 1366x768 --snapshot <page> <out.png>`.
+  should be checked with `--demo --size 1366x705 --snapshot <page> <out.png>`:
+  a 1366 × 768 screen leaves that much under Windows' taskbar and title bar. On a
+  Mac check windows with `SLINT_DEFAULT_FONT=/System/Library/Fonts/Geneva.ttf` too:
+  text on Windows is taller than the Mac's own.
 - Every business action lives in `crates/store` as one transaction with a
   balanced journal; screens never write tables. Tests must keep
   `books_balance()` true and `stock_reconciles()` equal.

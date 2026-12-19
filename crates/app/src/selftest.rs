@@ -548,6 +548,9 @@ fn brands_and_sections(c: &Shared, f: &mut Vec<String>) {
     p.set_rename_to("Bibba".into());
     p.invoke_rename_typed("Bibba".into());
     check(p.get_rename_action() == "Add anyway" && values(p.get_sug_rename()) == ["Biba"], "adding a look-alike asks for a second look", f);
+    p.invoke_rename_typed("biba".into());
+    check(p.get_sug_rename().row_count() == 0 && p.get_rename_effect().contains("already on your list"), "a name typed in full closes the list, so the note shows", f);
+    p.invoke_rename_typed("Bibba".into());
     p.invoke_save_rename();
     let bibba = row("Bibba");
     check(!p.get_rename_open() && bibba.as_ref().is_some_and(|r| r.a == "0" && r.sub == "Not used yet"), "the owner adds a brand in Lists", f);
@@ -5637,7 +5640,8 @@ fn sets_and_pairs(c: &Shared, f: &mut Vec<String>) {
     p.invoke_cb_use_suggested();
     p.set_cb_set_note("Pair the jacket colour to the kurti".into());
     let facts = p.get_cb_facts();
-    check(p.get_cb_has_set() && p.get_cb_size_lines() >= 1 && facts.row_data(0).is_some_and(|r| r.title.contains(first.as_str())) && p.get_cb_can_approve(), "a set takes one kurti's chosen size with any jacket", f);
+    let sizes = p.get_cb_parts().row_data(0).map_or(0, |part| part.lines.row_count());
+    check(p.get_cb_has_set() && sizes >= 1 && facts.row_data(0).is_some_and(|r| r.title.contains(first.as_str())) && p.get_cb_can_approve(), "a set takes one kurti's chosen size with any jacket", f);
     p.set_cb_name("Winter set".into());
     p.invoke_cb_approve();
     let rows = p.get_rows();

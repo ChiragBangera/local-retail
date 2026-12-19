@@ -2,7 +2,7 @@
 
 import { ScrollView, ListView, LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { TextBox, Button, IconButton, Field, Select, Segmented, Check, CheckChip, SuggestField, Suggestion, Banner, Pill, Muted, Icons, Icon, Divider, VDivider, Panel, EmptyState, TableHeader, Th, Td, Dialog, PageTitle, Nav } from "../components.slint";
+import { TextBox, Button, IconButton, Field, Select, Segmented, Check, CheckChip, SuggestField, Suggestion, Banner, Pill, Muted, Icons, Icon, Divider, VDivider, Panel, EmptyState, TableHeader, Th, Td, Dialog, DialogBody, PageTitle, Nav } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { Phones } from "phones.slint";
 import { Upi, WaitingStrip } from "upi.slint";
@@ -270,9 +270,13 @@ component CustomerBar inherits Rectangle {
                 Icon { source: Icons.user; colorize: Bill.has-customer ? Theme.on-accent : Theme.text-secondary; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
             }
             // Find the customer by mobile (or part of the name): as wide as a mobile number,
-            // its list wide enough for names.
+            // its list wide enough for names. Narrower on a small screen, so the amounts beside
+            // the bill are never pushed off its edge.
             if !Bill.has-customer: find := SuggestField {
-                width: 260px * Theme.scale;
+                horizontal-stretch: 1;
+                min-width: 130px * Theme.scale;
+                preferred-width: 260px * Theme.scale;
+                max-width: 260px * Theme.scale;
                 list-width: 440px * Theme.scale;
                 label: "Customer's mobile number  ·  F4";
                 placeholder: "Mobile number or name";
@@ -820,120 +824,124 @@ export component BillPage inherits Rectangle {
 
             // Checkout
             Rectangle {
-                width: 344px;
+                width: max(344px, 320px * Theme.scale);
                 background: Theme.surface;
                 if !Bill.finished: VerticalLayout {
                     padding: Theme.s5;
                     spacing: Theme.s3;
 
-                    VerticalLayout {
-                        spacing: 0;
-                        SummaryLine { label: Phones.online > 0 ? "Items · Phone linked" : "Items"; value: Bill.item-count; strong: true; }
-                        SummaryLine { label: "Price before discount"; value: Bill.gross; }
-                        SummaryLine { label: "Discount"; value: Bill.discount; }
-                        if Bill.charges-gst: SummaryLine { label: "Value before GST"; value: Bill.taxable; }
-                        if Bill.charges-gst && !Bill.inter-state: SummaryLine { label: "CGST"; value: Bill.cgst; }
-                        if Bill.charges-gst && !Bill.inter-state: SummaryLine { label: "SGST"; value: Bill.sgst; }
-                        if Bill.charges-gst && Bill.inter-state: SummaryLine { label: "IGST (other state)"; value: Bill.igst; }
-                        SummaryLine { label: "Round off"; value: Bill.round-off; }
-                    }
-                    if Bill.credit-applied != "" || Bill.paid-before != "": VerticalLayout {
-                        spacing: 0;
-                        Divider { }
-                        SummaryLine { label: "Bill total"; value: Bill.new-items-total; strong: true; }
-                        if Bill.credit-applied != "": SummaryLine { label: "Exchange credit"; value: Bill.credit-applied; }
-                        if Bill.paid-before != "": SummaryLine { label: "Paid before"; value: Bill.paid-before; }
-                    }
-                    if Bill.credit-left != "": Text { text: Bill.credit-left; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
-                    Rectangle {
-                        height: Theme.control-lg + Theme.s2;
-                        background: Theme.accent-soft;
-                        border-radius: Theme.radius;
-                        border-width: Theme.high-contrast ? Theme.border-width : 0px;
-                        border-color: Theme.border;
-                        HorizontalLayout {
-                            padding-left: Theme.s3;
-                            padding-right: Theme.s3;
-                            Text { text: "To pay"; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
-                            Text { text: Bill.total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; horizontal-alignment: right; vertical-alignment: center; }
+                    DialogBody {
+                        pad: Theme.s5;
+                        gap: Theme.s3;
+                        VerticalLayout {
+                            spacing: 0;
+                            SummaryLine { label: Phones.online > 0 ? "Items · Phone linked" : "Items"; value: Bill.item-count; strong: true; }
+                            SummaryLine { label: "Price before discount"; value: Bill.gross; }
+                            SummaryLine { label: "Discount"; value: Bill.discount; }
+                            if Bill.charges-gst: SummaryLine { label: "Value before GST"; value: Bill.taxable; }
+                            if Bill.charges-gst && !Bill.inter-state: SummaryLine { label: "CGST"; value: Bill.cgst; }
+                            if Bill.charges-gst && !Bill.inter-state: SummaryLine { label: "SGST"; value: Bill.sgst; }
+                            if Bill.charges-gst && Bill.inter-state: SummaryLine { label: "IGST (other state)"; value: Bill.igst; }
+                            SummaryLine { label: "Round off"; value: Bill.round-off; }
                         }
-                    }
+                        if Bill.credit-applied != "" || Bill.paid-before != "": VerticalLayout {
+                            spacing: 0;
+                            Divider { }
+                            SummaryLine { label: "Bill total"; value: Bill.new-items-total; strong: true; }
+                            if Bill.credit-applied != "": SummaryLine { label: "Exchange credit"; value: Bill.credit-applied; }
+                            if Bill.paid-before != "": SummaryLine { label: "Paid before"; value: Bill.paid-before; }
+                        }
+                        if Bill.credit-left != "": Text { text: Bill.credit-left; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
+                        Rectangle {
+                            height: Theme.control-lg + Theme.s2;
+                            background: Theme.accent-soft;
+                            border-radius: Theme.radius;
+                            border-width: Theme.high-contrast ? Theme.border-width : 0px;
+                            border-color: Theme.border;
+                            HorizontalLayout {
+                                padding-left: Theme.s3;
+                                padding-right: Theme.s3;
+                                Text { text: "To pay"; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+                                Text { text: Bill.total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; horizontal-alignment: right; vertical-alignment: center; }
+                            }
+                        }
 
-                    if !Bill.discount-open && Bill.exchanges.length == 0: Button {
-                        text: "Discount on whole bill";
-                        kind: "subtle";
-                        enabled: Bill.rows.length > 0;
-                        clicked => { Bill.discount-open = true; }
-                    }
-                    if Bill.discount-open: VerticalLayout {
-                        spacing: Theme.s2;
-                        if App.discount-note != "" && Bill.message == "": Muted { text: App.discount-note; }
-                        HorizontalLayout {
+                        if !Bill.discount-open && Bill.exchanges.length == 0: Button {
+                            text: "Discount on whole bill";
+                            kind: "subtle";
+                            enabled: Bill.rows.length > 0;
+                            clicked => { Bill.discount-open = true; }
+                        }
+                        if Bill.discount-open: VerticalLayout {
                             spacing: Theme.s2;
-                            // It counts as it is typed: no Apply button (the user, 2026-12-07).
-                            Field {
-                                label: "Bill discount";
-                                placeholder: "₹ or %";
-                                text <=> Bill.bill-discount;
-                                enter-stays: true;
-                                edited => { Bill.typing-bill-discount(); }
-                                accepted => { Bill.apply-discount(); }
-                                changed has-focus => {
-                                    if (!self.has-focus) {
-                                        Bill.check-bill-discount();
+                            if App.discount-note != "" && Bill.message == "": Muted { text: App.discount-note; }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                // It counts as it is typed: no Apply button (the user, 2026-12-07).
+                                Field {
+                                    label: "Bill discount";
+                                    placeholder: "₹ or %";
+                                    text <=> Bill.bill-discount;
+                                    enter-stays: true;
+                                    edited => { Bill.typing-bill-discount(); }
+                                    accepted => { Bill.apply-discount(); }
+                                    changed has-focus => {
+                                        if (!self.has-focus) {
+                                            Bill.check-bill-discount();
+                                        }
                                     }
                                 }
+                                Select { label: "Reason"; options: Bill.reasons; current-index <=> Bill.reason-index; selected => { Bill.typing-bill-discount(); } }
                             }
-                            Select { label: "Reason"; options: Bill.reasons; current-index <=> Bill.reason-index; selected => { Bill.typing-bill-discount(); } }
+                            HorizontalLayout {
+                                alignment: end;
+                                Button { text: "Remove"; kind: "subtle"; clicked => { Bill.bill-discount = ""; Bill.typing-bill-discount(); Bill.discount-open = false; } }
+                            }
                         }
-                        HorizontalLayout {
-                            alignment: end;
-                            Button { text: "Remove"; kind: "subtle"; clicked => { Bill.bill-discount = ""; Bill.typing-bill-discount(); Bill.discount-open = false; } }
-                        }
-                    }
 
-                    Segmented {
-                        label: "Payment";
-                        options: ["Cash", "UPI", "Card", "Split / later"];
-                        current <=> Bill.pay-mode;
-                        changed => { Bill.payment-changed(); }
-                    }
-                    if Bill.pay-mode == 0: Field {
-                        label: "Cash received (optional)";
-                        placeholder: "Exact amount if empty";
-                        input-type: InputType.decimal;
-                        text <=> Bill.cash-given;
-                        // Enter: on to Finish bill, and Enter again finishes it (Nav).
-                        nav-name: "bill-cash";
-                        nav-next: "bill-finish";
-                        nav-down: "bill-finish";
-                        nav-up: Bill.rows.length > 0 ? "bill-qty-" + (Bill.rows.length - 1) : "bill-scan";
-                        edited => { Bill.cash-changed(); }
-                    }
-                    if Bill.pay-mode == 3: VerticalLayout {
-                        spacing: Theme.s2;
-                        HorizontalLayout {
+                        Segmented {
+                            label: "Payment";
+                            options: ["Cash", "UPI", "Card", "Split / later"];
+                            current <=> Bill.pay-mode;
+                            changed => { Bill.payment-changed(); }
+                        }
+                        if Bill.pay-mode == 0: Field {
+                            label: "Cash received (optional)";
+                            placeholder: "Exact amount if empty";
+                            input-type: InputType.decimal;
+                            text <=> Bill.cash-given;
+                            // Enter: on to Finish bill, and Enter again finishes it (Nav).
+                            nav-name: "bill-cash";
+                            nav-next: "bill-finish";
+                            nav-down: "bill-finish";
+                            nav-up: Bill.rows.length > 0 ? "bill-qty-" + (Bill.rows.length - 1) : "bill-scan";
+                            edited => { Bill.cash-changed(); }
+                        }
+                        if Bill.pay-mode == 3: VerticalLayout {
                             spacing: Theme.s2;
-                            Field { label: "Cash"; input-type: InputType.decimal; text <=> Bill.split-cash; edited => { Bill.payment-changed(); } }
-                            Field { label: "UPI"; input-type: InputType.decimal; text <=> Bill.split-upi; edited => { Bill.payment-changed(); } }
-                            Field { label: "Card"; input-type: InputType.decimal; text <=> Bill.split-card; edited => { Bill.payment-changed(); } }
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                Field { label: "Cash"; horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; input-type: InputType.decimal; text <=> Bill.split-cash; edited => { Bill.payment-changed(); } }
+                                Field { label: "UPI"; horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; input-type: InputType.decimal; text <=> Bill.split-upi; edited => { Bill.payment-changed(); } }
+                                Field { label: "Card"; horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; input-type: InputType.decimal; text <=> Bill.split-card; edited => { Bill.payment-changed(); } }
+                            }
                         }
-                    }
-                    if Bill.upi-part && Bill.upi-ready && Bill.upi-choices.length > 1: Select {
-                        label: "UPI to";
-                        options: Bill.upi-choices;
-                        current-index <=> Bill.upi-index;
-                        selected(i) => { Bill.payment-changed(); }
-                    }
-                    if Bill.upi-part && Bill.upi-ready: HorizontalLayout {
-                        spacing: Theme.s2;
-                        Button { text: "Show QR"; kind: "subtle"; has-icon: true; icon: Icons.qr; enabled: Bill.can-finish; clicked => { root.finish-or-ask("show-qr"); } }
-                        Button { text: "Print with QR"; has-icon: true; icon: Icons.printer; enabled: Bill.can-finish; horizontal-stretch: 1; clicked => { root.finish-or-ask("print-qr"); } }
-                    }
-                    if Bill.change-text != "": Pill { text: Bill.change-text; kind: "info"; }
-                    if Bill.due-text != "": Pill { text: Bill.due-text; kind: "warning"; }
+                        if Bill.upi-part && Bill.upi-ready && Bill.upi-choices.length > 1: Select {
+                            label: "UPI to";
+                            options: Bill.upi-choices;
+                            current-index <=> Bill.upi-index;
+                            selected(i) => { Bill.payment-changed(); }
+                        }
+                        if Bill.upi-part && Bill.upi-ready: HorizontalLayout {
+                            spacing: Theme.s2;
+                            Button { text: "Show QR"; kind: "subtle"; has-icon: true; icon: Icons.qr; enabled: Bill.can-finish; clicked => { root.finish-or-ask("show-qr"); } }
+                            Button { text: "Print with QR"; has-icon: true; icon: Icons.printer; enabled: Bill.can-finish; horizontal-stretch: 1; clicked => { root.finish-or-ask("print-qr"); } }
+                        }
+                        if Bill.change-text != "": Pill { text: Bill.change-text; kind: "info"; }
+                        if Bill.due-text != "": Pill { text: Bill.due-text; kind: "warning"; }
 
-                    Rectangle { vertical-stretch: 1; }
+                        Rectangle { vertical-stretch: 1; }
+                    }
 
                     Button {
                         // With UPI, finishing means the money was seen on the shop's phone.
@@ -953,25 +961,28 @@ export component BillPage inherits Rectangle {
                     padding: Theme.s5;
                     spacing: Theme.s4;
                     alignment: start;
-                    HorizontalLayout {
-                        spacing: Theme.s2;
-                        Icon { source: Icons.circle-check; width: 28px; height: 28px; colorize: Theme.success; }
-                        Text { text: "Bill saved"; font-size: Theme.fs-section; font-weight: 600; color: Theme.success; vertical-alignment: center; }
+                    DialogBody {
+                        pad: Theme.s5;
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            Icon { source: Icons.circle-check; width: 28px; height: 28px; colorize: Theme.success; }
+                            Text { text: "Bill saved"; font-size: Theme.fs-section; font-weight: 600; color: Theme.success; vertical-alignment: center; }
+                        }
+                        Text { text: Bill.done-number; font-size: Theme.fs-body; color: Theme.text-secondary; }
+                        Text { text: Bill.done-total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; }
+                        if Bill.done-change != "": Banner { kind: "info"; title: Bill.done-change; }
+                        if Bill.done-due != "": Banner { kind: "warning"; title: Bill.done-due; text: "Added to the customer's dues."; }
+                        if Bill.done-waiting != "": Banner { kind: "warning"; title: Bill.done-waiting; text: "Check the shop's phone, not the customer's."; }
+                        if Bill.done-waiting != "": HorizontalLayout {
+                            spacing: Theme.s2;
+                            Button { text: "Not paid"; kind: "subtle"; horizontal-stretch: 1; clicked => { Upi.not-paid(Bill.done-wait-id); } }
+                            Button { text: "Money received"; kind: "primary"; horizontal-stretch: 1; clicked => { Upi.received(Bill.done-wait-id); } }
+                        }
+                        Divider { }
+                        Button { text: "Print receipt (thermal)"; has-icon: true; icon: Icons.printer; large: true; clicked => { Bill.print("thermal"); } }
+                        Button { text: "Print A4 bill"; has-icon: true; icon: Icons.file; clicked => { Bill.print("a4"); } }
+                        Button { text: "Save PDF to share"; has-icon: true; icon: Icons.message; clicked => { Bill.share(); } }
                     }
-                    Text { text: Bill.done-number; font-size: Theme.fs-body; color: Theme.text-secondary; }
-                    Text { text: Bill.done-total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; }
-                    if Bill.done-change != "": Banner { kind: "info"; title: Bill.done-change; }
-                    if Bill.done-due != "": Banner { kind: "warning"; title: Bill.done-due; text: "Added to the customer's dues."; }
-                    if Bill.done-waiting != "": Banner { kind: "warning"; title: Bill.done-waiting; text: "Check the shop's phone, not the customer's."; }
-                    if Bill.done-waiting != "": HorizontalLayout {
-                        spacing: Theme.s2;
-                        Button { text: "Not paid"; kind: "subtle"; horizontal-stretch: 1; clicked => { Upi.not-paid(Bill.done-wait-id); } }
-                        Button { text: "Money received"; kind: "primary"; horizontal-stretch: 1; clicked => { Upi.received(Bill.done-wait-id); } }
-                    }
-                    Divider { }
-                    Button { text: "Print receipt (thermal)"; has-icon: true; icon: Icons.printer; large: true; clicked => { Bill.print("thermal"); } }
-                    Button { text: "Print A4 bill"; has-icon: true; icon: Icons.file; clicked => { Bill.print("a4"); } }
-                    Button { text: "Save PDF to share"; has-icon: true; icon: Icons.message; clicked => { Bill.share(); } }
                     Rectangle { height: Theme.s4; }
                     Button {
                         text: "Start next bill";

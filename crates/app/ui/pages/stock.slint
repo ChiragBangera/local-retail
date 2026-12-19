@@ -2,7 +2,7 @@
 
 import { ScrollView, ListView, LineEdit, CheckBox } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { Nav, TextBox, FieldLabel, DateField, Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, ResultsBox, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, CountButton, RowButton, ListCheck } from "../components.slint";
+import { Nav, TextBox, FieldLabel, DateField, Button, IconButton, Field, Select, SearchSelect, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, ResultsBox, EmptyState, Th, Td, Dialog, DialogBody, PageTitle, SectionTitle, CountButton, RowButton, ListCheck } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { SearchRow } from "bill.slint";
 
@@ -329,98 +329,102 @@ export component VendorBillDialog inherits Dialog {
     title: Stock.vb-title;
     dialog-width: 820px;
     close => { Stock.vb-open = false; Stock.vb-confirm = -1; }
-    Muted { text: Stock.vb-summary; }
-    if !Stock.vb-expense && Stock.vb-posted && Stock.vb-can-change: HorizontalLayout {
-        spacing: Theme.s2;
-        Field { label: "Their bill no."; placeholder: "As on the vendor's bill"; text <=> Stock.vb-number; width: 260px; proper: false; }
-        VerticalLayout { alignment: end; Button { text: "Save number"; enter-stop: true; clicked => { Stock.vb-save-number(); } } }
-        Rectangle { horizontal-stretch: 1; }
-        VerticalLayout { alignment: end; Button { text: "Edit this bill…"; has-icon: true; icon: Icons.pencil; clicked => { Stock.vb-reopen-ask = true; } } }
-    }
-    if Stock.vb-reopen-ask: Banner {
-        kind: "warning";
-        title: "Open this bill again to correct it?";
-        text: "Its pieces come out of stock and what the shop owes the vendor goes back, until you add it to stock again. Correct the bill, then press Add to stock. Not possible once some of its pieces are sold.";
-    }
-    if Stock.vb-reopen-ask: HorizontalLayout {
-        alignment: end;
-        spacing: Theme.s2;
-        Button { text: "Keep it as it is"; kind: "subtle"; clicked => { Stock.vb-reopen-ask = false; } }
-        Button { text: "Open it to edit"; kind: "primary"; clicked => { Stock.vb-reopen(); } }
-    }
-    if !Stock.vb-expense: Panel {
-        height: min(Stock.vb-lines.length * 52px + 36px, 3 * 52px + 36px);
-        VerticalLayout {
-            HorizontalLayout {
-                padding-left: Theme.s3;
-                padding-right: Theme.s3;
-                height: 34px;
-                spacing: Theme.s3;
-                Th { text: "Item"; horizontal-stretch: 1; }
-                Th { text: "Quantity"; width: 80px; horizontal-alignment: right; }
-                Th { text: "Cost price before GST"; width: 160px; horizontal-alignment: right; }
-                Th { text: "GST"; width: 50px; horizontal-alignment: right; }
-                Th { text: "Line total"; width: 120px; horizontal-alignment: right; }
-            }
-            Divider { }
-            ScrollView {
-                VerticalLayout {
-                    for l in Stock.vb-lines: HorizontalLayout {
-                        padding-left: Theme.s3;
-                        padding-right: Theme.s3;
-                        spacing: Theme.s3;
-                        height: 52px;
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            Td { text: l.title; font-weight: 600; }
-                            Text { text: l.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+    DialogBody {
+        Muted { text: Stock.vb-summary; }
+        if !Stock.vb-expense && Stock.vb-posted && Stock.vb-can-change: HorizontalLayout {
+            spacing: Theme.s2;
+            Field { label: "Their bill no."; placeholder: "As on the vendor's bill"; text <=> Stock.vb-number; width: 260px; proper: false; }
+            VerticalLayout { alignment: end; Button { text: "Save number"; enter-stop: true; clicked => { Stock.vb-save-number(); } } }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout { alignment: end; Button { text: "Edit this bill…"; has-icon: true; icon: Icons.pencil; clicked => { Stock.vb-reopen-ask = true; } } }
+        }
+        if Stock.vb-reopen-ask: Banner {
+            kind: "warning";
+            title: "Open this bill again to correct it?";
+            text: "Its pieces come out of stock and what the shop owes the vendor goes back, until you add it to stock again. Correct the bill, then press Add to stock. Not possible once some of its pieces are sold.";
+        }
+        if Stock.vb-reopen-ask: HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            Button { text: "Keep it as it is"; kind: "subtle"; clicked => { Stock.vb-reopen-ask = false; } }
+            Button { text: "Open it to edit"; kind: "primary"; clicked => { Stock.vb-reopen(); } }
+        }
+        if !Stock.vb-expense: Panel {
+            vertical-stretch: 1;
+            min-height: min(Stock.vb-lines.length, 2) * 52px + 36px;
+            preferred-height: min(Stock.vb-lines.length, 3) * 52px + 36px;
+            VerticalLayout {
+                HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    height: 34px;
+                    spacing: Theme.s3;
+                    Th { text: "Item"; horizontal-stretch: 1; }
+                    Th { text: "Quantity"; width: 80px; horizontal-alignment: right; }
+                    Th { text: "Cost price before GST"; width: 160px; horizontal-alignment: right; }
+                    Th { text: "GST"; width: 50px; horizontal-alignment: right; }
+                    Th { text: "Line total"; width: 120px; horizontal-alignment: right; }
+                }
+                Divider { }
+                ScrollView {
+                    VerticalLayout {
+                        for l in Stock.vb-lines: HorizontalLayout {
+                            padding-left: Theme.s3;
+                            padding-right: Theme.s3;
+                            spacing: Theme.s3;
+                            height: 52px;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Td { text: l.title; font-weight: 600; }
+                                Text { text: l.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                            }
+                            Td { text: l.a; width: 80px; horizontal-alignment: right; }
+                            VerticalLayout {
+                                width: 160px;
+                                alignment: center;
+                                Td { text: l.b; horizontal-alignment: right; }
+                                if l.d != "": Text { text: l.d; font-size: Theme.fs-small; color: Theme.text-secondary; horizontal-alignment: right; overflow: elide; }
+                            }
+                            Td { text: l.tag; width: 50px; horizontal-alignment: right; }
+                            Td { text: l.c; width: 120px; horizontal-alignment: right; font-weight: 600; }
                         }
-                        Td { text: l.a; width: 80px; horizontal-alignment: right; }
-                        VerticalLayout {
-                            width: 160px;
-                            alignment: center;
-                            Td { text: l.b; horizontal-alignment: right; }
-                            if l.d != "": Text { text: l.d; font-size: Theme.fs-small; color: Theme.text-secondary; horizontal-alignment: right; overflow: elide; }
-                        }
-                        Td { text: l.tag; width: 50px; horizontal-alignment: right; }
-                        Td { text: l.c; width: 120px; horizontal-alignment: right; font-weight: 600; }
                     }
                 }
             }
         }
-    }
-    if !Stock.vb-expense: Text { text: Stock.vb-totals; font-size: Theme.fs-table; font-weight: 600; color: Theme.text-primary; horizontal-alignment: right; wrap: word-wrap; }
-    HorizontalLayout {
-        spacing: Theme.s3;
-        SectionTitle { text: Stock.vb-expense ? "Photo or PDF of the receipt" : "Photo or PDF of their bill"; vertical-alignment: center; horizontal-stretch: 1; }
-        if Stock.vb-can-change: Button { text: "Attach photo or PDF…"; has-icon: true; icon: Icons.paperclip; clicked => { Stock.vb-attach(); } }
-    }
-    if Stock.vb-files.length == 0: Muted {
-        text: Stock.vb-expense
-            ? (Stock.vb-can-change ? "None kept yet. Attach a photo or PDF of the receipt so you and the accountant can see it again." : "No receipt was kept with this expense.")
-            : Stock.vb-can-change ? "None kept yet. Attach a photo or PDF of the vendor's bill so you and the accountant can see it again."
-            : "No photo or PDF was kept with this bill.";
-    }
-    if Stock.vb-files.length > 0: ScrollView {
-        height: min(Stock.vb-files.length * 57px, 3 * 57px);
-        VerticalLayout {
-            for f in Stock.vb-files: Rectangle {
-                height: 56px;
-                HorizontalLayout {
-                    spacing: Theme.s3;
-                    VerticalLayout { alignment: center; FileSign { file: f; side: 44px; } }
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 1;
-                        Td { text: f.name; font-weight: 600; }
-                        Text { text: f.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+        if !Stock.vb-expense: Text { text: Stock.vb-totals; font-size: Theme.fs-table; font-weight: 600; color: Theme.text-primary; horizontal-alignment: right; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            SectionTitle { text: Stock.vb-expense ? "Photo or PDF of the receipt" : "Photo or PDF of their bill"; vertical-alignment: center; horizontal-stretch: 1; }
+            if Stock.vb-can-change: Button { text: "Attach photo or PDF…"; has-icon: true; icon: Icons.paperclip; clicked => { Stock.vb-attach(); } }
+        }
+        if Stock.vb-files.length == 0: Muted {
+            text: Stock.vb-expense
+                ? (Stock.vb-can-change ? "None kept yet. Attach a photo or PDF of the receipt so you and the accountant can see it again." : "No receipt was kept with this expense.")
+                : Stock.vb-can-change ? "None kept yet. Attach a photo or PDF of the vendor's bill so you and the accountant can see it again."
+                : "No photo or PDF was kept with this bill.";
+        }
+        if Stock.vb-files.length > 0: ScrollView {
+            height: min(Stock.vb-files.length * 57px, 3 * 57px);
+            VerticalLayout {
+                for f in Stock.vb-files: Rectangle {
+                    height: 56px;
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        VerticalLayout { alignment: center; FileSign { file: f; side: 44px; } }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Td { text: f.name; font-weight: 600; }
+                            Text { text: f.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                        }
+                        VerticalLayout { alignment: center; Button { text: "Open"; has-icon: true; icon: f.photo ? Icons.image : Icons.file; clicked => { Stock.vb-open-file(f.id); } } }
+                        VerticalLayout { alignment: center; Button { text: "Save a copy…"; kind: "subtle"; has-icon: true; icon: Icons.save; clicked => { Stock.vb-save-copy(f.id); } } }
+                        if Stock.vb-can-change: VerticalLayout { alignment: center; IconButton { icon: Icons.trash; label: "Remove " + f.name + (Stock.vb-expense ? " from this expense" : " from this bill"); clicked => { Stock.vb-remove(f.id); } } }
                     }
-                    VerticalLayout { alignment: center; Button { text: "Open"; has-icon: true; icon: f.photo ? Icons.image : Icons.file; clicked => { Stock.vb-open-file(f.id); } } }
-                    VerticalLayout { alignment: center; Button { text: "Save a copy…"; kind: "subtle"; has-icon: true; icon: Icons.save; clicked => { Stock.vb-save-copy(f.id); } } }
-                    if Stock.vb-can-change: VerticalLayout { alignment: center; IconButton { icon: Icons.trash; label: "Remove " + f.name + (Stock.vb-expense ? " from this expense" : " from this bill"); clicked => { Stock.vb-remove(f.id); } } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
                 }
-                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
             }
         }
     }
@@ -1062,9 +1066,15 @@ export component StockEditPage inherits Rectangle {
     // The bill discount, the round off, the totals, and the two buttons on one row: with the
     // boxes' names beside them where there is room, above them where there is less, and the
     // buttons on a row of their own where even that is too wide (2026-12-13).
+    // Worked out from how wide its words are here: Windows draws them wider than a Mac.
+    foot-names := FieldLabel { visible: false; text: "Bill discount" + "Round off ₹"; }
+    foot-totals := Text { visible: false; text: "Total quantity " + Stock.pieces + "Bill total " + Stock.total; font-size: Theme.fs-section; font-weight: 700; }
+    foot-actions := Text { visible: false; text: "Save draft" + "Check and add to stock"; font-size: Theme.fs-body; font-weight: 600; }
+    // And its two boxes, the buttons' icons and padding, and the gaps.
+    property <length> foot-width: foot-totals.preferred-width + foot-actions.preferred-width + 2 * (104px + 18px) * Theme.scale + 160px;
     property <length> foot-room: root.width - 2 * Theme.s5;
-    property <bool> foot-inline: self.foot-room >= 1090px * Theme.scale;
-    property <bool> foot-one-row: self.foot-room >= 920px * Theme.scale;
+    property <bool> foot-one-row: self.foot-room >= self.foot-width;
+    property <bool> foot-inline: self.foot-room >= self.foot-width + foot-names.preferred-width + 2 * Theme.s2;
     function check() {
         if (Stock.supplier-no == "") {
             Stock.supplier-no-missing = true;
@@ -1293,13 +1303,15 @@ export component StockEditPage inherits Rectangle {
     if Stock.vendor-open: Dialog {
         title: "New vendor";
         close => { Stock.vendor-open = false; }
-        Field { label: "Vendor name"; caps: true; text <=> Stock.v-name; init => { self.focus-input(); } edited => { Stock.v-warn = ""; Stock.v-error = ""; Stock.v-same-id = -1; } }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            Field { label: "Phone"; text <=> Stock.v-phone; }
-            Field { label: "GSTIN (if registered)"; caps: true; text <=> Stock.v-gstin; edited => { Stock.v-error = ""; Stock.v-same-id = -1; } }
+        DialogBody {
+            Field { label: "Vendor name"; caps: true; text <=> Stock.v-name; init => { self.focus-input(); } edited => { Stock.v-warn = ""; Stock.v-error = ""; Stock.v-same-id = -1; } }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                Field { label: "Phone"; text <=> Stock.v-phone; }
+                Field { label: "GSTIN (if registered)"; caps: true; text <=> Stock.v-gstin; edited => { Stock.v-error = ""; Stock.v-same-id = -1; } }
+            }
+            SearchSelect { opens-up: true; list-rows: 4; z: self.open ? 100 : 0; nav-name: "v-state"; label: "Vendor's state"; options: Stock.states; current-index <=> Stock.v-state; help: "Decides whether their bill has CGST + SGST or IGST. Filled in from the GSTIN if you enter one."; }
         }
-        SearchSelect { opens-up: true; z: self.open ? 100 : 0; nav-name: "v-state"; label: "Vendor's state"; options: Stock.states; current-index <=> Stock.v-state; help: "Decides whether their bill has CGST + SGST or IGST. Filled in from the GSTIN if you enter one."; }
         if Stock.v-error != "": Banner { kind: "danger"; text: Stock.v-error; }
         if Stock.v-error == "" && Stock.v-warn != "": Banner { kind: "warning"; text: Stock.v-warn; }
         // The vendor already in the shop, to use instead: the way on when the one typed repeats
@@ -1421,8 +1433,9 @@ export component StockEditPage inherits Rectangle {
         if Stock.pc-error == "" && Stock.pc-note != "": Banner { kind: "success"; text: Stock.pc-note; }
         Text { text: Stock.pc-count + " scanned"; font-size: Theme.fs-small; color: Theme.text-secondary; }
         ScrollView {
-            min-height: min(Stock.pc-slots.length * 44px, 300px);
-            max-height: 300px;
+            vertical-stretch: 1;
+            min-height: min(Stock.pc-slots.length * 44px, 132px);
+            preferred-height: min(Stock.pc-slots.length * 44px, 300px);
             VerticalLayout {
                 spacing: 4px;
                 for code[k] in Stock.pc-slots: HorizontalLayout {
@@ -1445,10 +1458,12 @@ export component StockEditPage inherits Rectangle {
         title: "Add this bill to stock?";
         dialog-width: 540px;
         close => { Stock.review-open = false; }
-        Text { text: Stock.review-text; wrap: word-wrap; font-size: Theme.fs-body; color: Theme.text-primary; }
-        Segmented { label: "Paid to the vendor now?"; options: ["Not yet", "Cash", "UPI", "Bank"]; current <=> Stock.pay-mode; }
-        if Stock.pay-mode > 0: Field { label: "Amount paid now ₹"; input-type: InputType.decimal; text <=> Stock.pay-amount; }
-        Banner { kind: "info"; text: "A posted bill cannot be edited. Mistakes are fixed with a purchase return, so the history stays honest."; }
+        DialogBody {
+            Text { text: Stock.review-text; wrap: word-wrap; font-size: Theme.fs-body; color: Theme.text-primary; }
+            Segmented { label: "Paid to the vendor now?"; options: ["Not yet", "Cash", "UPI", "Bank"]; current <=> Stock.pay-mode; }
+            if Stock.pay-mode > 0: Field { label: "Amount paid now ₹"; input-type: InputType.decimal; text <=> Stock.pay-amount; }
+            Banner { kind: "info"; text: "A posted bill cannot be edited. Mistakes are fixed with a purchase return, so the history stays honest."; }
+        }
         HorizontalLayout {
             alignment: end;
             spacing: Theme.s2;

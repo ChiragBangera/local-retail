@@ -134,7 +134,6 @@ pub fn refresh(ctx: &Shared) {
 fn show(ctx: &Shared) {
     let ui = ctx.ui();
     let p = ui.global::<Promo>();
-    let mut lines_total = 0;
     let (rows, parts, ideas, has_set) = PLAN.with(|x| {
         let x = x.borrow();
         let rows: Vec<ComboPartRow> = x
@@ -150,7 +149,6 @@ fn show(ctx: &Shared) {
                         lines.push(SizeLine { ticks: fmt::model(chunk.to_vec()) });
                     }
                 }
-                lines_total += lines.len() as i32;
                 ComboPartRow {
                     kind: PartKind::OFFERED.iter().position(|a| *a == part.kind).unwrap_or(0) as i32,
                     value: at,
@@ -162,7 +160,6 @@ fn show(ctx: &Shared) {
         (rows, chosen(ctx, &x), x.ideas.clone(), x.parts.iter().any(|p| p.kind == PartKind::Pieces))
     });
     p.set_cb_parts(fmt::model(rows));
-    p.set_cb_size_lines(lines_total);
     p.set_cb_has_set(has_set);
     p.set_cb_pairs(fmt::model(pair_rows(ctx).into_iter().take(3).collect()));
     p.set_cb_ideas(fmt::model(

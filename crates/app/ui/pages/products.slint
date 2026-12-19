@@ -2,7 +2,7 @@
 
 import { ScrollView, ListView, LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { TextBox, Button, IconButton, Field, SuggestField, ChipsField, Suggestion, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, TableHeader, Th, Td, Dialog, PageTitle, SectionTitle, FieldLabel, Check, CountButton, RowButton, Nav } from "../components.slint";
+import { TextBox, Button, IconButton, Field, SuggestField, ChipsField, Suggestion, Select, Segmented, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, TableHeader, Th, Td, Dialog, DialogBody, PageTitle, SectionTitle, FieldLabel, Check, CountButton, RowButton, Nav } from "../components.slint";
 import { App, ListRow } from "../state.slint";
 import { ListTable } from "people.slint";
 
@@ -404,10 +404,8 @@ export component ImportDialog inherits Dialog {
     title: Products.import-title;
     dialog-width: 600px;
     close => { Products.import-open = false; }
-    // The text wraps to the dialog's width and scrolls when it is long.
-    sv := ScrollView {
-        height: min(txt.preferred-height + 4px, 380px);
-        txt := Text { width: sv.visible-width; text: Products.import-text; wrap: word-wrap; font-size: Theme.fs-table; color: Theme.text-primary; }
+    DialogBody {
+        Text { text: Products.import-text; wrap: word-wrap; font-size: Theme.fs-table; color: Theme.text-primary; }
     }
     HorizontalLayout {
         alignment: end;
@@ -449,7 +447,7 @@ export component ItemSettingsDialog inherits Dialog {
 
 export component DetailsDialog inherits Dialog {
     title: Products.rename-open ? Products.rename-title : "Your lists";
-    dialog-width: 760px;
+    dialog-width: 800px;
     close => {
         if (Products.rename-open) {
             Products.rename-open = false;
@@ -490,7 +488,9 @@ export component DetailsDialog inherits Dialog {
     }
     if !Products.rename-open: Muted { text: Products.details-summary; }
     if !Products.rename-open: ListTable {
-        height: min(420px, root.height - 300px);
+        vertical-stretch: 1;
+        min-height: 160px;
+        preferred-height: 420px;
         rows: Products.details-rows;
         h-title: Products.details-name;
         h-a: "Products";
@@ -503,20 +503,27 @@ export component DetailsDialog inherits Dialog {
         empty-title: "None yet";
         empty-text: "Add the values products can pick, then pick them when adding a product.";
     }
-    if Products.rename-open: SuggestField {
-        label: "Name";
-        has-list: false;
-        // Capitals as typed, as the list writes them (models, sizes, colours in capitals).
-        caps: Products.rename-casing == "caps";
-        proper: Products.rename-casing == "proper";
-        text <=> Products.rename-to;
-        enter-stays: true;
-        suggestions: Products.sug-rename;
-        edited(t) => { Products.rename-typed(t); }
-        accepted => { Products.save-rename(); }
-        init => { self.focus-input(); }
+    if Products.rename-open: VerticalLayout {
+        spacing: Theme.s4;
+        name := SuggestField {
+            label: "Name";
+            has-list: false;
+            z: self.open ? 100 : 0;
+            list-rows: 3;
+            // Capitals as typed, as the list writes them (models, sizes, colours in capitals).
+            caps: Products.rename-casing == "caps";
+            proper: Products.rename-casing == "proper";
+            text <=> Products.rename-to;
+            enter-stays: true;
+            suggestions: Products.sug-rename;
+            edited(t) => { Products.rename-typed(t); }
+            accepted => { Products.save-rename(); }
+            init => { self.focus-input(); }
+        }
+        // Room for the three rows of the list, which takes the note's place while it is open
+        // and never covers the buttons.
+        Muted { text: Products.rename-effect; min-height: 100px; visible: !name.open; }
     }
-    if Products.rename-open: Muted { text: Products.rename-effect; }
     if Products.dialog-error != "": Banner { kind: "danger"; text: Products.dialog-error; }
     HorizontalLayout {
         alignment: end;
@@ -845,8 +852,9 @@ export component ProductNewPage inherits Rectangle {
         Muted { text: "Scanning any of these sells this size. The first is its own code, printed on its tags. Take off one scanned by mistake; no past bill changes."; wrap: word-wrap; }
         if Products.bc-error != "": Banner { kind: "danger"; text: Products.bc-error; }
         ScrollView {
-            min-height: min(Products.bc-codes.length * 44px, 320px);
-            max-height: 320px;
+            vertical-stretch: 1;
+            min-height: min(Products.bc-codes.length * 44px, 132px);
+            preferred-height: min(Products.bc-codes.length * 44px, 320px);
             VerticalLayout {
                 spacing: 4px;
                 for code[k] in Products.bc-codes: HorizontalLayout {
@@ -955,7 +963,9 @@ export component ProductDetailPage inherits Rectangle {
         }
         if Products.history-view == 1: Muted { text: Products.cost-summary; }
         if Products.history-view == 1: ListTable {
-            height: min(440px, root.height - 260px);
+            vertical-stretch: 1;
+            min-height: 160px;
+            preferred-height: 440px;
             rows: Products.cost-rows;
             h-title: "Vendor";
             h-a: "Qty";
@@ -967,7 +977,9 @@ export component ProductDetailPage inherits Rectangle {
         }
         if Products.history-view == 0: Muted { text: Products.history-summary; }
         if Products.history-view == 0: ListTable {
-            height: min(440px, root.height - 260px);
+            vertical-stretch: 1;
+            min-height: 160px;
+            preferred-height: 440px;
             rows: Products.history-rows;
             h-title: "What happened";
             h-a: "In / out";
