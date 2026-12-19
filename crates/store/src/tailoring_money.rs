@@ -12,13 +12,12 @@
 //! account" and the shop's book as "Money held for tailoring", one entry in each.
 
 use retail_domain::Paise;
-use retail_domain::accounting::{AccountKind, Journal, PaymentMode, acct};
+use retail_domain::accounting::{Journal, PaymentMode, acct};
 use rusqlite::{Connection, OptionalExtension, params};
 use time::Date;
 
 use crate::clock::{fmt_date, now_string, today};
 use crate::posting::{TAILORING_BOOK, audit, post_journal, post_journal_in};
-use crate::reports::{ProfitLoss, StatementLine};
 use crate::sales::InvoiceSummary;
 use crate::setup::{User, require_owner};
 use crate::{Store, StoreResult, invalid};
@@ -55,8 +54,9 @@ pub struct TailoringMoney {
     /// Stitching bills made (delivered orders) and their total.
     pub bills: i64,
     pub billed: Paise,
-    /// Orders booked in the period.
+    /// Orders booked in the period, and what they come to.
     pub orders: i64,
+    pub booked: Paise,
     /// Balances now (not only this period).
     pub cash_in_hand: Paise,
     /// Tailoring's money in the shop's UPI or bank account (negative: the shop paid more for
@@ -77,16 +77,43 @@ pub struct StitchingBill {
     pub due_left: Paise,
 }
 
-/// A stitching bill not yet fully paid.
+/// When a customer paid money on a stitching order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaidFor {
+    /// Before it was handed over.
+    Advance,
+    /// When it was handed over.
+    HandOver,
+    /// After that, against what was still owed.
+    Later,
+    /// The advance handed back when the order was cancelled.
+    Refund,
+}
+
+impl PaidFor {
+    /// The same words on the screen, the slip and the bill.
+    pub fn label(self) -> &'static str {
+        match self {
+            PaidFor::Advance => "Advance paid",
+            PaidFor::HandOver => "Paid at hand over",
+            PaidFor::Later => "Paid later",
+            PaidFor::Refund => "Advance handed back",
+        }
+    }
+}
+
+/// Money a customer paid on a stitching order, or got back: what it was, the day, and how
+/// (the user, 2026-12-20: whether a customer had paid could not be seen anywhere).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StitchingDue {
-    pub invoice_id: i64,
-    pub number: String,
-    pub date: String,
-    pub customer: String,
-    pub phone: String,
+pub struct OrderPayment {
+    pub order_id: i64,
     pub order_number: String,
-    pub left: Paise,
+    pub customer: String,
+    pub what: PaidFor,
+    pub mode: PaymentMode,
+    /// Below zero for money handed back.
+    pub amount: Paise,
+    pub date: String,
 }
 
 /// One line of the tailoring book, for its accountant.
@@ -215,12 +242,42 @@ pub(crate) fn repair_short_cash(conn: &Connection) -> StoreResult<()> {
     audit(conn, None, "tailoring.cash_repair", "tailoring_cash", Some(id), &amount.to_plain())
 }
 
-/// Still to be paid on each stitching bill: its due less tailoring dues collected on it.
-const DUE_LEFT: &str = "(i.due - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.doc_type = 'tailoring_due' AND p.doc_id = i.id), 0))";
+/// SQL: still to be paid on stitching bill `i`: its due less tailoring dues collected on it.
+pub(crate) const DUE_LEFT: &str = "(i.due - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.doc_type = 'tailoring_due' AND p.doc_id = i.id), 0))";
 
 /// Still to be paid on one stitching bill.
 pub(crate) fn due_left(conn: &Connection, invoice_id: i64) -> StoreResult<Paise> {
     Ok(Paise(conn.query_row(&format!("SELECT {DUE_LEFT} FROM sales_invoices i WHERE i.id = ?1"), [invoice_id], |r| r.get(0))?))
+}
+
+/// What customers paid on stitching orders, where `cond` (on the order `o` and the payment `p`)
+/// holds: advances and those handed back, money at hand over, and dues paid later.
+fn order_payments(conn: &Connection, cond: &str, args: impl rusqlite::Params, order: &str) -> StoreResult<Vec<OrderPayment>> {
+    let cols = "o.id AS oid, o.number, o.customer_name, p.doc_type, p.mode, CASE WHEN p.direction = 'in' THEN p.amount ELSE -p.amount END, p.date AS day, p.id AS pid";
+    let mut st = conn.prepare(&format!(
+        "SELECT {cols} FROM payments p JOIN tailoring_orders o ON o.id = p.doc_id WHERE p.doc_type IN ('tailoring_advance', 'tailoring_refund') AND {cond}
+         UNION ALL
+         SELECT {cols} FROM payments p JOIN tailoring_orders o ON o.invoice_id = p.doc_id WHERE p.doc_type IN ('sale', 'tailoring_due') AND {cond}
+         ORDER BY {order}"
+    ))?;
+    let rows = st.query_map(args, |r| {
+        let (kind, mode): (String, String) = (r.get(3)?, r.get(4)?);
+        Ok(OrderPayment {
+            order_id: r.get(0)?,
+            order_number: r.get(1)?,
+            customer: r.get(2)?,
+            what: match kind.as_str() {
+                "tailoring_advance" => PaidFor::Advance,
+                "tailoring_refund" => PaidFor::Refund,
+                "tailoring_due" => PaidFor::Later,
+                _ => PaidFor::HandOver,
+            },
+            mode: PaymentMode::parse(&mode).unwrap_or(PaymentMode::Cash),
+            amount: Paise(r.get(5)?),
+            date: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// What a stitching bill prints beyond a shop bill: the tailoring business and the order.
@@ -229,12 +286,8 @@ pub struct StitchingDoc {
     pub business: TailoringBusiness,
     pub order_number: String,
     pub booked_on: String,
-    pub trial_on: String,
-    pub due_on: String,
-    /// When the first advance was paid, if one was.
-    pub advance_on: String,
-    /// Collected on the bill after it was made (its dues), by mode.
-    pub collected: Vec<(PaymentMode, Paise)>,
+    /// Every payment on the order, as it came.
+    pub paid: Vec<OrderPayment>,
     pub due_left: Paise,
 }
 
@@ -246,25 +299,23 @@ impl Store {
             c.query_row("SELECT tailoring_book = 1, tailoring_order_id FROM sales_invoices WHERE id = ?1", [invoice_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let (true, Some(order)) = (book, order) else { return Ok(None) };
         let o = self.tailoring_order(order)?;
-        let advance_on: Option<String> =
-            c.query_row("SELECT MIN(date) FROM payments WHERE doc_type = 'tailoring_advance' AND doc_id = ?1 AND direction = 'in'", [order], |r| r.get(0))?;
-        let mut st = c.prepare("SELECT mode, SUM(amount) FROM payments WHERE doc_type = 'tailoring_due' AND doc_id = ?1 GROUP BY mode ORDER BY MIN(id)")?;
-        let collected = st
-            .query_map([invoice_id], |r| Ok((r.get::<_, String>(0)?, Paise(r.get(1)?))))?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .filter_map(|(m, a)| PaymentMode::parse(&m).map(|m| (m, a)))
-            .collect();
         Ok(Some(StitchingDoc {
             business: self.tailoring_business()?,
             order_number: o.summary.number.clone(),
             booked_on: o.summary.booked_on.clone(),
-            trial_on: o.summary.trial_on.clone(),
-            due_on: o.summary.due_on.clone(),
-            advance_on: advance_on.unwrap_or_default(),
-            collected,
+            paid: self.order_payments(order)?,
             due_left: due_left(c, invoice_id)?,
         }))
+    }
+
+    /// What was paid on one order, as it came: the advance, at hand over, and later.
+    pub fn order_payments(&self, order_id: i64) -> StoreResult<Vec<OrderPayment>> {
+        order_payments(self.conn(), "o.id = ?1", [order_id], "pid")
+    }
+
+    /// Every payment customers made on stitching orders in a period, newest first.
+    pub fn stitching_payments(&self, from: Date, to: Date) -> StoreResult<Vec<OrderPayment>> {
+        order_payments(self.conn(), "p.date BETWEEN ?1 AND ?2", [fmt_date(from), fmt_date(to)], "day DESC, pid DESC")
     }
 
     pub fn tailoring_business(&self) -> StoreResult<TailoringBusiness> {
@@ -348,35 +399,17 @@ impl Store {
             [&f, &t],
             |r| Ok((r.get(0)?, Paise(r.get(1)?))),
         )?;
-        m.orders = c.query_row("SELECT COUNT(*) FROM tailoring_orders WHERE booked_on BETWEEN ?1 AND ?2", [&f, &t], |r| r.get(0))?;
+        (m.orders, m.booked) = c.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(total), 0) FROM tailoring_orders WHERE status != 'cancelled' AND booked_on BETWEEN ?1 AND ?2",
+            [&f, &t],
+            |r| Ok((r.get(0)?, Paise(r.get(1)?))),
+        )?;
         m.cash_in_hand = balance(c, acct::TAILORING_CASH)?;
         m.in_shop_account = balance(c, acct::HELD_BY_SHOP)?;
         m.workers_owed = -balance(c, acct::WORKER_PAYABLES)?;
         m.customers_owe = balance(c, acct::RECEIVABLES)?;
         m.advances_held = -balance(c, acct::CUSTOMER_ADVANCES)?;
         Ok(m)
-    }
-
-    /// Income and costs of the tailoring business, from its own book.
-    pub fn tailoring_profit_and_loss(&self, from: Date, to: Date) -> StoreResult<ProfitLoss> {
-        let lines = |kind: AccountKind| -> StoreResult<Vec<StatementLine>> {
-            let sign = if kind.debit_normal() { 1 } else { -1 };
-            let mut st = self.conn().prepare(
-                "SELECT a.code, a.name, SUM(l.debit) - SUM(l.credit)
-                 FROM journal_lines l JOIN journals j ON j.id = l.journal_id JOIN accounts a ON a.code = l.account_code
-                 WHERE l.book = 'tailoring' AND a.kind = ?1 AND j.date BETWEEN ?2 AND ?3
-                 GROUP BY a.code HAVING SUM(l.debit) != SUM(l.credit) ORDER BY a.code",
-            )?;
-            let rows = st.query_map(params![kind.as_str(), fmt_date(from), fmt_date(to)], |r| {
-                Ok(StatementLine { code: r.get(0)?, name: r.get(1)?, amount: Paise(sign * r.get::<_, i64>(2)?) })
-            })?;
-            Ok(rows.collect::<Result<_, _>>()?)
-        };
-        let income = lines(AccountKind::Income)?;
-        let expenses = lines(AccountKind::Expense)?;
-        let total_income: Paise = income.iter().map(|l| l.amount).sum();
-        let total_expenses: Paise = expenses.iter().map(|l| l.amount).sum();
-        Ok(ProfitLoss { income, expenses, total_income, total_expenses, profit: total_income - total_expenses })
     }
 
     /// Every line of the tailoring book in a period, in order, for its accountant.
@@ -392,11 +425,11 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Stitching bills, newest first, found by number, name or mobile.
-    pub fn stitching_bills(&self, search: &str, limit: i64) -> StoreResult<Vec<StitchingBill>> {
-        let bills = crate::sales::invoice_rows(self.conn(), search, None, None, limit, None, true, None)?;
+    /// Stitching bills made in a period, oldest first, for the accountant.
+    pub fn stitching_bills(&self, from: Date, to: Date) -> StoreResult<Vec<StitchingBill>> {
+        let bills = crate::sales::invoice_rows(self.conn(), "", Some(from), Some(to), i64::MAX, None, true, None)?;
         let mut out = Vec::with_capacity(bills.len());
-        for bill in bills {
+        for bill in bills.into_iter().rev() {
             let (order_id, order_number, left) = self.conn().query_row(
                 &format!("SELECT o.id, o.number, {DUE_LEFT} FROM sales_invoices i JOIN tailoring_orders o ON o.id = i.tailoring_order_id WHERE i.id = ?1"),
                 [bill.id],
@@ -407,42 +440,22 @@ impl Store {
         Ok(out)
     }
 
-    /// Stitching bills still owed, oldest first.
-    pub fn stitching_dues(&self) -> StoreResult<Vec<StitchingDue>> {
-        let mut st = self.conn().prepare(&format!(
-            "SELECT i.id, i.number, i.date, i.customer_name, i.customer_phone, o.number, {DUE_LEFT}
-             FROM sales_invoices i JOIN tailoring_orders o ON o.id = i.tailoring_order_id
-             WHERE i.status = 'final' AND i.due > 0 AND {DUE_LEFT} > 0 ORDER BY i.date, i.id"
-        ))?;
-        let rows = st.query_map([], |r| {
-            Ok(StitchingDue {
-                invoice_id: r.get(0)?,
-                number: r.get(1)?,
-                date: r.get(2)?,
-                customer: r.get(3)?,
-                phone: r.get(4)?,
-                order_number: r.get(5)?,
-                left: Paise(r.get(6)?),
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// Money received against a stitching bill left partly unpaid.
-    pub fn collect_stitching_due(&mut self, user: &User, invoice_id: i64, mode: PaymentMode, amount: Paise, upi_id: Option<i64>) -> StoreResult<()> {
+    /// Money received on an order handed over with some left to pay, against its stitching bill.
+    pub fn collect_stitching_due(&mut self, user: &User, order_id: i64, mode: PaymentMode, amount: Paise, upi_id: Option<i64>) -> StoreResult<()> {
         crate::people::require_allowed(self.conn(), user, crate::people::Allow::Stitching)?;
-        let due = self.stitching_dues()?.into_iter().find(|d| d.invoice_id == invoice_id);
-        let Some(due) = due else { return invalid("Nothing is owed on this bill") };
+        let order = self.tailoring_order(order_id)?;
+        let (Some(invoice_id), true) = (order.invoice_id, order.summary.left.0 > 0) else { return invalid("Nothing is owed on this order") };
         if amount.0 <= 0 {
             return invalid("Enter the amount received");
         }
-        if amount > due.left {
-            return invalid(format!("Only {} is owed on {}", due.left.format_inr(), due.number));
+        if amount > order.summary.left {
+            return invalid(format!("Only {} is owed on this order", order.summary.left.format_inr()));
         }
         let day = today();
-        let customer: Option<i64> = self.conn().query_row("SELECT customer_id FROM sales_invoices WHERE id = ?1", [invoice_id], |r| r.get(0))?;
+        let customer = order.customer_id;
         self.tx(|tx| {
-            let memo = format!("Received on {}", due.number);
+            let number: String = tx.query_row("SELECT number FROM sales_invoices WHERE id = ?1", [invoice_id], |r| r.get(0))?;
+            let memo = format!("Received on {number}");
             let (account, upi, book_account) = money_in(tx, mode, upi_id, amount, day, "tailoring_due", invoice_id, &memo, user.id)?;
             crate::bank::record_payment(
                 tx,

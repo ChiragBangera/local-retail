@@ -25,3 +25,32 @@
     }
   }
 }
+
+// What a stitching order comes to, what was paid on it and when, and what is still to pay, in
+// one box with the figures large: the same on both copies of the slip and on the bill (the
+// user, 2026-12-20: neither copy made clear what is owed). `fs` is the size of the text
+// around it, and `owed` the words beside what is left.
+#let money-box(m, fs, owed) = block(width: 100%, stroke: 1.5pt, radius: 1mm, inset: (x: 2.2mm, y: 2mm), breakable: false, layout(size => {
+  // On 58 mm paper the words and the figure still share a line.
+  let narrow = size.width < 50mm
+  let row(size, words, figure, big: 0pt) = grid(
+    columns: (1fr, auto),
+    column-gutter: 2mm,
+    align: (left + horizon, right + horizon),
+    text(size: size, weight: "bold", words),
+    text(size: size + big, weight: "bold", figure),
+  )
+  set block(spacing: 1.6mm)
+  row(fs + 2.5pt, "Total", m.total)
+  for p in m.paid {
+    row(fs + 2.5pt, p.label, p.amount)
+    for w in p.when { block(above: 1mm, w) }
+  }
+  if m.paid.len() == 0 { text(size: fs + 2.5pt, weight: "bold")[No advance paid] }
+  line(length: 100%, stroke: 1.2pt)
+  if m.left == "" {
+    align(center, text(size: fs + 8pt, weight: "bold")[PAID IN FULL])
+  } else {
+    row(fs + if narrow { 2pt } else { 3.5pt }, owed, m.left, big: if narrow { 8pt } else { 9.5pt })
+  }
+}))

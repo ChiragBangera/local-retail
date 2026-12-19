@@ -912,7 +912,7 @@ pub fn wire(ctx: &Shared) {
 
     let c = ctx.clone();
     p.on_save_template(move || {
-        let dir = crate::print::documents_dir().parent().map(|p| p.join("Local Retail Reports")).unwrap_or_default();
+        let dir = crate::paths::reports_dir();
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("product-import-template.csv");
         match std::fs::write(&file, retail_store::import::TEMPLATE) {

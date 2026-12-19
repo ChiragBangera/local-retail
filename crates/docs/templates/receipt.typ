@@ -1,4 +1,4 @@
-#import "common.typ": sans, muted, thermal-line, thermal-margin, pay-lines
+#import "common.typ": sans, thermal-line, thermal-margin, pay-lines, money-box
 #let d = json(bytes(sys.inputs.data))
 #let w = thermal-line(d.width)
 #let fs = if d.width == "58" { 7.5pt } else { 8.5pt }
@@ -19,25 +19,30 @@
   #if d.cancelled != "" [ \ #text(size: fs + 4pt, weight: "bold")[CANCELLED] \ #d.cancelled]
 ]
 #d.number #h(1fr) #d.date \
-#if d.customer_name != "Walk-in customer" [#d.customer_name #if d.customer_phone != "" [· #d.customer_phone] \ ]
-// A stitching bill: the order it is for and its dates.
+// A stitching bill names its customer large, as its slip does, and the order it is for.
 #let s = d.at("stitching", default: none)
 #if s != none [
   #line(length: 100%, stroke: (dash: "dashed", thickness: 0.5pt))
-  *Order #s.order* \
-  #for x in s.dates [#x.at(0) #h(1fr) #x.at(1) \ ]
-]
+  #text(size: fs + 5pt, weight: "bold")[#d.customer_name] \
+  #if d.customer_phone != "" [#text(size: fs + 2pt)[#d.customer_phone] \ ]
+  Order #s.order #if d.width == "58" [\ ] else [#h(1fr)] Booked #s.booked \
+] else if d.customer_name != "Walk-in customer" [#d.customer_name #if d.customer_phone != "" [· #d.customer_phone] \ ]
 #line(length: 100%, stroke: (dash: "dashed", thickness: 0.5pt))
 #for l in d.lines [
   #l.description \
   #h(2mm) #l.qty × #l.price #if l.discount != "" [ − #l.discount] #h(1fr) #l.amount \
 ]
-#line(length: 100%, stroke: (dash: "dashed", thickness: 0.5pt))
-#for t in d.totals [#t.at(0) #h(1fr) #t.at(1) \ ]
-#text(size: fs + 3pt, weight: "bold")[Total #h(1fr) #d.total] \
-#pay-lines(d.payments, 0.4em)
-#if d.payments.len() > 0 [#v(1.6mm)]
-#if d.due != "" [*Due #h(1fr) #d.due* \ ]
+#if s != none [
+  #v(1mm)
+  #money-box(s.money, fs, "LEFT TO PAY")
+] else [
+  #line(length: 100%, stroke: (dash: "dashed", thickness: 0.5pt))
+  #for t in d.totals [#t.at(0) #h(1fr) #t.at(1) \ ]
+  #text(size: fs + 3pt, weight: "bold")[Total #h(1fr) #d.total] \
+  #pay-lines(d.payments, 0.4em)
+  #if d.payments.len() > 0 [#v(1.6mm)]
+  #if d.due != "" [*Due #h(1fr) #d.due* \ ]
+]
 #if d.upi != none [
   #line(length: 100%, stroke: (dash: "dashed", thickness: 0.5pt))
   #align(center)[

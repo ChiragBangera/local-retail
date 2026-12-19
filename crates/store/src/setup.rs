@@ -89,14 +89,14 @@ pub fn state_name(code: &str) -> &'static str {
 
 /// Starter tailoring job types with measurement fields (owner-editable).
 const JOB_TYPES: &[(&str, i64, &str)] = &[
-    ("Blouse", 600, "Bust,Waist,Shoulder,Sleeve length,Sleeve round,Armhole,Front neck,Back neck,Blouse length"),
-    ("Salwar / churidar", 700, "Length,Waist,Hip,Thigh,Knee,Bottom"),
-    ("Kurti / top", 650, "Length,Bust,Waist,Hip,Shoulder,Sleeve length,Front neck,Back neck"),
-    ("Lehenga / skirt", 1200, "Length,Waist,Hip"),
-    ("Saree fall and pico", 150, ""),
+    ("Blouse", 600, "Bust,Waist,Shoulder,Sleeve Length,Sleeve Round,Armhole,Front Neck,Back Neck,Blouse Length"),
+    ("Salwar / Churidar", 700, "Length,Waist,Hip,Thigh,Knee,Bottom"),
+    ("Kurti / Top", 650, "Length,Bust,Waist,Hip,Shoulder,Sleeve Length,Front Neck,Back Neck"),
+    ("Lehenga / Skirt", 1200, "Length,Waist,Hip"),
+    ("Saree Fall and Pico", 150, ""),
     ("Alteration", 100, ""),
-    ("Shirt", 500, "Length,Chest,Waist,Shoulder,Sleeve length,Collar"),
-    ("Pant / trouser", 500, "Length,Waist,Hip,Thigh,Knee,Bottom"),
+    ("Shirt", 500, "Length,Chest,Waist,Shoulder,Sleeve Length,Collar"),
+    ("Pant / Trouser", 500, "Length,Waist,Hip,Thigh,Knee,Bottom"),
     ("Other", 0, ""),
 ];
 

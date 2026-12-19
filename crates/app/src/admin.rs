@@ -1034,7 +1034,8 @@ fn activity_label(action: &str) -> String {
         "expense.file_add" => "Receipt photo added to an expense".into(),
         "expense.file_remove" => "Receipt photo removed from an expense".into(),
         "import.lists" => "List values added from a spreadsheet".into(),
-        "job_type.save" => "Stitching work type saved".into(),
+        "job_type.remove" => "Stitching job taken off the list".into(),
+        "job_type.save" => "Stitching job and its measurements saved".into(),
         "offers.list" => "Offer reminders made".into(),
         "old_records.import" => "Old program's records brought in".into(),
         "opening_balance.add" => "Old dues added".into(),
@@ -4061,7 +4062,7 @@ fn export_report(ctx: &Shared) {
         return ctx.toast(e, "danger");
     }
     let csv = report_csv(&build_report(&ctx.store.borrow(), &spec));
-    let dir = crate::gst_files::reports_dir();
+    let dir = crate::paths::reports_dir();
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join(format!("{}.csv", report_file_stem(&spec)));
     match std::fs::write(&file, csv) {
@@ -4498,7 +4499,6 @@ pub(crate) fn refresh_settings(ctx: &Shared) {
             })
             .collect(),
     ));
-    a.set_job_types(fmt::model(store.job_types().unwrap_or_default().into_iter().map(|j| row(j.id, j.name, j.fields.join(", "), crate::fmt::money_short(j.default_charge), "", "", "", "")).collect()));
     a.set_high_contrast(store.setting("ui.high_contrast").ok().flatten().as_deref() == Some("1"));
     a.set_big_text(store.setting("ui.big_text").ok().flatten().as_deref() == Some("1"));
     a.set_zoom(ZOOMS.iter().position(|z| *z == zoom_pct(&store)).unwrap_or(2) as i32);
@@ -5305,27 +5305,6 @@ pub fn wire(ctx: &Shared) {
             Ok(()) => {
                 refresh_settings(&c);
                 settings_message(&c, if active { "Switched off. Their PIN no longer works; their name stays on everything they did." } else { "Switched on again. They sign in with their PIN." }, "success");
-            }
-            Err(e) => settings_message(&c, &e.to_string(), "danger"),
-        }
-    });
-
-    let c = ctx.clone();
-    a.on_add_job_type(move || {
-        let ui = c.ui();
-        let a = ui.global::<Admin>();
-        let charge = if a.get_jt_charge().trim().is_empty() { Ok(Paise::ZERO) } else { Paise::parse(&a.get_jt_charge()) };
-        let Ok(charge) = charge else { return settings_message(&c, "Enter the charge like 500", "danger") };
-        let fields: Vec<String> = a.get_jt_fields().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        let user = c.actor();
-        let r = c.store.borrow_mut().save_job_type(&user, None, &a.get_jt_name(), charge, &fields);
-        match r {
-            Ok(_) => {
-                a.set_jt_name("".into());
-                a.set_jt_charge("".into());
-                a.set_jt_fields("".into());
-                refresh_settings(&c);
-                settings_message(&c, "Stitching job added", "success");
             }
             Err(e) => settings_message(&c, &e.to_string(), "danger"),
         }

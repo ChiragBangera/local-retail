@@ -155,7 +155,7 @@ fn save_gstr4(ctx: &Shared) {
         p_csv.push_str(&format!("{},{},{},{},{},{},{},{},{}\n", csv(&i.vendor), i.gstin, csv(&i.bill_no), i.bill_date, i.value.to_plain(), i.cgst.to_plain(), i.sgst.to_plain(), i.igst.to_plain(), i.total.to_plain()));
     }
     drop(store);
-    let dir = crate::gst_files::reports_dir().join(format!("GSTR-4 {label}"));
+    let dir = crate::paths::reports_dir().join(format!("GSTR-4 {label}"));
     let r = std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::write(dir.join(format!("GSTR-4 {label} quarters.csv")), q_csv))
         .and_then(|_| std::fs::write(dir.join(format!("GSTR-4 {label} purchases from registered vendors.csv")), p_csv));

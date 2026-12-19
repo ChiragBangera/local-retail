@@ -9,8 +9,8 @@ use retail_store::Store;
 use retail_store::clock::today;
 use retail_store::sales::{CartCustomer, new_client_key};
 use retail_store::setup::{CompanySetup, User};
-use retail_store::tailoring::{JobInput, OrderFilter, TailoringOrderInput};
-use retail_store::tailoring_money::{CashMove, TailoringBusiness};
+use retail_store::tailoring::{JobField, JobInput, OrderCounts, OrderList, TailoringOrderInput};
+use retail_store::tailoring_money::{CashMove, PaidFor, TailoringBusiness};
 
 fn rs(r: i64) -> Paise {
     Paise::from_rupees(r)
@@ -87,21 +87,21 @@ fn tailoring_keeps_its_own_book() {
     assert_eq!(s.tailoring_balance(acct::HELD_BY_SHOP).unwrap(), rs(200));
 
     // Tailoring's own book has it all.
-    let own = s.tailoring_profit_and_loss(today(), today()).unwrap();
-    assert_eq!((own.total_income, own.total_expenses, own.profit), (rs(600), rs(250), rs(350)));
+    assert_eq!((s.tailoring_balance(acct::TAILORING_INCOME).unwrap(), s.tailoring_balance(acct::STITCHING_COST).unwrap()), (rs(-600), rs(250)));
     let m = s.tailoring_money(today(), today()).unwrap();
     assert_eq!((m.received, m.cash, m.upi, m.bills, m.billed), (rs(500), rs(300), rs(200), 1, rs(600)));
     assert_eq!((m.cash_in_hand, m.in_shop_account, m.workers_owed, m.customers_owe), (rs(300), rs(200), rs(250), rs(100)));
     assert!(!s.tailoring_book(today(), today()).unwrap().is_empty());
-    let bills = s.stitching_bills("", 100).unwrap();
+    let bills = s.stitching_bills(today(), today()).unwrap();
     assert_eq!((bills[0].bill.number.as_str(), bills[0].order_id, bills[0].due_left), (sale.number.as_str(), oid, rs(100)));
 
-    // Its dues are its own, collected on the bill.
-    let dues = s.stitching_dues().unwrap();
-    assert_eq!((dues.len(), dues[0].left), (1, rs(100)));
-    assert!(s.collect_stitching_due(&owner, sale.invoice_id, PaymentMode::Cash, rs(150), None).is_err(), "more than is owed");
-    s.collect_stitching_due(&owner, sale.invoice_id, PaymentMode::Cash, rs(100), None).unwrap();
-    assert!(s.stitching_dues().unwrap().is_empty());
+    // Its dues are its own, collected on the order.
+    let owed = s.tailoring_orders(OrderList::Owed, None, "").unwrap();
+    assert_eq!((owed.len(), owed[0].left), (1, rs(100)));
+    assert!(s.collect_stitching_due(&owner, oid, PaymentMode::Cash, rs(150), None).is_err(), "more than is owed");
+    s.collect_stitching_due(&owner, oid, PaymentMode::Cash, rs(100), None).unwrap();
+    assert!(s.tailoring_orders(OrderList::Owed, None, "").unwrap().is_empty());
+    assert!(s.collect_stitching_due(&owner, oid, PaymentMode::Cash, rs(1), None).is_err(), "nothing is owed any more");
     assert_eq!(s.tailoring_cash().unwrap(), rs(400));
     assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().0, Paise::ZERO);
 
@@ -221,9 +221,9 @@ fn tailoring_upi_goes_to_the_chosen_account() {
     assert_eq!(s.tailoring_upi().unwrap(), Some(tailoring_upi));
     s.add_tailoring_advance(&owner, oid, PaymentMode::Upi, rs(100)).unwrap();
     assert_eq!(upi_of(&s, "tailoring_advance"), Some(tailoring_upi));
-    let sale = s.deliver_tailoring_order_to(&owner, oid, &[(PaymentMode::Upi, rs(100))], &new_client_key(), Some(shop_upi)).unwrap().unwrap();
+    s.deliver_tailoring_order_to(&owner, oid, &[(PaymentMode::Upi, rs(100))], &new_client_key(), Some(shop_upi)).unwrap().unwrap();
     assert_eq!(upi_of(&s, "sale"), Some(shop_upi));
-    s.collect_stitching_due(&owner, sale.invoice_id, PaymentMode::Upi, rs(200), None).unwrap();
+    s.collect_stitching_due(&owner, oid, PaymentMode::Upi, rs(200), None).unwrap();
     assert_eq!(upi_of(&s, "tailoring_due"), Some(tailoring_upi));
     assert_eq!(s.tailoring_balance(acct::HELD_BY_SHOP).unwrap(), rs(600));
     healthy(&s);
@@ -285,7 +285,7 @@ fn one_job_can_be_several_pieces() {
 /// (2026-11-28: they came oldest first, so past 500 orders the newest finished ones were left
 /// off the list).
 #[test]
-fn all_orders_show_the_newest_finished_first() {
+fn every_order_shows_the_newest_booked_first() {
     let (mut s, owner) = shop();
     let mut ids = Vec::new();
     for days in [3, 1, 4, 2] {
@@ -303,9 +303,9 @@ fn all_orders_show_the_newest_finished_first() {
             s.cancel_tailoring_order(&owner, *id, "Changed their mind", PaymentMode::Cash).unwrap();
         }
     }
-    let due_in = |filter| -> Vec<i64> { s.tailoring_orders(filter, "").unwrap().iter().map(|o| ids.iter().find(|(_, id)| *id == o.id).unwrap().0).collect() };
-    assert_eq!(due_in(OrderFilter::All), vec![1, 2, 4, 3]);
-    assert_eq!(due_in(OrderFilter::Open), vec![1, 2]);
+    let due_in = |list| -> Vec<i64> { s.tailoring_orders(list, None, "").unwrap().iter().map(|o| ids.iter().find(|(_, id)| *id == o.id).unwrap().0).collect() };
+    assert_eq!(due_in(OrderList::All), vec![2, 4, 1, 3]);
+    assert_eq!(due_in(OrderList::ToStitch), vec![1, 2]);
     healthy(&s);
 }
 
@@ -327,4 +327,212 @@ fn the_menu_badges_count_as_the_day_does() {
     let (tailoring, drafts) = s.attention_counts().unwrap();
     assert_eq!(tailoring, sum.tailoring_due_today + sum.tailoring_overdue + sum.tailoring_ready);
     assert_eq!((tailoring, drafts), (3, sum.purchase_drafts), "due today, late, and ready; the later one waits");
+}
+
+/// What the customer still has to pay is right at every step, and every payment shows with its
+/// day and way (the user, 2026-12-20: nobody could tell whether a customer had paid; an
+/// order handed over and fully paid still showed its balance).
+#[test]
+fn an_order_always_says_what_was_paid_and_what_is_left() {
+    let (mut s, owner) = shop();
+    let oid = order(&mut s, &owner, 600, (PaymentMode::Cash, 200));
+    let left = |s: &Store| s.tailoring_order(oid).unwrap().summary.left;
+    assert_eq!(left(&s), rs(400));
+    s.add_tailoring_advance(&owner, oid, PaymentMode::Upi, rs(100)).unwrap();
+    assert_eq!(left(&s), rs(300));
+    assert!(s.add_tailoring_advance(&owner, oid, PaymentMode::Cash, rs(301)).unwrap_err().to_string().contains("300"), "never more than is left");
+
+    // Handed over with ₹100 still to pay, then paid.
+    let sale = s.deliver_tailoring_order(&owner, oid, &[(PaymentMode::Cash, rs(200))], &new_client_key()).unwrap().unwrap();
+    assert_eq!(left(&s), rs(100));
+    s.collect_stitching_due(&owner, oid, PaymentMode::Upi, rs(60), None).unwrap();
+    assert_eq!(left(&s), rs(40));
+    s.collect_stitching_due(&owner, oid, PaymentMode::Cash, rs(40), None).unwrap();
+    assert_eq!(left(&s), Paise::ZERO, "fully paid: nothing left, though its advance was only 300 of 600");
+
+    let day = retail_store::clock::fmt_date(today());
+    let paid = s.order_payments(oid).unwrap();
+    let seen: Vec<_> = paid.iter().map(|p| (p.what, p.mode, p.amount)).collect();
+    assert_eq!(
+        seen,
+        vec![
+            (PaidFor::Advance, PaymentMode::Cash, rs(200)),
+            (PaidFor::Advance, PaymentMode::Upi, rs(100)),
+            (PaidFor::HandOver, PaymentMode::Cash, rs(200)),
+            (PaidFor::Later, PaymentMode::Upi, rs(60)),
+            (PaidFor::Later, PaymentMode::Cash, rs(40)),
+        ]
+    );
+    assert!(paid.iter().all(|p| p.date == day));
+    assert_eq!(paid.iter().map(|p| p.amount).sum::<Paise>(), rs(600));
+    // The bill prints the same payments.
+    assert_eq!(s.stitching_doc(sale.invoice_id).unwrap().unwrap().paid, paid);
+
+    // Cancelled: the advance goes back, and nothing is left to pay.
+    let other = order(&mut s, &owner, 500, (PaymentMode::Cash, 150));
+    s.cancel_tailoring_order(&owner, other, "Changed mind", PaymentMode::Cash).unwrap();
+    assert_eq!(s.tailoring_order(other).unwrap().summary.left, Paise::ZERO);
+    let back: Vec<_> = s.order_payments(other).unwrap().iter().map(|p| (p.what, p.amount)).collect();
+    assert_eq!(back, vec![(PaidFor::Advance, rs(150)), (PaidFor::Refund, rs(-150))]);
+
+    // The day's payments from customers, newest first, come to what tailoring took.
+    let all = s.stitching_payments(today(), today()).unwrap();
+    assert_eq!((all.len(), all[0].what, all[0].order_id), (7, PaidFor::Refund, other));
+    assert_eq!(all.iter().map(|p| p.amount).sum::<Paise>(), s.tailoring_money(today(), today()).unwrap().received);
+    let before = today() - time::Duration::days(9);
+    assert!(s.stitching_payments(before, before).unwrap().is_empty());
+    // A shop sale is never in it.
+    healthy(&s);
+}
+
+/// Each order is in one list, narrowed by that list's own day, and a search looks through
+/// every order: the customer often comes without the slip.
+#[test]
+fn orders_are_listed_once_and_found_by_day_and_name() {
+    let (mut s, owner) = shop();
+    let book = |s: &mut Store, name: &str, phone: &str, days: i64| {
+        s.create_tailoring_order(
+            &owner,
+            &TailoringOrderInput {
+                customer: CartCustomer { name: name.into(), phone: phone.into(), ..Default::default() },
+                due_on: Some(today() + time::Duration::days(days)),
+                jobs: vec![JobInput { job_type: "Blouse".into(), fabric_source: "customer".into(), charge: rs(500), ..Default::default() }],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .0
+    };
+    let (late, soon) = (book(&mut s, "Asha", "9845011111", 0), book(&mut s, "Bhavna", "9845022222", 2));
+    let (ready, owes, paid) = (book(&mut s, "Chitra", "9845033333", 1), book(&mut s, "Deepa", "9845044444", 1), book(&mut s, "Esha", "9845055555", 1));
+    s.set_tailoring_status(&owner, ready, "ready", "").unwrap();
+    s.deliver_tailoring_order(&owner, owes, &[(PaymentMode::Cash, rs(450))], &new_client_key()).unwrap();
+    let bill = s.deliver_tailoring_order(&owner, paid, &[(PaymentMode::Cash, rs(500))], &new_client_key()).unwrap().unwrap();
+    let before = |n: i64| today() - time::Duration::days(n);
+    let sql = |d: time::Date| retail_store::clock::fmt_date(d);
+    s.conn().execute("UPDATE tailoring_orders SET booked_on = ?1, due_on = ?2 WHERE id = ?3", rusqlite::params![sql(before(9)), sql(before(3)), late]).unwrap();
+    s.conn().execute("UPDATE tailoring_orders SET delivered_on = ?1 WHERE id = ?2", rusqlite::params![sql(before(1)), owes]).unwrap();
+
+    let ids = |s: &Store, list, days, search: &str| -> Vec<i64> { s.tailoring_orders(list, days, search).unwrap().iter().map(|o| o.id).collect() };
+    assert_eq!(ids(&s, OrderList::ToStitch, None, ""), vec![late, soon], "the late one on top");
+    assert_eq!(ids(&s, OrderList::Ready, None, ""), vec![ready]);
+    assert_eq!(ids(&s, OrderList::Owed, None, ""), vec![owes], "fully paid ones are not owed");
+    assert_eq!(ids(&s, OrderList::HandedOver, None, ""), vec![paid, owes], "newest first");
+    assert_eq!(ids(&s, OrderList::All, None, ""), vec![paid, owes, ready, soon, late], "newest booked first");
+    assert_eq!(s.tailoring_counts().unwrap(), OrderCounts { to_stitch: 2, ready: 1, owed: 1 });
+
+    // By day: the day promised, the day handed over, and among all orders the day booked.
+    let on = |d: time::Date| Some((d, d));
+    assert_eq!(ids(&s, OrderList::ToStitch, on(before(3)), ""), vec![late]);
+    assert_eq!(ids(&s, OrderList::ToStitch, Some((today(), today() + time::Duration::days(7))), ""), vec![soon]);
+    assert_eq!(ids(&s, OrderList::HandedOver, on(before(1)), ""), vec![owes]);
+    assert_eq!(ids(&s, OrderList::HandedOver, on(today()), ""), vec![paid]);
+    assert_eq!(ids(&s, OrderList::All, on(before(9)), ""), vec![late]);
+
+    // Without the slip: by part of the name, the mobile, the bill number, or its barcode.
+    assert_eq!(ids(&s, OrderList::All, None, "dee"), vec![owes]);
+    assert_eq!(ids(&s, OrderList::All, None, "55555"), vec![paid]);
+    assert_eq!(ids(&s, OrderList::All, None, &bill.number), vec![paid]);
+    let code = retail_domain::numbering::bill_scan_code(&bill.number).unwrap();
+    assert_eq!(ids(&s, OrderList::All, None, &code), vec![paid]);
+    assert!(ids(&s, OrderList::ToStitch, None, "dee").is_empty());
+
+    // Own use and free work are handed over with nothing to pay.
+    let own = s
+        .create_tailoring_order(&owner, &TailoringOrderInput { own_use: true, due_on: Some(today()), jobs: vec![JobInput { job_type: "Blouse".into(), fabric_source: "customer".into(), ..Default::default() }], ..Default::default() })
+        .unwrap()
+        .0;
+    s.deliver_tailoring_order(&owner, own, &[], &new_client_key()).unwrap();
+    assert_eq!((s.tailoring_order(own).unwrap().summary.left, s.tailoring_counts().unwrap().owed), (Paise::ZERO, 1));
+    healthy(&s);
+}
+
+/// What is stitched, and what is measured for it, is the owner's own list: added, renamed,
+/// put in their order and taken off, with customers' saved measurements following along (the
+/// user, 2026-12-20: the starter names are not how the shop measures).
+#[test]
+fn the_owner_keeps_their_own_jobs_and_measurements() {
+    let (mut s, owner) = shop();
+    let names = |s: &Store| -> Vec<String> { s.job_types().unwrap().into_iter().map(|j| j.name).collect() };
+    let new = |names: &[&str]| -> Vec<JobField> { names.iter().map(|n| JobField { was: String::new(), name: n.to_string() }).collect() };
+    let first = names(&s)[0].clone();
+
+    // A new job in the owner's words and order; empty boxes are left out.
+    let id = s.save_job_type(&owner, None, "sherwani", rs(1800), &new(&["full length", " chest ", "", "neck"])).unwrap();
+    let job = |s: &Store, id: i64| s.job_types().unwrap().into_iter().find(|j| j.id == id).unwrap();
+    assert_eq!((job(&s, id).name.as_str(), job(&s, id).default_charge), ("Sherwani", rs(1800)));
+    assert_eq!(job(&s, id).fields, vec!["Full Length", "Chest", "Neck"]);
+    assert_eq!(names(&s).last().unwrap(), "Sherwani");
+
+    // Not twice, whatever the capitals, and no measurement twice in one job.
+    assert!(s.save_job_type(&owner, None, "SHERWANI", rs(1), &[]).unwrap_err().to_string().contains("already"));
+    assert!(s.save_job_type(&owner, Some(id), &first, rs(1), &[]).is_err());
+    assert!(s.save_job_type(&owner, Some(id), "Sherwani", rs(1), &new(&["Chest", "chest"])).unwrap_err().to_string().contains("twice"));
+    assert_eq!(job(&s, id).default_charge, rs(1800), "a refused change changes nothing");
+
+    // A customer measured for it.
+    let customer = |s: &Store| s.customer_by_phone("9845012345").unwrap().unwrap().id;
+    s.create_tailoring_order(
+        &owner,
+        &TailoringOrderInput {
+            customer: CartCustomer { name: "Lakshmi".into(), phone: "9845012345".into(), ..Default::default() },
+            due_on: Some(today()),
+            jobs: vec![JobInput {
+                job_type: "Sherwani".into(),
+                fabric_source: "customer".into(),
+                measurements: vec![("Full Length".into(), "42".into()), ("Chest".into(), "38 1/2".into()), ("Neck".into(), "15".into())],
+                charge: rs(1800),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Renamed, put in another order, with one name passed on to another measurement: what was
+    // measured follows each to its new name.
+    let field = |was: &str, name: &str| JobField { was: was.into(), name: name.into() };
+    s.save_job_type(&owner, Some(id), "Wedding Sherwani", rs(2000), &[field("Neck", "Collar"), field("Full Length", "Length"), field("Chest", "Chest Round"), field("", "Sleeve")]).unwrap();
+    assert_eq!(job(&s, id).fields, vec!["Collar", "Length", "Chest Round", "Sleeve"]);
+    let cid = customer(&s);
+    let m = s.last_measurements(cid, "Wedding Sherwani").unwrap().unwrap().1;
+    let of = |m: &[(String, String)], n: &str| m.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
+    assert_eq!((of(&m, "Collar").as_deref(), of(&m, "Length").as_deref(), of(&m, "Chest Round").as_deref()), (Some("15"), Some("42"), Some("38 1/2")));
+    assert!(s.last_measurements(cid, "Sherwani").unwrap().is_none());
+    // Two names swapped keep their own values.
+    s.save_job_type(&owner, Some(id), "Wedding Sherwani", rs(2000), &[field("Collar", "Length"), field("Length", "Collar")]).unwrap();
+    let m = s.last_measurements(cid, "Wedding Sherwani").unwrap().unwrap().1;
+    assert_eq!((of(&m, "Length").as_deref(), of(&m, "Collar").as_deref()), (Some("15"), Some("42")));
+    // Found whatever the capitals: an upgrade once wrote the jobs' names in another way.
+    s.conn().execute("UPDATE customer_measurements SET job_type = 'wedding sherwani' WHERE customer_id = ?1", [cid]).unwrap();
+    assert!(s.last_measurements(cid, "Wedding Sherwani").unwrap().is_some());
+    s.save_job_type(&owner, Some(id), "Wedding Sherwani", rs(2000), &[field("length", "Height"), field("Collar", "Collar")]).unwrap();
+    assert_eq!(of(&s.last_measurements(cid, "Wedding Sherwani").unwrap().unwrap().1, "Height").as_deref(), Some("15"));
+    // The order keeps the words it was booked with.
+    let o = s.tailoring_orders(OrderList::ToStitch, None, "lakshmi").unwrap();
+    assert_eq!(s.tailoring_order(o[0].id).unwrap().jobs[0].measurements[0].0, "Full Length");
+
+    // Moved up and down the list; the ends stay put.
+    s.move_job_type(&owner, id, true).unwrap();
+    assert_eq!(names(&s).iter().position(|n| n == "Wedding Sherwani"), Some(names(&s).len() - 2));
+    for _ in 0..20 {
+        s.move_job_type(&owner, id, true).unwrap();
+    }
+    assert_eq!(names(&s)[0], "Wedding Sherwani");
+    s.move_job_type(&owner, id, false).unwrap();
+    assert_eq!(names(&s)[..2], [first.clone(), "Wedding Sherwani".to_string()]);
+
+    // Taken off the list, then added again by name.
+    s.remove_job_type(&owner, id).unwrap();
+    assert!(!names(&s).contains(&"Wedding Sherwani".to_string()));
+    s.save_job_type(&owner, None, "Wedding Sherwani", rs(2100), &new(&["Length"])).unwrap();
+    // The last one stays, so there is always something to book.
+    let ids: Vec<i64> = s.job_types().unwrap().iter().map(|j| j.id).collect();
+    let refused = ids.iter().filter(|i| s.remove_job_type(&owner, **i).is_err()).count();
+    assert_eq!((refused, s.job_types().unwrap().len()), (1, 1));
+
+    // Only the owner changes the list.
+    let staff = User { id: owner.id + 1, name: "Cashier".into(), role: "cashier".into() };
+    assert!(s.save_job_type(&staff, None, "Cap", rs(50), &[]).is_err());
+    healthy(&s);
 }

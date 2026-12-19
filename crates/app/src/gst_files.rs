@@ -31,11 +31,6 @@ fn chosen(a: &Admin) -> (i32, Month) {
     list.get(a.get_gx_month().max(0) as usize).copied().unwrap_or(list[0])
 }
 
-/// Where reports are saved: next to the bills folder, in "Local Retail Reports".
-pub fn reports_dir() -> PathBuf {
-    crate::print::documents_dir().parent().map(|p| p.join("Local Retail Reports")).unwrap_or_else(|| PathBuf::from("Local Retail Reports"))
-}
-
 /// Builds the files for the month chosen in the dialog.
 fn build(ctx: &Shared, a: &Admin) -> Result<GstReturn, String> {
     let (y, m) = chosen(a);
@@ -62,7 +57,7 @@ fn refresh(ctx: &Shared) {
             a.set_gx_registered(g.gst_registered);
             a.set_gx_lines(fmt::strings(g.summary_lines()));
             a.set_gx_warnings(g.warnings.join("\n").into());
-            a.set_gx_folder(format!("Files go in {}", reports_dir().join(folder_name(g.from)).display()).into());
+            a.set_gx_folder(format!("Files go in {}", paths::reports_dir().join(folder_name(g.from)).display()).into());
         }
         Err(e) => {
             a.set_gx_registered(false);
@@ -80,7 +75,7 @@ fn save(ctx: &Shared) {
         Ok(g) => g,
         Err(e) => return ctx.toast(format!("Could not read this month's bills: {e}"), "danger"),
     };
-    match write(&reports_dir(), &g) {
+    match write(&paths::reports_dir(), &g) {
         Ok(dir) => {
             a.set_gx_open(false);
             let _ = paths::open_external(&dir.display().to_string());

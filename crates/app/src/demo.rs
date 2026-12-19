@@ -262,7 +262,7 @@ pub fn seed(s: &mut Store) -> StoreResult<()> {
         job_type: "Blouse".into(),
         description: desc.into(),
         fabric_source: "shop".into(),
-        measurements: vec![("Bust".into(), "34".into()), ("Waist".into(), "30".into()), ("Shoulder".into(), "14".into()), ("Sleeve length".into(), "10".into()), ("Front neck".into(), "7".into()), ("Back neck".into(), "9".into()), ("Blouse length".into(), "15".into())],
+        measurements: vec![("Bust".into(), "34".into()), ("Waist".into(), "30".into()), ("Shoulder".into(), "14".into()), ("Sleeve Length".into(), "10".into()), ("Front Neck".into(), "7".into()), ("Back Neck".into(), "9".into()), ("Blouse Length".into(), "14 1/2".into())],
         instructions: "Boat neck, cotton lining, hooks at front".into(),
         charge: rs(charge),
         pieces: 1,
@@ -271,15 +271,14 @@ pub fn seed(s: &mut Store) -> StoreResult<()> {
         customer: CartCustomer { id: Some(lakshmi), ..Default::default() },
         due_on: Some(today + time::Duration::days(3)),
         trial_on: Some(today + time::Duration::days(2)),
-        jobs: vec![blouse("From the indigo cotton saree", 650), JobInput { job_type: "Saree fall and pico".into(), fabric_source: "shop".into(), charge: rs(150), ..Default::default() }],
+        jobs: vec![blouse("From the indigo cotton saree", 650), JobInput { job_type: "Saree Fall and Pico".into(), fabric_source: "shop".into(), charge: rs(150), ..Default::default() }],
         advance: vec![(PaymentMode::Cash, rs(300))],
         ..Default::default()
     })?;
-    let _ = o1;
     let (o2, _) = s.create_tailoring_order(&owner, &TailoringOrderInput {
         customer: CartCustomer { name: "Meena Shetty".into(), phone: "9880011223".into(), ..Default::default() },
         due_on: Some(today),
-        jobs: vec![JobInput { job_type: "Salwar / churidar".into(), fabric_source: "customer".into(), measurements: vec![("Length".into(), "40".into()), ("Waist".into(), "32".into())], charge: rs(700), ..Default::default() }],
+        jobs: vec![JobInput { job_type: "Salwar / Churidar".into(), fabric_source: "customer".into(), measurements: vec![("Length".into(), "40".into()), ("Waist".into(), "32".into())], charge: rs(700), ..Default::default() }],
         advance: vec![(PaymentMode::Upi, rs(200))],
         ..Default::default()
     })?;
@@ -291,11 +290,11 @@ pub fn seed(s: &mut Store) -> StoreResult<()> {
         ..Default::default()
     })?;
     // Two pants on the same measurements are one job of 2 pieces, charged and paid per piece.
-    let (o5, _) = s.create_tailoring_order(&owner, &TailoringOrderInput {
+    s.create_tailoring_order(&owner, &TailoringOrderInput {
         customer: CartCustomer { name: "Suresh Kumar".into(), phone: "9845066554".into(), ..Default::default() },
         due_on: Some(today + time::Duration::days(5)),
         jobs: vec![JobInput {
-            job_type: "Pant / trouser".into(),
+            job_type: "Pant / Trouser".into(),
             description: "Grey and navy suiting".into(),
             fabric_source: "shop".into(),
             measurements: vec![("Length".into(), "40".into()), ("Waist".into(), "34".into()), ("Hip".into(), "40".into()), ("Bottom".into(), "16".into())],
@@ -306,7 +305,6 @@ pub fn seed(s: &mut Store) -> StoreResult<()> {
         advance: vec![(PaymentMode::Cash, rs(500))],
         ..Default::default()
     })?;
-    let _ = o5;
     // The tailoring business has its own name on its bills (Tailoring module §9).
     s.save_tailoring_business(&owner, &retail_store::tailoring_money::TailoringBusiness { name: "Demo Tailors".into(), ..Default::default() })?;
     // One handed over today with ₹100 left to pay: its stitching bill and its due are in
@@ -319,8 +317,17 @@ pub fn seed(s: &mut Store) -> StoreResult<()> {
         ..Default::default()
     })?;
     s.deliver_tailoring_order(&owner, o4, &[(PaymentMode::Cash, rs(250))], &retail_store::sales::new_client_key())?;
-    // Make one order overdue for the demo (orders cannot normally be booked in the past).
-    s.conn().execute("UPDATE tailoring_orders SET due_on = date(due_on, '-2 day'), booked_on = date(booked_on, '-6 day') WHERE id = ?1", [o3])?;
+    // Three were booked, and their advances paid, some days ago, and one of them is late now
+    // (an order cannot normally be booked in the past).
+    for (order, ago) in [(o1, "-4 day"), (o3, "-6 day"), (o4, "-5 day")] {
+        let c = s.conn();
+        c.execute("UPDATE tailoring_orders SET booked_on = date(booked_on, ?2) WHERE id = ?1", (order, ago))?;
+        c.execute("UPDATE tailoring_events SET at = datetime(at, ?2) WHERE order_id = ?1 AND status = 'booked'", (order, ago))?;
+        c.execute("UPDATE customer_measurements SET taken_on = date(taken_on, ?2) WHERE customer_id = (SELECT customer_id FROM tailoring_orders WHERE id = ?1)", (order, ago))?;
+        c.execute("UPDATE payments SET date = date(date, ?2) WHERE doc_type = 'tailoring_advance' AND doc_id = ?1", (order, ago))?;
+        c.execute("UPDATE journals SET date = date(date, ?2) WHERE doc_type = 'tailoring_advance' AND doc_id = ?1", (order, ago))?;
+    }
+    s.conn().execute("UPDATE tailoring_orders SET due_on = date(due_on, '-2 day') WHERE id = ?1", [o3])?;
 
     // Customers and reminders (Customers PRD): Lakshmi's details, with a birthday today and
     // offers agreed; Suma owes from a bill three weeks old, so she is due a dues reminder.
@@ -2215,46 +2222,85 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 }
             }
         }
-        ("tailoring", "bills") | ("tailoring", "dues") | ("tailoring", "tailors") | ("tailoring", "reports") | ("tailoring", "movecash") | ("tailoring", "business") => {
+        ("tailoring", _) => {
             let t = ui.global::<crate::Tailor>();
-            let view = match extra { "bills" => 1, "dues" => 2, "reports" => 3, "tailors" => 4, _ => 0 };
-            if view > 0 {
-                t.set_view(view);
-                t.invoke_filter_changed();
-            } else if extra == "business" {
-                t.invoke_open_business();
-            } else {
-                t.set_mv_amount("500".into());
-                t.set_mv_open(true);
+            let list = ["tostitch", "ready", "owed", "handedover", "all"].iter().position(|l| *l == extra);
+            if let Some(list) = list {
+                t.set_list(list as i32);
+                t.invoke_list_changed();
+            }
+            match extra {
+                "today" => {
+                    t.set_day(1);
+                    t.invoke_day_changed();
+                }
+                "none" => {
+                    t.set_list(1);
+                    t.invoke_list_changed();
+                    t.set_day(2);
+                    t.invoke_day_changed();
+                }
+                "search" => {
+                    t.set_search("priya".into());
+                    t.invoke_search_changed();
+                }
+                "money" | "movecash" => {
+                    t.set_view(1);
+                    t.invoke_view_changed();
+                    t.set_mv_amount("500".into());
+                    t.set_mv_open(extra == "movecash");
+                }
+                "jobs" | "job" | "newjob" | "business" => {
+                    t.set_view(2);
+                    t.invoke_view_changed();
+                    match extra {
+                        "job" => t.invoke_kind_open(slint::Model::row_data(&t.get_kinds(), 0).map_or(0, |k| k.id)),
+                        "newjob" => t.invoke_kind_open(0),
+                        "business" => t.invoke_open_business(),
+                        _ => {}
+                    }
+                }
+                _ => {}
             }
         }
         ("tailoring-detail", _) => {
-            // "pieces": the order with one job of two pants; "delivered": the order handed over
-            // with its stitching bill.
-            let (who, filter) = match extra {
-                "pieces" => ("Suresh", retail_store::tailoring::OrderFilter::Open),
-                "ready" => ("Meena", retail_store::tailoring::OrderFilter::Open),
-                "delivered" => ("Priya", retail_store::tailoring::OrderFilter::All),
-                _ => ("Lakshmi", retail_store::tailoring::OrderFilter::Open),
+            // "pieces": two pants in one job; "ready": waiting to be handed over; "delivered":
+            // handed over with some left to pay; "done": handed over and paid in full.
+            let who = match extra {
+                "pieces" => "Suresh",
+                "ready" | "done" => "Meena",
+                "delivered" | "collect" => "Priya",
+                "late" => "Kavya",
+                _ => "Lakshmi",
             };
-            let first = ctx.store.borrow().tailoring_orders(filter, who).ok().and_then(|o| o.first().map(|x| x.id));
+            let first = ctx.store.borrow().tailoring_orders(retail_store::tailoring::OrderList::All, None, who).ok().and_then(|o| o.first().map(|x| x.id));
             if let Some(id) = first {
+                use crate::tailoring::{ADVANCE, COLLECT, HAND_OVER};
                 let t = ui.global::<crate::Tailor>();
                 t.invoke_open(id as i32);
                 match extra {
-                    // Handing over paid by UPI, with the shop's two UPI IDs to choose from.
-                    "deliver" => {
-                        t.set_deliver_mode(1);
-                        t.set_deliver_open(true);
+                    "handover" => t.invoke_pay(HAND_OVER),
+                    // Less than what is left, by UPI, with the shop's two UPI IDs to choose from.
+                    "part" => {
+                        t.invoke_pay(HAND_OVER);
+                        t.set_pay_mode(1);
+                        t.set_pay_amount("400".into());
+                        t.invoke_pay_edited();
+                    }
+                    "done" => {
+                        t.invoke_pay(HAND_OVER);
+                        t.invoke_save_pay();
+                    }
+                    "collect" => t.invoke_pay(COLLECT),
+                    "advance" => {
+                        t.invoke_pay(ADVANCE);
+                        t.set_pay_amount("200".into());
+                        t.invoke_pay_edited();
                     }
                     "cancel" => t.set_cancel_open(true),
-                    "advance" => t.set_advance_open(true),
-                    // Handed over in cash: the stitching bill with its print buttons.
-                    "handedover" => {
-                        t.invoke_set_status("ready".into());
-                        t.set_deliver_mode(0);
-                        t.set_deliver_amount(t.get_d_balance().replace(['₹', ','], "").into());
-                        t.invoke_deliver();
+                    "cancelled" => {
+                        t.set_cancel_reason("Found another tailor".into());
+                        t.invoke_cancel_order();
                     }
                     _ => {}
                 }
@@ -3699,8 +3745,16 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             let t = ui.global::<crate::Tailor>();
             t.set_phone("9845012345".into());
             t.invoke_phone_changed("9845012345".into());
-            if extra == "pieces" {
-                t.invoke_step_pieces(0, 1);
+            match extra {
+                "pieces" => {
+                    t.invoke_step_pieces(0, 1);
+                    t.set_advance("300".into());
+                    t.invoke_advance_edited();
+                }
+                "measures" => t.invoke_change_measures(0),
+                // "Add a job…", the last choice of What to stitch.
+                "addjob" => t.invoke_job_type_changed(0, slint::Model::row_count(&t.get_job_types()) as i32 - 1),
+                _ => {}
             }
         }
         _ => {}

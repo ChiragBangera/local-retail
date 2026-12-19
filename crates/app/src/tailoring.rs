@@ -1,4 +1,5 @@
-//! Tailoring screens: worklist, new order with measurements, order page.
+//! Tailoring screens: the list of orders, the tailoring business's own money, the owner's
+//! jobs and measurements, a new order, and an order's page.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,15 +9,56 @@ use retail_domain::accounting::PaymentMode;
 use retail_store::clock::{display_date, parse_date, today};
 use retail_store::parties::normalize_phone;
 use retail_store::sales::{CartCustomer, new_client_key};
-use retail_store::tailoring::{JobInput, JobType, OrderFilter, OrderSummary, TailoringOrderInput, order_status_label, parse_optional_date, status_label};
-use slint::{ComponentHandle, VecModel};
+use retail_store::tailoring::{JobField, JobInput, JobType, OrderList, OrderSummary, TailoringOrderInput, order_status_label, parse_optional_date, same_name, status_label};
+use slint::{ComponentHandle, SharedString, VecModel};
+use time::{Date, Duration, Month, macros::date};
 
 use crate::ctx::go;
-use crate::{EventRow, JobForm, JobView, ListRow, Measure, OrderRow, Shared, StitchBill, Tailor, fmt, paths};
+use crate::{App, EventRow, JobForm, JobKind, JobView, Kpi, ListRow, Measure, OrderRow, PaidLine, Shared, Tailor, fmt, paths};
+
+/// The owner's tabs ([`Tailor::get_view`]).
+const ORDERS: i32 = 0;
+const MONEY: i32 = 1;
+const KINDS: i32 = 2;
+
+/// The lists in the Orders tab, in their order on screen.
+const LISTS: [OrderList; 5] = [OrderList::ToStitch, OrderList::Ready, OrderList::Owed, OrderList::HandedOver, OrderList::All];
+pub const READY: i32 = 1;
+pub const OWED: i32 = 2;
+const ALL: i32 = 4;
+
+/// How a customer pays, and how money goes out (a tailor paid, an advance handed back).
+const MODES: [PaymentMode; 3] = [PaymentMode::Cash, PaymentMode::Upi, PaymentMode::Card];
+const OUT_MODES: [PaymentMode; 3] = [PaymentMode::Cash, PaymentMode::Upi, PaymentMode::Bank];
+
+/// What the money window is for ([`Tailor::get_pay_kind`]).
+pub const ADVANCE: i32 = 0;
+pub const HAND_OVER: i32 = 1;
+pub const COLLECT: i32 = 2;
+const PAY_TAILOR: i32 = 3;
+
+#[derive(Default)]
+struct State {
+    new: NewOrder,
+    kind: KindForm,
+    /// The order on its page.
+    order: i64,
+    /// The customer whose page the order was opened from, which Back returns to.
+    from_customer: Option<i64>,
+    /// The tailor being paid for older orders.
+    worker: i64,
+    /// Back from an order shows the list as it was left; the side menu opens it afresh.
+    keep_list: bool,
+    /// The list and its days a search was typed over, which come back when it is cleared.
+    before_search: Option<(i32, i32, SharedString, SharedString)>,
+}
+
+type St = Rc<RefCell<State>>;
 
 #[derive(Clone, Default)]
 struct JobData {
-    type_index: usize,
+    /// The owner's job ([`JobType::id`]).
+    kind: i64,
     description: String,
     fabric: String,
     charge: String,
@@ -40,15 +82,141 @@ impl JobData {
 
 #[derive(Default)]
 struct NewOrder {
-    types: Vec<JobType>,
+    kinds: Vec<JobType>,
     jobs: Vec<JobData>,
     customer_id: Option<i64>,
     model: Rc<VecModel<JobForm>>,
 }
 
-type St = Rc<RefCell<NewOrder>>;
+/// The window for one of the owner's jobs: the job it changes (none for a new one), the job
+/// on the new order it was opened from, and the measurements in it.
+#[derive(Default)]
+struct KindForm {
+    id: Option<i64>,
+    on_order: Option<usize>,
+    fields: Vec<JobField>,
+    /// Their names as the boxes show them, with an empty one at the end.
+    boxes: Rc<VecModel<SharedString>>,
+}
 
-const MODES: [PaymentMode; 3] = [PaymentMode::Cash, PaymentMode::Upi, PaymentMode::Card];
+/// The days a list can be kept to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Days {
+    Any,
+    Today,
+    Yesterday,
+    Tomorrow,
+    Week,
+    Month,
+    LastMonth,
+    Year,
+    LastYear,
+    Chosen,
+}
+
+/// The choices for the day an order is ready by, which lies ahead, and for days gone by.
+const AHEAD: [Days; 6] = [Days::Any, Days::Today, Days::Tomorrow, Days::Week, Days::Month, Days::Chosen];
+const PAST: [Days; 7] = [Days::Any, Days::Today, Days::Yesterday, Days::Week, Days::Month, Days::LastMonth, Days::Chosen];
+/// The Money tab's, which starts on this month.
+const MONEY_DAYS: [Days; 9] = [Days::Today, Days::Yesterday, Days::Week, Days::Month, Days::LastMonth, Days::Year, Days::LastYear, Days::Any, Days::Chosen];
+const THIS_MONTH: i32 = 3;
+
+/// Every day a record can have.
+const EVER: (Date, Date) = (date!(1900 - 01 - 01), date!(2999 - 12 - 31));
+
+impl Days {
+    fn label(self) -> &'static str {
+        match self {
+            Days::Any => "Any day",
+            Days::Today => "Today",
+            Days::Yesterday => "Yesterday",
+            Days::Tomorrow => "Tomorrow",
+            Days::Week => "This week",
+            Days::Month => "This month",
+            Days::LastMonth => "Last month",
+            Days::Year => "This financial year",
+            Days::LastYear => "Last financial year",
+            Days::Chosen => "Chosen dates",
+        }
+    }
+
+    /// Its first and last day; `None` for any day. A week runs Monday to Sunday, and a
+    /// financial year April to March, as the accountant keeps it.
+    fn span(self, t: Date) -> Option<(Date, Date)> {
+        let day = Duration::DAY;
+        match self {
+            Days::Any | Days::Chosen => None,
+            Days::Today => Some((t, t)),
+            Days::Yesterday => Some((t - day, t - day)),
+            Days::Tomorrow => Some((t + day, t + day)),
+            Days::Week => {
+                let monday = t - day * t.weekday().number_days_from_monday() as i32;
+                Some((monday, monday + day * 6))
+            }
+            Days::Month => Some(month_of(t)),
+            Days::LastMonth => Some(month_of(month_of(t).0 - day)),
+            Days::Year => Some(year_of(t)),
+            Days::LastYear => Some(year_of(year_of(t).0 - day)),
+        }
+    }
+}
+
+fn month_of(d: Date) -> (Date, Date) {
+    let first = d - Duration::days(d.day() as i64 - 1);
+    let next = first + Duration::days(31);
+    (first, next - Duration::days(next.day() as i64))
+}
+
+fn year_of(d: Date) -> (Date, Date) {
+    let y = if (d.month() as u8) >= 4 { d.year() } else { d.year() - 1 };
+    (Date::from_calendar_date(y, Month::April, 1).unwrap_or(d), Date::from_calendar_date(y + 1, Month::March, 31).unwrap_or(d))
+}
+
+/// The days typed in the two boxes. One left empty is open on that side; both empty is any day.
+fn typed_days(from: &str, to: &str) -> Result<Option<(Date, Date)>, String> {
+    let first = parse_optional_date(from).map_err(|e| e.to_string())?;
+    let last = parse_optional_date(to).map_err(|e| e.to_string())?;
+    match (first, last) {
+        (None, None) => Ok(None),
+        (Some(a), Some(b)) if a > b => Err("The first day is after the last day".into()),
+        (a, b) => Ok(Some((a.unwrap_or(EVER.0), b.unwrap_or(EVER.1)))),
+    }
+}
+
+/// The first and last day of a choice as its boxes show them; `None` leaves what was typed.
+fn day_boxes(choice: Days) -> Option<(SharedString, SharedString)> {
+    match choice {
+        Days::Chosen => None,
+        c => Some(c.span(today()).map(|(a, b)| (display_date(a).into(), display_date(b).into())).unwrap_or_default()),
+    }
+}
+
+/// A period as a saved file is named: "December 2026", "2026-27", "20 Dec 2026", or "01 Dec
+/// 2026 to 15 Dec 2026".
+fn period_name(days: Option<(Date, Date)>) -> String {
+    let Some((from, to)) = days else { return "all time".into() };
+    if from == to {
+        display_date(from)
+    } else if (from, to) == month_of(from) {
+        format!("{} {}", from.month(), from.year())
+    } else if (from, to) == year_of(from) {
+        format!("{}-{:02}", from.year(), to.year() % 100)
+    } else {
+        match (from == EVER.0, to == EVER.1) {
+            (true, _) => format!("up to {}", display_date(to)),
+            (_, true) => format!("from {}", display_date(from)),
+            _ => format!("{} to {}", display_date(from), display_date(to)),
+        }
+    }
+}
+
+fn choices(list: i32) -> &'static [Days] {
+    if list <= READY { &AHEAD } else { &PAST }
+}
+
+fn choice(of: &[Days], at: i32) -> Days {
+    of.get(at.max(0) as usize).copied().unwrap_or(Days::Any)
+}
 
 fn status_kind(s: &str) -> &'static str {
     match s {
@@ -58,101 +226,231 @@ fn status_kind(s: &str) -> &'static str {
     }
 }
 
-fn due_pill(o: &OrderSummary) -> (String, &'static str) {
-    let Ok(d) = parse_date(&o.due_on) else { return (o.due_on.clone(), "neutral") };
-    if !o.is_open() {
-        return (display_date(d), "neutral");
-    }
+/// The day an order is promised, in words when it is near or past, with the kind of its pill
+/// (none for a plain date).
+fn due_words(due_on: &str) -> (String, &'static str) {
+    let Ok(d) = parse_date(due_on) else { return (due_on.into(), "") };
     let t = today();
     if d < t {
         (format!("Late · {}", display_date(d)), "danger")
     } else if d == t {
         ("Today".into(), "warning")
-    } else if d == t + time::Duration::days(1) {
+    } else if d == t + Duration::DAY {
         ("Tomorrow".into(), "info")
     } else {
-        (display_date(d), "neutral")
+        (display_date(d), "")
     }
 }
 
-fn refresh_list(ctx: &Shared) {
+/// What is still to pay on an order, in a list ("₹500", "Paid"), with its kind.
+pub fn left_words(o: &OrderSummary) -> (SharedString, &'static str) {
+    if o.own_use {
+        ("Own use".into(), "muted")
+    } else if o.status == "cancelled" {
+        ("–".into(), "muted")
+    } else if o.total.is_zero() {
+        ("No charge".into(), "muted")
+    } else if o.left.0 > 0 {
+        (fmt::money_short(o.left), if o.is_open() { "" } else { "warning" })
+    } else {
+        ("Paid".into(), "success")
+    }
+}
+
+/// Opens Tailoring on one of its lists, from Home or the Money tab.
+pub fn open_list(ctx: &Shared, list: i32) {
+    go(ctx, "tailoring");
     let ui = ctx.ui();
     let t = ui.global::<Tailor>();
-    let filter = [OrderFilter::Open, OrderFilter::DueToday, OrderFilter::Overdue, OrderFilter::Ready, OrderFilter::All][t.get_filter().clamp(0, 4) as usize];
-    let store = ctx.store.borrow();
-    // Tailoring's own money and bills, kept apart from the shop (Tailoring module §9). Money
-    // is the owner's to see, as on Home.
-    t.set_money_shown(ctx.is_owner());
-    if ctx.is_owner() {
-        let m = store.tailoring_money(today(), today()).unwrap_or_default();
-        let parts: Vec<String> = [("cash", m.cash), ("UPI", m.upi), ("card", m.card), ("bank", m.bank)]
-            .iter()
-            .filter(|(_, a)| !a.is_zero())
-            .map(|(n, a)| format!("{} {n}", fmt::money_short(*a)))
-            .collect();
-        t.set_m_taken(fmt::money_short(m.received));
-        t.set_m_taken_note(if parts.is_empty() { "Advances and payments".into() } else { parts.join(" · ").into() });
-        t.set_m_billed(fmt::money_short(m.billed));
-        t.set_m_billed_note(fmt::plural(m.bills, "bill", "bills").into());
-        t.set_m_owed(fmt::money_short(m.workers_owed));
-        t.set_m_cash(fmt::money_short(m.cash_in_hand));
+    t.set_list(list);
+    t.invoke_list_changed();
+}
+
+/// The Tailoring page opened: afresh from the side menu, or as it was left coming back.
+fn opened(ctx: &Shared, st: &St) {
+    if !std::mem::take(&mut st.borrow_mut().keep_list) {
+        st.borrow_mut().before_search = None;
+        let ui = ctx.ui();
+        let t = ui.global::<Tailor>();
+        t.set_view(ORDERS);
+        t.set_search("".into());
+        t.set_list(0);
+        any_day(&t);
+        t.set_m_day(THIS_MONTH);
+        if let Some((from, to)) = day_boxes(Days::Month) {
+            t.set_m_from(from);
+            t.set_m_to(to);
+        }
     }
-    t.set_business(store.tailoring_business().map(|b| b.name).unwrap_or_default().into());
-    drop(store);
+    refresh(ctx);
+}
+
+/// The list on screen takes in every day again.
+fn any_day(t: &Tailor) {
+    t.set_day(0);
+    t.set_from("".into());
+    t.set_to("".into());
+}
+
+fn refresh(ctx: &Shared) {
+    let ui = ctx.ui();
+    let t = ui.global::<Tailor>();
+    if !ctx.is_owner() {
+        t.set_view(ORDERS);
+    }
     fill_upi(ctx);
     let store = ctx.store.borrow();
-    // Tailors and cutters is a tab only while one is still owed for older orders.
-    let owed = ctx.is_owner() && store.workers().unwrap_or_default().iter().any(|w| !w.payable.is_zero());
-    t.set_show_workers(owed);
-    if !owed && t.get_view() == 4 {
-        t.set_view(0);
-    }
+    t.set_business(store.tailoring_business().map(|b| b.name).unwrap_or_default().into());
+    let n = store.tailoring_counts().unwrap_or_default();
+    let counted = |name: &str, n: i64| if n > 0 { format!("{name} {n}").into() } else { SharedString::from(name) };
+    t.set_lists(fmt::keep_rows(
+        t.get_lists(),
+        vec![counted("To stitch", n.to_stitch), counted("Ready", n.ready), counted("Money owed", n.owed), "Handed over".into(), "All".into()],
+    ));
+    drop(store);
     match t.get_view() {
-        2 => fill_dues(&t, &store),
-        3 => fill_reports(&t, &store),
-        4 => fill_tailors(&t, &store),
-        _ => {}
+        MONEY => fill_money(ctx, &t),
+        KINDS => fill_kinds(ctx, &t),
+        _ => fill_orders(ctx, &t),
     }
-    if t.get_view() == 1 {
-        let bills = store.stitching_bills(&t.get_search(), 300).unwrap_or_default();
-        t.set_bills(fmt::model(
-            bills
-                .iter()
-                .map(|b| StitchBill {
-                    id: b.bill.id as i32,
-                    order_id: b.order_id as i32,
-                    number: b.bill.number.clone().into(),
-                    order: b.order_number.clone().into(),
-                    date: parse_date(&b.bill.date).map(display_date).unwrap_or_else(|_| b.bill.date.clone()).into(),
-                    customer: b.bill.customer_name.clone().into(),
-                    amount: fmt::money(b.bill.total),
-                    due: if b.due_left.is_zero() { "–".into() } else { fmt::money_short(b.due_left) },
-                    cancelled: b.bill.status == "cancelled",
-                })
-                .collect(),
-        ));
-    }
-    let rows = store.tailoring_orders(filter, &t.get_search()).unwrap_or_default();
-    let s = store.today_summary().unwrap_or_default();
-    let open = store.tailoring_orders(OrderFilter::Open, "").map(|v| v.len()).unwrap_or(0);
-    // Each count matches its tab: due today includes orders already ready for today.
-    t.set_counts(format!("{open} open · {} due today · {} late · {} ready to hand over", s.tailoring_due_today + s.tailoring_ready_today, s.tailoring_overdue, s.tailoring_ready).into());
+}
+
+fn fill_orders(ctx: &Shared, t: &Tailor) {
+    let at = t.get_list().clamp(0, ALL);
+    let list = LISTS[at as usize];
+    let days = choices(at);
+    t.set_days(fmt::keep_rows(t.get_days(), days.iter().map(|d| d.label().into()).collect()));
+    t.set_day_word(
+        match list {
+            OrderList::ToStitch | OrderList::Ready => "Ready by",
+            OrderList::Owed | OrderList::HandedOver => "Handed over",
+            OrderList::All => "Booked",
+        }
+        .into(),
+    );
+    let span = match choice(days, t.get_day()) {
+        Days::Chosen => match typed_days(&t.get_from(), &t.get_to()) {
+            Ok(s) => s,
+            Err(e) => return ctx.toast(e, "danger"),
+        },
+        c => c.span(today()),
+    };
+    let rows = ctx.store.borrow().tailoring_orders(list, span, &t.get_search()).unwrap_or_default();
     t.set_orders(fmt::model(
         rows.iter()
             .map(|o| {
-                let (due, due_kind) = due_pill(o);
+                let (day, day_kind) = match list {
+                    OrderList::ToStitch => due_words(&o.due_on),
+                    OrderList::Ready => (fmt::date_text(&o.due_on), ""),
+                    OrderList::Owed | OrderList::HandedOver => (fmt::date_text(&o.delivered_on), ""),
+                    OrderList::All => (fmt::date_text(&o.booked_on), ""),
+                };
+                let (left, left_kind) = left_words(o);
                 OrderRow {
                     id: o.id as i32,
                     number: o.number.clone().into(),
-                    customer: if o.own_use { format!("{} (own use)", o.customer_name).into() } else { o.customer_name.clone().into() },
+                    customer: o.customer_name.clone().into(),
                     phone: o.customer_phone.clone().into(),
                     jobs: o.jobs.clone().into(),
                     status: order_status_label(&o.status).into(),
                     status_kind: status_kind(&o.status).into(),
-                    due: due.into(),
-                    due_kind: due_kind.into(),
-                    balance: if o.own_use { "–".into() } else { fmt::money_short(o.balance()) },
+                    day: day.into(),
+                    day_kind: day_kind.into(),
+                    left,
+                    left_kind: left_kind.into(),
                 }
+            })
+            .collect(),
+    ));
+}
+
+/// The days chosen on the Money tab; `None` for all time.
+fn money_days(t: &Tailor) -> Result<Option<(Date, Date)>, String> {
+    match choice(&MONEY_DAYS, t.get_m_day()) {
+        Days::Chosen => typed_days(&t.get_m_from(), &t.get_m_to()),
+        c => Ok(c.span(today())),
+    }
+}
+
+/// "₹700 cash · ₹200 UPI".
+fn ways(m: &retail_store::tailoring_money::TailoringMoney) -> String {
+    [("cash", m.cash), ("UPI", m.upi), ("card", m.card), ("bank", m.bank)]
+        .iter()
+        .filter(|(_, a)| !a.is_zero())
+        .map(|(n, a)| format!("{} {n}", fmt::money_short(*a)))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The tailoring business's own money (Tailoring module §9): what came in over the days
+/// chosen, each payment under its day, and where the money is now.
+fn fill_money(ctx: &Shared, t: &Tailor) {
+    t.set_m_days(fmt::keep_rows(t.get_m_days(), MONEY_DAYS.iter().map(|d| d.label().into()).collect()));
+    let (from, to) = match money_days(t) {
+        Ok(d) => d.unwrap_or(EVER),
+        Err(e) => return ctx.toast(e, "danger"),
+    };
+    let store = ctx.store.borrow();
+    let m = store.tailoring_money(from, to).unwrap_or_default();
+    let figure = |label: &str, value: Paise, note: String| Kpi { label: label.into(), value: fmt::money_short(value), note: note.into(), ..Default::default() };
+    t.set_m_figures(fmt::model(vec![
+        figure("Orders booked", m.booked, fmt::plural(m.orders, "order", "orders")),
+        figure("Handed over", m.billed, fmt::plural(m.bills, "bill", "bills")),
+        figure("Money received", m.received, ways(&m)),
+    ]));
+    let paid = store.stitching_payments(from, to).unwrap_or_default();
+    let mut rows: Vec<ListRow> = Vec::new();
+    for day in paid.chunk_by(|a, b| a.date == b.date) {
+        rows.push(ListRow { id: -1, title: day_heading(&day[0].date).into(), c: fmt::money_short(day.iter().map(|p| p.amount).sum()), kind: "group".into(), ..Default::default() });
+        rows.extend(day.iter().map(|p| ListRow {
+            id: p.order_id as i32,
+            title: p.customer.clone().into(),
+            sub: format!("{} · {} · {}", p.what.label(), p.mode.label(), p.order_number).into(),
+            c: fmt::money_short(p.amount),
+            ..Default::default()
+        }));
+    }
+    t.set_m_payments(fmt::model(rows));
+
+    t.set_n_cash(fmt::money_short(m.cash_in_hand));
+    t.set_n_held_word(if m.in_shop_account.is_negative() { "The shop has paid for tailoring" } else { "In the shop's UPI and bank" }.into());
+    t.set_n_held(fmt::money_short(m.in_shop_account.abs()));
+    t.set_n_owed(fmt::money_short(m.customers_owe));
+    t.set_n_someone_owes(m.customers_owe.0 > 0);
+    t.set_n_advances(fmt::money_short(m.advances_held));
+    t.set_n_tailors(fmt::model(
+        store
+            .workers()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| w.payable.0 > 0)
+            .map(|w| ListRow { id: w.id as i32, title: w.name.into(), c: fmt::money_short(w.payable), ..Default::default() })
+            .collect(),
+    ));
+}
+
+/// "Today · Sun 20 Dec 2026".
+fn day_heading(iso: &str) -> String {
+    let day = fmt::day_text(iso);
+    match parse_date(iso) {
+        Ok(d) if d == today() => format!("Today · {day}"),
+        Ok(d) if d == today() - Duration::DAY => format!("Yesterday · {day}"),
+        _ => day,
+    }
+}
+
+fn fill_kinds(ctx: &Shared, t: &Tailor) {
+    t.set_kinds(fmt::model(
+        ctx.store
+            .borrow()
+            .job_types()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|k| JobKind {
+                id: k.id as i32,
+                name: k.name.into(),
+                charge: if k.default_charge.is_zero() { "–".into() } else { fmt::money_short(k.default_charge) },
+                fields: if k.fields.is_empty() { "Nothing".into() } else { k.fields.join(", ").into() },
             })
             .collect(),
     ));
@@ -185,124 +483,20 @@ fn chosen_upi(ctx: &Shared, index: i32) -> Option<i64> {
     ids.get(index.max(0) as usize).map(|(i, _)| *i)
 }
 
-fn list_row(id: i64, title: String, sub: String, a: String, c: String, kind: &str) -> ListRow {
-    ListRow { id: id as i32, title: title.into(), sub: sub.into(), a: a.into(), b: "".into(), c: c.into(), tag: "".into(), kind: kind.into(), bar: 0.0, ..Default::default() }
-}
-
-/// Stitching bills still owed: the tailoring business's own dues, apart from the shop's.
-fn fill_dues(t: &Tailor, store: &retail_store::Store) {
-    let dues = store.stitching_dues().unwrap_or_default();
-    t.set_dues(fmt::model(
-        dues.into_iter()
-            .map(|d| {
-                let sub = [format!("Bill {}", d.number), format!("Order {}", d.order_number), d.phone].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-                list_row(d.invoice_id, d.customer, sub, fmt::date_text(&d.date), d.left.format_inr(), "")
-            })
-            .collect(),
-    ));
-}
-
-fn fill_tailors(t: &Tailor, store: &retail_store::Store) {
-    let workers = store.workers().unwrap_or_default();
-    t.set_tailors(fmt::model(
-        workers
-            .into_iter()
-            .map(|w| {
-                let role = match w.role.as_str() {
-                    "cutter" => "Cutting",
-                    "tailor" => "Stitching",
-                    _ => "Cutting and stitching",
-                };
-                let sub = if w.phone.is_empty() { role.to_string() } else { format!("{role} · {}", w.phone) };
-                list_row(w.id, w.name, sub, String::new(), w.payable.format_inr(), "")
-            })
-            .collect(),
-    ));
-}
-
-/// The period the Reports tab shows: this or last month, this or last financial year (April
-/// to March, as the accountant keeps it), or everything.
-fn report_period(i: i32) -> (time::Date, time::Date, String) {
-    use time::{Date, Month};
-    let t = today();
-    let month_start = |d: Date| d.replace_day(1).unwrap_or(d);
-    let fy_start = |d: Date| {
-        let y = if (d.month() as u8) >= 4 { d.year() } else { d.year() - 1 };
-        Date::from_calendar_date(y, Month::April, 1).unwrap_or(d)
-    };
-    match i {
-        1 => {
-            let end = month_start(t) - time::Duration::days(1);
-            (month_start(end), end, format!("{} {}", end.month(), end.year()))
-        }
-        2 => (fy_start(t), t, format!("{}-{:02}", fy_start(t).year(), (fy_start(t).year() + 1) % 100)),
-        3 => {
-            let start = fy_start(fy_start(t) - time::Duration::days(1));
-            let end = fy_start(t) - time::Duration::days(1);
-            (start, end, format!("{}-{:02}", start.year(), (start.year() + 1) % 100))
-        }
-        4 => (Date::from_calendar_date(2000, Month::January, 1).unwrap_or(t), t, "all time".into()),
-        _ => (month_start(t), t, format!("{} {}", t.month(), t.year())),
-    }
-}
-
-/// The tailoring business's own reports, from its own book (Tailoring module §9).
-fn fill_reports(t: &Tailor, store: &retail_store::Store) {
-    let (from, to, _) = report_period(t.get_r_period());
-    let m = store.tailoring_money(from, to).unwrap_or_default();
-    let pl = store.tailoring_profit_and_loss(from, to).unwrap_or_default();
-    t.set_r_orders(m.orders.to_string().into());
-    t.set_r_bills(fmt::money_short(m.billed));
-    t.set_r_bills_note(fmt::plural(m.bills, "bill", "bills").into());
-    t.set_r_taken(fmt::money_short(m.received));
-    let parts: Vec<String> = [("cash", m.cash), ("UPI", m.upi), ("card", m.card), ("bank", m.bank)]
-        .iter()
-        .filter(|(_, a)| !a.is_zero())
-        .map(|(n, a)| format!("{} {n}", fmt::money_short(*a)))
-        .collect();
-    t.set_r_taken_note(parts.join(" · ").into());
-    t.set_r_paid(fmt::money_short(m.paid_workers));
-    t.set_r_paid_shown(!m.paid_workers.is_zero());
-    t.set_r_profit(fmt::money_short(pl.profit));
-    let mut rows: Vec<ListRow> = Vec::new();
-    for l in &pl.income {
-        rows.push(list_row(-1, l.name.clone(), "Income".into(), String::new(), l.amount.format_inr(), ""));
-    }
-    for l in &pl.expenses {
-        rows.push(list_row(-1, l.name.clone(), "Cost".into(), String::new(), format!("−{}", l.amount.format_inr()), ""));
-    }
-    if !rows.is_empty() {
-        rows.push(list_row(-1, "Profit".into(), "Income less costs".into(), String::new(), pl.profit.format_inr(), if pl.profit.is_negative() { "danger" } else { "success" }));
-    }
-    t.set_r_pl(fmt::model(rows));
-    let held = if m.in_shop_account.is_negative() {
-        ("Paid by the shop for tailoring".to_string(), "More than the shop's account holds for tailoring".to_string(), (-m.in_shop_account).format_inr())
-    } else {
-        ("In the shop's UPI and bank".to_string(), "Tailoring's money the shop's account holds".to_string(), m.in_shop_account.format_inr())
-    };
-    let mut now = vec![
-        list_row(-1, "Tailoring cash in hand".into(), "Kept apart from the shop drawer".into(), String::new(), m.cash_in_hand.format_inr(), ""),
-        list_row(-1, held.0, held.1, String::new(), held.2, ""),
-        list_row(-1, "Customers owe".into(), "Stitching bills not fully paid".into(), String::new(), m.customers_owe.format_inr(), ""),
-        list_row(-1, "Advances on orders".into(), "Taken for orders not yet handed over".into(), String::new(), m.advances_held.format_inr(), ""),
-    ];
-    // Only older orders recorded the tailors' work (the user, 2026-12-01).
-    if !m.workers_owed.is_zero() {
-        now.push(list_row(-1, "Owed to tailors".into(), "For older orders".into(), String::new(), m.workers_owed.format_inr(), ""));
-    }
-    t.set_r_now(fmt::model(now));
-}
-
-/// Saves the tailoring book and its bills for the period as two spreadsheets, for the
+/// Saves the tailoring book and its bills for the days chosen as two spreadsheets, for the
 /// tailoring business's accountant.
 fn save_book(ctx: &Shared) {
     let ui = ctx.ui();
-    let t = ui.global::<Tailor>();
-    let (from, to, label) = report_period(t.get_r_period());
+    let days = match money_days(&ui.global::<Tailor>()) {
+        Ok(d) => d,
+        Err(e) => return ctx.toast(e, "danger"),
+    };
+    let (from, to) = days.unwrap_or(EVER);
+    let label = period_name(days);
     let store = ctx.store.borrow();
     let name = store.tailoring_business().map(|b| b.name).ok().filter(|n| !n.is_empty()).unwrap_or_else(|| "Tailoring".into());
     let lines = store.tailoring_book(from, to).unwrap_or_default();
-    let bills = store.stitching_bills("", 100_000).unwrap_or_default();
+    let bills = store.stitching_bills(from, to).unwrap_or_default();
     drop(store);
     let cell = |s: &str| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() };
     let mut book = String::from("Date,Entry,Narration,Account,Debit,Credit\n");
@@ -310,11 +504,10 @@ fn save_book(ctx: &Shared) {
         book.push_str(&format!("{},{},{},{},{},{}\n", l.date, l.entry, cell(&l.narration), cell(&l.account), l.debit.to_plain(), l.credit.to_plain()));
     }
     let mut bl = String::from("Bill,Date,Customer,Order,Total,Still owed,Status\n");
-    let (f, tt) = (retail_store::clock::fmt_date(from), retail_store::clock::fmt_date(to));
-    for b in bills.iter().rev().filter(|b| b.bill.date >= f && b.bill.date <= tt) {
+    for b in &bills {
         bl.push_str(&format!("{},{},{},{},{},{},{}\n", b.bill.number, b.bill.date, cell(&b.bill.customer_name), b.order_number, b.bill.total.to_plain(), b.due_left.to_plain(), b.bill.status));
     }
-    let dir = crate::print::documents_dir().join(&name);
+    let dir = crate::paths::bills_dir().join(&name);
     let r = std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::write(dir.join(format!("{name} book {label}.csv")), book))
         .and_then(|_| std::fs::write(dir.join(format!("{name} bills {label}.csv")), bl));
@@ -324,59 +517,74 @@ fn save_book(ctx: &Shared) {
     }
 }
 
-fn job_form(st: &NewOrder, j: &JobData) -> JobForm {
-    JobForm {
-        type_index: j.type_index as i32,
-        description: j.description.clone().into(),
-        fabric: if j.fabric == "shop" { 1 } else { 0 },
-        charge: j.charge.clone().into(),
-        pieces: j.pieces.clone().into(),
-        instructions: j.instructions.clone().into(),
-        measures: fmt::model(j.measures.iter().map(|(n, v)| Measure { name: n.clone().into(), value: v.clone().into() }).collect()),
-        note: j.note.clone().into(),
-    }
-    .tap(|_| {
-        let _ = st;
-    })
+/// Rupees for a box to type in: "500", "249.50", nothing for none.
+fn plain(p: Paise) -> String {
+    if p.is_zero() { String::new() } else { p.to_plain().trim_end_matches(".00").to_string() }
 }
-
-trait Tap: Sized {
-    fn tap(self, f: impl FnOnce(&Self)) -> Self {
-        f(&self);
-        self
-    }
-}
-impl<T> Tap for T {}
 
 fn push_jobs(ctx: &Shared, st: &St) {
     let s = st.borrow();
-    s.model.set_vec(s.jobs.iter().map(|j| job_form(&s, j)).collect::<Vec<_>>());
+    let n = &s.new;
+    n.model.set_vec(
+        n.jobs
+            .iter()
+            .map(|j| JobForm {
+                type_index: n.kinds.iter().position(|k| k.id == j.kind).map_or(-1, |i| i as i32),
+                description: j.description.clone().into(),
+                fabric: if j.fabric == "shop" { 1 } else { 0 },
+                charge: j.charge.clone().into(),
+                pieces: j.pieces.clone().into(),
+                instructions: j.instructions.clone().into(),
+                measures: fmt::model(j.measures.iter().map(|(n, v)| Measure { name: n.clone().into(), value: v.clone().into() }).collect()),
+                note: j.note.clone().into(),
+            })
+            .collect::<Vec<_>>(),
+    );
+    ctx.ui().global::<Tailor>().set_jobs(n.model.clone().into());
+    show_sum(ctx, n);
+}
+
+/// What the new order comes to, what is paid now, and what is left to collect.
+fn show_sum(ctx: &Shared, n: &NewOrder) {
     let ui = ctx.ui();
     let t = ui.global::<Tailor>();
-    t.set_jobs(s.model.clone().into());
-    update_total(ctx, &s);
+    let total: Paise = n.jobs.iter().filter_map(|j| Paise::parse(&j.charge).ok().map(|c| Paise(c.0 * j.pieces().unwrap_or(1)))).sum();
+    let advance = Paise::parse(&t.get_advance()).unwrap_or(Paise::ZERO).max(Paise::ZERO);
+    t.set_total(fmt::money_short(total));
+    t.set_advance_shown(fmt::money_short(advance));
+    t.set_left(fmt::money_short((total - advance).max(Paise::ZERO)));
 }
 
-fn update_total(ctx: &Shared, s: &NewOrder) {
-    let total: Paise = s.jobs.iter().filter_map(|j| Paise::parse(&j.charge).ok().map(|c| Paise(c.0 * j.pieces().unwrap_or(1)))).sum();
-    ctx.ui().global::<Tailor>().set_total(fmt::money_short(total));
+/// The owner's jobs to choose from, then "Add a job…" for the owner.
+fn load_kinds(ctx: &Shared, st: &St) {
+    let kinds = ctx.store.borrow().job_types().unwrap_or_default();
+    let mut names: Vec<String> = kinds.iter().map(|k| k.name.clone()).collect();
+    if ctx.is_owner() {
+        names.push("Add a job…".into());
+    }
+    ctx.ui().global::<Tailor>().set_job_types(fmt::strings(names));
+    st.borrow_mut().new.kinds = kinds;
 }
 
-fn job_for_type(ctx: &Shared, st: &NewOrder, type_index: usize) -> JobData {
-    let jt = st.types.get(type_index).cloned();
-    let mut j = JobData { type_index, fabric: "customer".into(), pieces: "1".into(), ..Default::default() };
-    if let Some(jt) = jt {
-        j.charge = if jt.default_charge.is_zero() { String::new() } else { jt.default_charge.to_plain().trim_end_matches(".00").to_string() };
-        j.measures = jt.fields.iter().map(|f| (f.clone(), String::new())).collect();
-        if let Some(cid) = st.customer_id {
-            if let Ok(Some((taken, last))) = ctx.store.borrow().last_measurements(cid, &jt.name) {
-                for (name, value) in &mut j.measures {
-                    if let Some((_, v)) = last.iter().find(|(n, _)| n == name) {
-                        *value = v.clone();
-                    }
-                }
-                j.note = format!("Filled from {}", fmt::date_text(&taken));
+/// An empty job of one of the owner's kinds, with its usual charge and the customer's last
+/// measurements for it.
+fn blank_job(ctx: &Shared, n: &NewOrder, kind: i64) -> JobData {
+    let mut j = JobData { kind, fabric: "customer".into(), pieces: "1".into(), ..Default::default() };
+    let Some(k) = n.kinds.iter().find(|k| k.id == kind) else { return j };
+    j.charge = plain(k.default_charge);
+    j.measures = k.fields.iter().map(|f| (f.clone(), String::new())).collect();
+    if let Some(cid) = n.customer_id
+        && let Ok(Some((taken, last))) = ctx.store.borrow().last_measurements(cid, &k.name)
+    {
+        let mut filled = false;
+        for (name, value) in &mut j.measures {
+            if let Some((_, v)) = last.iter().find(|(n, _)| same_name(n, name)) {
+                *value = v.clone();
+                filled = true;
             }
+        }
+        if filled {
+            j.note = format!("Filled from {}", fmt::date_text(&taken));
         }
     }
     j
@@ -384,69 +592,202 @@ fn job_for_type(ctx: &Shared, st: &NewOrder, type_index: usize) -> JobData {
 
 fn start_new(ctx: &Shared, st: &St) {
     fill_upi(ctx);
-    let types = ctx.store.borrow().job_types().unwrap_or_default();
+    load_kinds(ctx, st);
+    {
+        let n = &mut st.borrow_mut().new;
+        n.customer_id = None;
+        let first = blank_job(ctx, n, n.kinds.first().map_or(0, |k| k.id));
+        n.jobs = vec![first];
+    }
     let ui = ctx.ui();
     let t = ui.global::<Tailor>();
-    t.set_job_types(fmt::strings(types.iter().map(|j| j.name.clone())));
-    {
-        let mut s = st.borrow_mut();
-        s.types = types;
-        s.customer_id = None;
-        let first = job_for_type(ctx, &s, 0);
-        s.jobs = vec![first];
-    }
     for set in [Tailor::set_phone, Tailor::set_name, Tailor::set_found, Tailor::set_trial, Tailor::set_advance, Tailor::set_notes, Tailor::set_error] {
         set(&t, "".into());
     }
-    t.set_due(display_date(today() + time::Duration::days(7)).into());
+    t.set_due(display_date(today() + Duration::days(7)).into());
     t.set_own_use(false);
     t.set_advance_mode(0);
+    t.set_kw_open(false);
     push_jobs(ctx, st);
 }
 
-fn open_detail(ctx: &Shared, _st: &St, id: i64) {
+/// Opens the window for one of the owner's jobs, or for a new one.
+fn open_kind(ctx: &Shared, st: &St, id: Option<i64>, on_order: Option<usize>) {
+    let kinds = ctx.store.borrow().job_types().unwrap_or_default();
+    let kind = id.and_then(|id| kinds.iter().find(|k| k.id == id));
+    let ui = ctx.ui();
+    let t = ui.global::<Tailor>();
+    t.set_kw_new(kind.is_none());
+    t.set_kw_can_remove(kind.is_some() && on_order.is_none() && kinds.len() > 1);
+    t.set_kw_sure(false);
+    t.set_kw_name(kind.map(|k| k.name.clone()).unwrap_or_default().into());
+    t.set_kw_charge(kind.map(|k| plain(k.default_charge)).unwrap_or_default().into());
+    t.set_kw_like_names(fmt::strings(std::iter::once("None".to_string()).chain(kinds.iter().map(|k| k.name.clone()))));
+    t.set_kw_like(0);
+    t.set_kw_error("".into());
+    {
+        let k = &mut st.borrow_mut().kind;
+        k.id = kind.map(|k| k.id);
+        k.on_order = on_order;
+        k.fields = kind.map(|k| k.fields.iter().map(|f| JobField { was: f.clone(), name: f.clone() }).collect()).unwrap_or_default();
+    }
+    show_fields(ctx, st);
+    t.set_kw_open(true);
+}
+
+/// Puts the measurements in their boxes, with an empty one at the end for one more.
+fn show_fields(ctx: &Shared, st: &St) {
+    let s = st.borrow();
+    s.kind.boxes.set_vec(s.kind.fields.iter().map(|f| f.name.clone().into()).chain(std::iter::once(SharedString::new())).collect::<Vec<_>>());
+    ctx.ui().global::<Tailor>().set_kw_fields(s.kind.boxes.clone().into());
+}
+
+/// Saves the job in its window. On a new order, the job it was opened from becomes this one,
+/// and what was typed in it stays.
+fn save_kind(ctx: &Shared, st: &St) {
+    let ui = ctx.ui();
+    let t = ui.global::<Tailor>();
+    let typed = t.get_kw_charge();
+    let charge = match typed.trim() {
+        "" => Ok(Paise::ZERO),
+        c => Paise::parse(c),
+    };
+    let charge = match charge {
+        Ok(c) => c,
+        Err(e) => return t.set_kw_error(format!("Usual charge: {e}").into()),
+    };
+    let (id, on_order, fields) = {
+        let k = &st.borrow().kind;
+        (k.id, k.on_order, k.fields.clone())
+    };
+    let owner = ctx.actor();
+    let saved = ctx.store.borrow_mut().save_job_type(&owner, id, &t.get_kw_name(), charge, &fields);
+    let kind = match saved {
+        Ok(k) => k,
+        Err(e) => return t.set_kw_error(e.to_string().into()),
+    };
+    t.set_kw_open(false);
+    match on_order {
+        Some(job) => {
+            let before = st.borrow().new.kinds.iter().find(|k| k.id == kind).map(|k| k.default_charge);
+            load_kinds(ctx, st);
+            let n = &mut st.borrow_mut().new;
+            if id.is_none() {
+                let mut j = blank_job(ctx, n, kind);
+                if let Some(old) = n.jobs.get_mut(job) {
+                    (j.description, j.fabric, j.pieces, j.instructions) = (old.description.clone(), old.fabric.clone(), old.pieces.clone(), old.instructions.clone());
+                    *old = j;
+                }
+            } else {
+                let fresh = blank_job(ctx, n, kind);
+                for j in n.jobs.iter_mut().filter(|j| j.kind == kind) {
+                    let mut measures = fresh.measures.clone();
+                    for (name, value) in &mut measures {
+                        let was = fields.iter().find(|f| same_name(&f.name, name)).map(|f| f.was.clone()).unwrap_or_default();
+                        if let Some((_, v)) = j.measures.iter().find(|(n, _)| same_name(n, name) || same_name(n, &was)) {
+                            *value = v.clone();
+                        }
+                    }
+                    j.measures = measures;
+                    if before.is_some_and(|b| j.charge.trim() == plain(b)) {
+                        j.charge = fresh.charge.clone();
+                    }
+                }
+            }
+        }
+        None => refresh(ctx),
+    }
+    if on_order.is_some() {
+        push_jobs(ctx, st);
+    }
+    ctx.toast("Saved. New orders use it from now on", "success");
+}
+
+/// Fills an order's page and opens it.
+fn open_order(ctx: &Shared, st: &St, id: i64) {
     fill_upi(ctx);
     let ui = ctx.ui();
     let t = ui.global::<Tailor>();
     let store = ctx.store.borrow();
     let Ok(o) = store.tailoring_order(id) else { return };
-    t.set_business(store.tailoring_business().map(|b| b.name).unwrap_or_default().into());
-    // The advance goes back the way it came in, unless another way is chosen.
-    t.set_refund_mode(match store.advance_mode(id).ok().flatten() {
-        Some(PaymentMode::Upi) => 1,
-        Some(PaymentMode::Bank) | Some(PaymentMode::Card) => 2,
-        _ => 0,
-    });
     let s = &o.summary;
-    t.set_order_id(id as i32);
-    t.set_d_number(s.number.clone().into());
-    t.set_d_customer(if s.own_use { format!("{} (own use)", s.customer_name).into() } else { s.customer_name.clone().into() });
+    {
+        let mut st = st.borrow_mut();
+        st.order = id;
+        match ui.global::<App>().get_page().as_str() {
+            "tailoring-detail" => {}
+            "customer-detail" => st.from_customer = o.customer_id,
+            _ => st.from_customer = None,
+        }
+    }
+    let open = s.is_open();
+    t.set_d_customer(s.customer_name.clone().into());
     t.set_d_phone(s.customer_phone.clone().into());
     t.set_d_status(order_status_label(&s.status).into());
     t.set_d_status_code(s.status.clone().into());
     t.set_d_status_kind(status_kind(&s.status).into());
-    let mut dates = format!("Booked {} · ready by {}", fmt::date_text(&s.booked_on), fmt::date_text(&s.due_on));
-    if !s.trial_on.is_empty() {
-        dates.push_str(&format!(" · trial {}", fmt::date_text(&s.trial_on)));
-    }
-    t.set_d_dates(dates.into());
+    t.set_d_open(open);
+    let (day, kind) = match s.status.as_str() {
+        "ready" | "delivered" | "cancelled" => (String::new(), ""),
+        _ => match due_words(&s.due_on) {
+            (late, "danger") => (late, "danger"),
+            (day, "") => (format!("Ready by {day}"), "neutral"),
+            (day, near) => (format!("Ready by {}", day.to_lowercase()), near),
+        },
+    };
+    t.set_d_day(day.into());
+    t.set_d_day_kind(kind.into());
+    let bill = o.invoice_id.and_then(|i| store.invoice(i).ok());
+    let on = |what: &str, day: &str| if day.is_empty() { String::new() } else { format!("{what} {}", fmt::date_text(day)) };
+    let info = [
+        s.number.clone(),
+        s.customer_phone.clone(),
+        if s.status == "delivered" { String::new() } else { on("Booked", &s.booked_on) },
+        if open { on("Trial", &s.trial_on) } else { String::new() },
+        if s.status == "ready" { on("Promised for", &s.due_on) } else { String::new() },
+        if s.status == "delivered" { on("Handed over", &s.delivered_on) } else { String::new() },
+        bill.as_ref().map(|b| format!("Bill {}", b.number)).unwrap_or_default(),
+        if s.own_use { "Own use, not charged".into() } else if s.total.is_zero() { "No charge".into() } else { String::new() },
+    ];
+    // A line breaks between them, never inside one.
+    t.set_d_info(info.into_iter().filter(|x| !x.is_empty()).map(|x| x.replace(' ', "\u{a0}")).collect::<Vec<_>>().join(" · ").into());
+    t.set_d_bill(o.invoice_id.unwrap_or(0) as i32);
+
+    let charged = !s.own_use && !s.total.is_zero();
+    t.set_d_charged(charged);
     t.set_d_total(fmt::money_short(s.total));
-    t.set_d_advance(fmt::money_short(s.advance));
-    t.set_d_balance(fmt::money_short(s.balance()));
-    t.set_d_own_use(s.own_use);
-    t.set_d_free(!s.own_use && s.total.is_zero());
-    t.set_d_open(s.is_open());
+    t.set_d_paid(fmt::model(
+        store
+            .order_payments(id)
+            .unwrap_or_default()
+            .iter()
+            .map(|p| PaidLine { what: p.what.label().into(), when: format!("{} · {}", fmt::date_text(&p.date), p.mode.label()).into(), amount: fmt::money_short(p.amount) })
+            .collect(),
+    ));
+    let owed = s.status == "delivered" && s.left.0 > 0;
+    let (word, left, kind) = if s.status == "cancelled" {
+        ("", "Nothing to collect".into(), "")
+    } else if s.left.0 <= 0 {
+        ("", "Paid in full".into(), "success")
+    } else if owed {
+        ("Still owed", fmt::money_short(s.left), "warning")
+    } else {
+        ("To collect", fmt::money_short(s.left), "")
+    };
+    t.set_d_left_word(word.into());
+    t.set_d_left(left);
+    t.set_d_left_kind(kind.into());
+    t.set_d_owed(owed);
+
     t.set_d_notes(o.notes.clone().into());
     t.set_d_jobs(fmt::model(
         o.jobs
             .iter()
             .map(|j| JobView {
-                id: j.id as i32,
                 title: {
                     let name = retail_store::tailoring::pieces_label(j.pieces, &j.job_type);
                     if j.description.is_empty() { name.into() } else { format!("{name} – {}", j.description).into() }
                 },
-                pieces: j.pieces as i32,
                 fabric: if j.fabric_source == "shop" { "Cloth bought in our shop".into() } else { "Customer's own cloth".into() },
                 charge: if s.own_use {
                     "".into()
@@ -467,7 +808,7 @@ fn open_detail(ctx: &Shared, _st: &St, id: i64) {
             .rev()
             .map(|(i, (status, note, at))| {
                 // Booked again after the first is Ready undone.
-                let what = if i > 0 && status == "booked" { "Not ready yet" } else { status_label(status) };
+                let what = if i > 0 && status == "booked" && note.is_empty() { "Not ready yet" } else { status_label(status) };
                 EventRow {
                     when: format!("{} {}", fmt::date_text(at.get(..10).unwrap_or("")), at.get(11..16).unwrap_or("")).into(),
                     what: if note.is_empty() { what.into() } else { format!("{what} – {note}").into() },
@@ -475,11 +816,121 @@ fn open_detail(ctx: &Shared, _st: &St, id: i64) {
             })
             .collect(),
     ));
-    t.set_deliver_amount(s.balance().to_plain().into());
+
     t.set_new_due(fmt::date_text(&s.due_on).into());
+    t.set_cancel_reason("".into());
+    t.set_cancel_back(if s.advance.0 > 0 { fmt::money_short(s.advance) } else { "".into() });
+    // The advance goes back the way it came in, unless another way is chosen.
+    t.set_refund_mode(match store.advance_mode(id).ok().flatten() {
+        Some(PaymentMode::Upi) => 1,
+        Some(PaymentMode::Bank) | Some(PaymentMode::Card) => 2,
+        _ => 0,
+    });
     t.set_dialog_error("".into());
     drop(store);
     go(ctx, "tailoring-detail");
+}
+
+/// Opens the window that takes money on the order shown: an advance, at hand over, or what
+/// was still owed.
+fn open_pay(ctx: &Shared, st: &St, kind: i32) {
+    let Ok(o) = ctx.store.borrow().tailoring_order(st.borrow().order) else { return };
+    let s = &o.summary;
+    let ui = ctx.ui();
+    let t = ui.global::<Tailor>();
+    let (title, button) = match kind {
+        ADVANCE => (format!("Advance from {}", s.customer_name), "Save the advance"),
+        HAND_OVER => (format!("Hand over to {}", s.customer_name), "Hand over"),
+        _ => (format!("Collect from {}", s.customer_name), "Save"),
+    };
+    t.set_pay_kind(kind);
+    t.set_pay_title(title.into());
+    t.set_pay_button(button.into());
+    t.set_pay_money(s.left.0 > 0);
+    t.set_pay_modes(fmt::strings(MODES.iter().map(|m| m.label().to_string())));
+    t.set_pay_mode(0);
+    t.set_pay_amount(if kind == ADVANCE { "".into() } else { plain(s.left).into() });
+    t.set_pay_slip(true);
+    t.set_dialog_error("".into());
+    show_rest(ctx, st);
+    t.set_pay_open(true);
+}
+
+/// What the amount typed leaves to pay, said before it is saved.
+fn show_rest(ctx: &Shared, st: &St) {
+    let ui = ctx.ui();
+    let t = ui.global::<Tailor>();
+    let kind = t.get_pay_kind();
+    let typed = t.get_pay_amount();
+    let amount = if typed.trim().is_empty() { Some(Paise::ZERO) } else { Paise::parse(&typed).ok() };
+    let left = ctx.store.borrow().tailoring_order(st.borrow().order).map(|o| o.summary.left).unwrap_or_default();
+    let (note, note_kind) = match amount {
+        _ if kind == PAY_TAILOR || !t.get_pay_money() => (String::new(), ""),
+        None => (String::new(), ""),
+        Some(a) if a > left => (format!("Only {} is left to pay", fmt::money_short(left)), "danger"),
+        Some(a) if a == left => ("Paid in full".into(), "success"),
+        Some(a) if a.is_zero() && kind == ADVANCE => (String::new(), ""),
+        Some(a) if kind == ADVANCE => (format!("{} left to collect", fmt::money_short(left - a)), "info"),
+        Some(a) => (format!("{} will still be owed", fmt::money_short(left - a)), "warning"),
+    };
+    t.set_pay_note(note.into());
+    t.set_pay_note_kind(note_kind.into());
+}
+
+/// Saves the money in the window. Handing over prints nothing (the user, 2026-12-20: "waste
+/// of paper"): the bill is saved, and its print buttons are on the order's page.
+fn save_pay(ctx: &Shared, st: &St) {
+    let ui = ctx.ui();
+    let t = ui.global::<Tailor>();
+    let kind = t.get_pay_kind();
+    let typed = t.get_pay_amount();
+    let amount = if !t.get_pay_money() || typed.trim().is_empty() {
+        Paise::ZERO
+    } else {
+        match Paise::parse(&typed) {
+            Ok(a) => a,
+            Err(e) => return t.set_dialog_error(e.to_string().into()),
+        }
+    };
+    let at = t.get_pay_mode().clamp(0, 2) as usize;
+    let user = ctx.actor();
+    if kind == PAY_TAILOR {
+        let worker = st.borrow().worker;
+        let paid = ctx.store.borrow_mut().pay_worker(&user, worker, OUT_MODES[at], amount, "");
+        return match paid {
+            Ok(_) => {
+                t.set_pay_open(false);
+                refresh(ctx);
+                ctx.toast(format!("Paid {}", fmt::money_short(amount)), "success");
+            }
+            Err(e) => t.set_dialog_error(e.to_string().into()),
+        };
+    }
+    let mode = MODES[at];
+    let upi = if mode == PaymentMode::Upi { chosen_upi(ctx, t.get_upi_index()) } else { None };
+    let id = st.borrow().order;
+    let done = match kind {
+        ADVANCE => ctx.store.borrow_mut().add_tailoring_advance_to(&user, id, mode, amount, upi).map(|_| format!("Advance of {} saved", fmt::money_short(amount))),
+        HAND_OVER => {
+            let pays = if amount.is_zero() { vec![] } else { vec![(mode, amount)] };
+            let bill = ctx.store.borrow_mut().deliver_tailoring_order_to(&user, id, &pays, &new_client_key(), upi);
+            bill.map(|b| b.map(|b| format!("Handed over. Bill {} is saved", b.number)).unwrap_or_else(|| "Handed over".into()))
+        }
+        _ => ctx.store.borrow_mut().collect_stitching_due(&user, id, mode, amount, upi).map(|_| format!("Received {}", fmt::money_short(amount))),
+    };
+    match done {
+        Ok(said) => {
+            t.set_pay_open(false);
+            open_order(ctx, st, id);
+            if kind == ADVANCE && t.get_pay_slip() {
+                // The slip with what is left now; its own message says it is printing.
+                crate::print::print_slip(ctx, id);
+            } else {
+                ctx.toast(said, "success");
+            }
+        }
+        Err(e) => t.set_dialog_error(e.to_string().into()),
+    }
 }
 
 fn url_encode(s: &str) -> String {
@@ -492,70 +943,133 @@ fn url_encode(s: &str) -> String {
 }
 
 pub fn wire(ctx: &Shared) {
-    let st: St = Rc::new(RefCell::new(NewOrder::default()));
-    ctx.on_page("tailoring", refresh_list);
-    let s2 = st.clone();
-    ctx.on_page("tailoring-new", move |c| start_new(c, &s2));
+    let st: St = Rc::new(RefCell::new(State::default()));
+    let s = st.clone();
+    ctx.on_page("tailoring", move |c| opened(c, &s));
+    let s = st.clone();
+    ctx.on_page("tailoring-new", move |c| start_new(c, &s));
     let ui = ctx.ui();
     let t = ui.global::<Tailor>();
+    wire_lists(ctx, &st, &t);
+    wire_kinds(ctx, &st, &t);
+    wire_new(ctx, &st, &t);
+    wire_order(ctx, &st, &t);
+}
+
+/// The Tailoring page: its lists, its days, and the tailoring business's money.
+fn wire_lists(ctx: &Shared, st: &St, t: &Tailor) {
+    let c = ctx.clone();
+    t.on_view_changed(move || refresh(&c));
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_back(move || {
+        let customer = s.borrow_mut().from_customer.take();
+        match customer {
+            Some(id) => crate::people::open_customer(&c, id),
+            None => {
+                s.borrow_mut().keep_list = true;
+                go(&c, "tailoring");
+            }
+        }
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_list_changed(move || {
+        s.borrow_mut().before_search = None;
+        any_day(&c.ui().global::<Tailor>());
+        refresh(&c);
+    });
+    // A search looks through every order, whatever list is open; clearing it brings the list
+    // back.
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_search_changed(move || {
+        let ui = c.ui();
+        let t = ui.global::<Tailor>();
+        let before = s.borrow_mut().before_search.take();
+        if t.get_search().trim().is_empty() {
+            if let Some((list, day, from, to)) = before {
+                t.set_list(list);
+                t.set_day(day);
+                t.set_from(from);
+                t.set_to(to);
+            }
+        } else if before.is_some() {
+            s.borrow_mut().before_search = before;
+        } else if (t.get_list(), t.get_day()) != (ALL, 0) {
+            s.borrow_mut().before_search = Some((t.get_list(), t.get_day(), t.get_from(), t.get_to()));
+            t.set_list(ALL);
+            any_day(&t);
+        }
+        refresh(&c);
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_search_enter(move || {
+        let found = c.ui().global::<Tailor>().get_orders();
+        if slint::Model::row_count(&found) == 1
+            && let Some(o) = slint::Model::row_data(&found, 0)
+        {
+            open_order(&c, &s, o.id as i64);
+        }
+    });
+    let c = ctx.clone();
+    t.on_day_changed(move || {
+        let ui = c.ui();
+        let t = ui.global::<Tailor>();
+        if let Some((from, to)) = day_boxes(choice(choices(t.get_list()), t.get_day())) {
+            t.set_from(from);
+            t.set_to(to);
+        }
+        refresh(&c);
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_open(move |id| open_order(&c, &s, id as i64));
 
     let c = ctx.clone();
-    t.on_filter_changed(move || refresh_list(&c));
+    t.on_m_day_changed(move || {
+        let ui = c.ui();
+        let t = ui.global::<Tailor>();
+        if let Some((from, to)) = day_boxes(choice(&MONEY_DAYS, t.get_m_day())) {
+            t.set_m_from(from);
+            t.set_m_to(to);
+        }
+        refresh(&c);
+    });
     let c = ctx.clone();
-    t.on_r_changed(move || refresh_list(&c));
+    t.on_see_owed(move || open_list(&c, OWED));
     let c = ctx.clone();
     t.on_save_book(move || save_book(&c));
-
-    // Collecting a stitching due, or paying a tailor: 1 = collect on a bill, 2 = pay a tailor.
-    let target: Rc<std::cell::Cell<(u8, i64)>> = Rc::new(std::cell::Cell::new((0, 0)));
-    let (c, tg) = (ctx.clone(), target.clone());
-    t.on_collect(move |id| {
-        let due = c.store.borrow().stitching_dues().ok().and_then(|d| d.into_iter().find(|d| d.invoice_id == id as i64));
-        let Some(due) = due else { return };
-        let ui = c.ui();
-        let t = ui.global::<Tailor>();
-        tg.set((1, id as i64));
-        t.set_pay_collect(true);
-        t.set_pay_title(format!("Collect on {} from {} (owes {})", due.number, due.customer, due.left.format_inr()).into());
-        t.set_pay_amount(due.left.to_plain().into());
-        t.set_dialog_error("".into());
-        t.set_pay_open(true);
-    });
-    let (c, tg) = (ctx.clone(), target.clone());
-    t.on_pay(move |id| {
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_pay_tailor(move |id| {
         let w = c.store.borrow().workers().ok().and_then(|ws| ws.into_iter().find(|w| w.id == id as i64));
         let Some(w) = w else { return };
+        s.borrow_mut().worker = w.id;
         let ui = c.ui();
         let t = ui.global::<Tailor>();
-        tg.set((2, id as i64));
-        t.set_pay_collect(false);
-        t.set_pay_title(format!("Pay {} (you owe {})", w.name, w.payable.format_inr()).into());
-        t.set_pay_amount(w.payable.max(Paise::ZERO).to_plain().into());
+        t.set_pay_kind(PAY_TAILOR);
+        t.set_pay_title(format!("Pay {}, you owe {}", w.name, fmt::money_short(w.payable)).into());
+        t.set_pay_button("Save".into());
+        t.set_pay_money(true);
+        t.set_pay_modes(fmt::strings(OUT_MODES.iter().map(|m| m.label().to_string())));
+        t.set_pay_mode(0);
+        t.set_pay_amount(plain(w.payable).into());
+        t.set_pay_note("".into());
         t.set_dialog_error("".into());
         t.set_pay_open(true);
     });
-    let (c, tg) = (ctx.clone(), target);
-    t.on_save_pay(move || {
+    let c = ctx.clone();
+    t.on_move_cash(move || {
         let ui = c.ui();
         let t = ui.global::<Tailor>();
-        let amount = match Paise::parse(&t.get_pay_amount()) {
+        let amount = match Paise::parse(&t.get_mv_amount()) {
             Ok(a) => a,
             Err(e) => return t.set_dialog_error(e.to_string().into()),
         };
-        let mode = [PaymentMode::Cash, PaymentMode::Upi, PaymentMode::Bank][t.get_pay_mode().clamp(0, 2) as usize];
-        let user = c.actor();
-        let r = match tg.get() {
-            (1, id) => {
-                let upi = if mode == PaymentMode::Upi { chosen_upi(&c, t.get_upi_index()) } else { None };
-                c.store.borrow_mut().collect_stitching_due(&user, id, mode, amount, upi).map(|_| "Collected")
-            }
-            (_, id) => c.store.borrow_mut().pay_worker(&user, id, mode, amount, "").map(|_| "Paid"),
-        };
-        match r {
-            Ok(done) => {
-                t.set_pay_open(false);
-                refresh_list(&c);
-                c.toast(format!("{done} {}", amount.format_inr()), "success");
+        let how = retail_store::tailoring_money::CashMove::at(t.get_mv_how());
+        let owner = c.actor();
+        let done = c.store.borrow_mut().move_tailoring_cash(&owner, how, amount, &t.get_mv_note());
+        match done {
+            Ok(()) => {
+                t.set_mv_open(false);
+                refresh(&c);
+                c.toast(format!("Moved {} of tailoring cash", fmt::money_short(amount)), "success");
             }
             Err(e) => t.set_dialog_error(e.to_string().into()),
         }
@@ -587,75 +1101,152 @@ pub fn wire(ctx: &Shared) {
         match r {
             Ok(()) => {
                 t.set_bz_open(false);
-                refresh_list(&c);
-                c.toast(format!("Stitching bills now carry the name {}.", b.name.trim()), "success");
+                refresh(&c);
+                c.toast(format!("Slips and stitching bills now carry the name {}", b.name.trim()), "success");
             }
             Err(e) => t.set_dialog_error(e.to_string().into()),
         }
     });
-    let (c, s) = (ctx.clone(), st.clone());
-    t.on_open(move |id| open_detail(&c, &s, id as i64));
+}
 
+/// The owner's own jobs, and the window that adds or changes one (the user, 2026-12-20).
+fn wire_kinds(ctx: &Shared, st: &St, t: &Tailor) {
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_kind_open(move |id| open_kind(&c, &s, Some(id as i64).filter(|i| *i > 0), None));
+    let c = ctx.clone();
+    t.on_kind_move(move |id, up| {
+        let owner = c.actor();
+        let moved = c.store.borrow_mut().move_job_type(&owner, id as i64, up);
+        match moved {
+            Ok(()) => refresh(&c),
+            Err(e) => c.error(&e),
+        }
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_kw_like_changed(move || {
+        let at = c.ui().global::<Tailor>().get_kw_like();
+        let like = if at > 0 { c.store.borrow().job_types().unwrap_or_default().into_iter().nth(at as usize - 1) } else { None };
+        s.borrow_mut().kind.fields = like.map(|k| k.fields).unwrap_or_default().into_iter().map(|name| JobField { was: String::new(), name }).collect();
+        show_fields(&c, &s);
+    });
+    let s = st.clone();
+    t.on_kw_edit(move |i, name| {
+        let k = &mut s.borrow_mut().kind;
+        match k.fields.get_mut(i as usize) {
+            Some(f) => f.name = name.to_string(),
+            // Typing in the empty box adds the measurement, and an empty box after it.
+            None => {
+                k.fields.push(JobField { was: String::new(), name: name.to_string() });
+                k.boxes.push(SharedString::new());
+            }
+        }
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_kw_move(move |i, up| {
+        let i = i as usize;
+        let to = if up { i.wrapping_sub(1) } else { i + 1 };
+        {
+            let fields = &mut s.borrow_mut().kind.fields;
+            if i < fields.len() && to < fields.len() {
+                fields.swap(i, to);
+            }
+        }
+        show_fields(&c, &s);
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_kw_drop(move |i| {
+        {
+            let fields = &mut s.borrow_mut().kind.fields;
+            if (i as usize) < fields.len() {
+                fields.remove(i as usize);
+            }
+        }
+        show_fields(&c, &s);
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_kw_save(move || save_kind(&c, &s));
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_kw_remove(move || {
+        let Some(id) = s.borrow().kind.id else { return };
+        let owner = c.actor();
+        let gone = c.store.borrow_mut().remove_job_type(&owner, id);
+        let ui = c.ui();
+        let t = ui.global::<Tailor>();
+        match gone {
+            Ok(()) => {
+                t.set_kw_open(false);
+                refresh(&c);
+                c.toast(format!("{} is off your list", t.get_kw_name()), "success");
+            }
+            Err(e) => {
+                t.set_kw_sure(false);
+                t.set_kw_error(e.to_string().into());
+            }
+        }
+    });
+}
+
+/// A new stitching order.
+fn wire_new(ctx: &Shared, st: &St, t: &Tailor) {
     let (c, s) = (ctx.clone(), st.clone());
     t.on_phone_changed(move |phone| {
         let ui = c.ui();
         let t = ui.global::<Tailor>();
         let p = normalize_phone(&phone);
         let found = if p.len() == 10 { c.store.borrow().customer_by_phone(&p).ok().flatten() } else { None };
-        match found {
-            Some(cust) => {
-                t.set_name(cust.name.clone().into());
-                t.set_found("Existing customer".into());
-                s.borrow_mut().customer_id = Some(cust.id);
-                // Re-fill measurements from the customer's last order for each job.
-                let refreshed: Vec<JobData> = {
-                    let st = s.borrow();
-                    st.jobs
-                        .iter()
-                        .map(|j| {
-                            let mut n = job_for_type(&c, &st, j.type_index);
-                            n.description = j.description.clone();
-                            n.instructions = j.instructions.clone();
-                            n.fabric = j.fabric.clone();
-                            n.pieces = j.pieces.clone();
-                            if !j.charge.is_empty() {
-                                n.charge = j.charge.clone();
-                            }
-                            n
-                        })
-                        .collect()
-                };
-                s.borrow_mut().jobs = refreshed;
-                push_jobs(&c, &s);
-            }
-            None => {
-                t.set_found("".into());
-                s.borrow_mut().customer_id = None;
-            }
-        }
-    });
-
-    let (c, s) = (ctx.clone(), st.clone());
-    t.on_job_type_changed(move |job, ti| {
+        let Some(cust) = found else {
+            t.set_found("".into());
+            s.borrow_mut().new.customer_id = None;
+            return;
+        };
+        t.set_name(cust.name.clone().into());
+        t.set_found("Existing customer".into());
         {
-            let mut st = s.borrow_mut();
-            let mut n = job_for_type(&c, &st, ti.max(0) as usize);
-            if let Some(old) = st.jobs.get(job as usize) {
-                n.description = old.description.clone();
-                n.fabric = old.fabric.clone();
-                n.pieces = old.pieces.clone();
-            }
-            if let Some(slot) = st.jobs.get_mut(job as usize) {
-                *slot = n;
-            }
+            // Their measurements from the last order fill in for each job.
+            let n = &mut s.borrow_mut().new;
+            n.customer_id = Some(cust.id);
+            n.jobs = n
+                .jobs
+                .iter()
+                .map(|j| {
+                    let fresh = blank_job(&c, n, j.kind);
+                    JobData { measures: fresh.measures, note: fresh.note, charge: if j.charge.is_empty() { fresh.charge } else { j.charge.clone() }, ..j.clone() }
+                })
+                .collect();
         }
         push_jobs(&c, &s);
     });
 
     let (c, s) = (ctx.clone(), st.clone());
+    t.on_job_type_changed(move |job, at| {
+        let kind = s.borrow().new.kinds.get(at.max(0) as usize).map(|k| k.id);
+        match kind {
+            Some(kind) => {
+                let n = &mut s.borrow_mut().new;
+                let mut fresh = blank_job(&c, n, kind);
+                if let Some(old) = n.jobs.get_mut(job as usize) {
+                    (fresh.description, fresh.fabric, fresh.pieces, fresh.instructions) = (old.description.clone(), old.fabric.clone(), old.pieces.clone(), old.instructions.clone());
+                    *old = fresh;
+                }
+            }
+            // "Add a job…", the last choice; the box goes back to the job it was on until
+            // the new one is saved.
+            None => open_kind(&c, &s, None, Some(job as usize)),
+        }
+        push_jobs(&c, &s);
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_change_measures(move |job| {
+        let kind = s.borrow().new.jobs.get(job as usize).map(|j| j.kind);
+        if let Some(kind) = kind {
+            open_kind(&c, &s, Some(kind), Some(job as usize));
+        }
+    });
+
+    let (c, s) = (ctx.clone(), st.clone());
     t.on_edit_job(move |job, field, value| {
-        let mut st = s.borrow_mut();
-        if let Some(j) = st.jobs.get_mut(job as usize) {
+        let n = &mut s.borrow_mut().new;
+        if let Some(j) = n.jobs.get_mut(job as usize) {
             match field.as_str() {
                 "description" => j.description = value.to_string(),
                 "charge" => j.charge = value.to_string(),
@@ -665,35 +1256,32 @@ pub fn wire(ctx: &Shared) {
                 _ => {}
             }
         }
-        update_total(&c, &st);
+        show_sum(&c, n);
     });
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_advance_edited(move || show_sum(&c, &s.borrow().new));
 
     let (c, s) = (ctx.clone(), st.clone());
     t.on_step_pieces(move |job, by| {
-        {
-            let mut st = s.borrow_mut();
-            if let Some(j) = st.jobs.get_mut(job as usize) {
-                j.pieces = (j.pieces().unwrap_or(1) + by as i64).clamp(1, 99).to_string();
-            }
+        if let Some(j) = s.borrow_mut().new.jobs.get_mut(job as usize) {
+            j.pieces = (j.pieces().unwrap_or(1) + by as i64).clamp(1, 99).to_string();
         }
         push_jobs(&c, &s);
     });
 
     let s = st.clone();
     t.on_edit_measure(move |job, mi, value| {
-        if let Some(j) = s.borrow_mut().jobs.get_mut(job as usize) {
-            if let Some(m) = j.measures.get_mut(mi as usize) {
-                m.1 = value.to_string();
-            }
+        if let Some(m) = s.borrow_mut().new.jobs.get_mut(job as usize).and_then(|j| j.measures.get_mut(mi as usize)) {
+            m.1 = value.to_string();
         }
     });
 
     let (c, s) = (ctx.clone(), st.clone());
     t.on_add_job(move || {
         {
-            let mut st = s.borrow_mut();
-            let j = job_for_type(&c, &st, 0);
-            st.jobs.push(j);
+            let n = &mut s.borrow_mut().new;
+            let j = blank_job(&c, n, n.kinds.first().map_or(0, |k| k.id));
+            n.jobs.push(j);
         }
         push_jobs(&c, &s);
     });
@@ -701,9 +1289,9 @@ pub fn wire(ctx: &Shared) {
     let (c, s) = (ctx.clone(), st.clone());
     t.on_remove_job(move |i| {
         {
-            let mut st = s.borrow_mut();
-            if (i as usize) < st.jobs.len() && st.jobs.len() > 1 {
-                st.jobs.remove(i as usize);
+            let n = &mut s.borrow_mut().new;
+            if (i as usize) < n.jobs.len() && n.jobs.len() > 1 {
+                n.jobs.remove(i as usize);
             }
         }
         push_jobs(&c, &s);
@@ -711,65 +1299,17 @@ pub fn wire(ctx: &Shared) {
 
     let c = ctx.clone();
     t.on_quick_date(move |days| {
-        c.ui().global::<Tailor>().set_due(display_date(today() + time::Duration::days(days as i64)).into());
+        c.ui().global::<Tailor>().set_due(display_date(today() + Duration::days(days as i64)).into());
     });
 
     let (c, s) = (ctx.clone(), st.clone());
     t.on_save(move |print| {
         let ui = c.ui();
         let t = ui.global::<Tailor>();
-        let st = s.borrow();
-        let due = match parse_optional_date(&t.get_due()) {
-            Ok(d) => d,
-            Err(e) => return t.set_error(e.to_string().into()),
+        let input = match new_order(&c, &t, &s.borrow().new) {
+            Ok(i) => i,
+            Err(e) => return t.set_error(e.into()),
         };
-        let trial = match parse_optional_date(&t.get_trial()) {
-            Ok(d) => d,
-            Err(e) => return t.set_error(e.to_string().into()),
-        };
-        let mut jobs = Vec::new();
-        for (i, j) in st.jobs.iter().enumerate() {
-            let charge = if t.get_own_use() || j.charge.trim().is_empty() {
-                Paise::ZERO
-            } else {
-                match Paise::parse(&j.charge) {
-                    Ok(p) => p,
-                    Err(e) => return t.set_error(format!("Job {}: charge – {e}", i + 1).into()),
-                }
-            };
-            let Some(pieces) = j.pieces() else {
-                return t.set_error(format!("Job {}: pieces must be a whole number from 1 to 99", i + 1).into());
-            };
-            jobs.push(JobInput {
-                pieces,
-                job_type: st.types.get(j.type_index).map(|x| x.name.clone()).unwrap_or_default(),
-                description: j.description.clone(),
-                fabric_source: if j.fabric.is_empty() { "customer".into() } else { j.fabric.clone() },
-                measurements: j.measures.clone(),
-                instructions: j.instructions.clone(),
-                charge,
-            });
-        }
-        let advance = if t.get_own_use() || t.get_advance().trim().is_empty() {
-            vec![]
-        } else {
-            match Paise::parse(&t.get_advance()) {
-                Ok(a) if a.0 > 0 => vec![(MODES[t.get_advance_mode().clamp(0, 2) as usize], a)],
-                Ok(_) => vec![],
-                Err(e) => return t.set_error(format!("Advance – {e}").into()),
-            }
-        };
-        let input = TailoringOrderInput {
-            customer: CartCustomer { id: st.customer_id, name: t.get_name().to_string(), phone: t.get_phone().to_string(), ..Default::default() },
-            own_use: t.get_own_use(),
-            due_on: due,
-            trial_on: trial,
-            notes: t.get_notes().to_string(),
-            jobs,
-            advance,
-            upi_id: if t.get_advance_mode() == 1 { chosen_upi(&c, t.get_upi_index()) } else { None },
-        };
-        drop(st);
         let user = c.actor();
         let r = c.store.borrow_mut().create_tailoring_order(&user, &input);
         match r {
@@ -778,170 +1318,100 @@ pub fn wire(ctx: &Shared) {
                 if print {
                     crate::print::print_slip(&c, id);
                 }
-                open_detail(&c, &s, id);
+                open_order(&c, &s, id);
             }
             Err(e) => t.set_error(e.to_string().into()),
         }
     });
+}
 
+/// The order as it was typed, or what is wrong with it.
+fn new_order(ctx: &Shared, t: &Tailor, n: &NewOrder) -> Result<TailoringOrderInput, String> {
+    let own_use = t.get_own_use();
+    let due_on = parse_optional_date(&t.get_due()).map_err(|e| e.to_string())?;
+    let trial_on = parse_optional_date(&t.get_trial()).map_err(|e| e.to_string())?;
+    let mut jobs = Vec::new();
+    for (i, j) in n.jobs.iter().enumerate() {
+        let charge = if own_use || j.charge.trim().is_empty() { Paise::ZERO } else { Paise::parse(&j.charge).map_err(|e| format!("Job {}: charge – {e}", i + 1))? };
+        jobs.push(JobInput {
+            pieces: j.pieces().ok_or_else(|| format!("Job {}: pieces must be a whole number from 1 to 99", i + 1))?,
+            job_type: n.kinds.iter().find(|k| k.id == j.kind).map(|k| k.name.clone()).unwrap_or_default(),
+            description: j.description.clone(),
+            fabric_source: if j.fabric.is_empty() { "customer".into() } else { j.fabric.clone() },
+            measurements: j.measures.clone(),
+            instructions: j.instructions.clone(),
+            charge,
+        });
+    }
+    let typed = t.get_advance();
+    let advance = if own_use || typed.trim().is_empty() { Paise::ZERO } else { Paise::parse(&typed).map_err(|e| format!("Advance – {e}"))? };
+    let mode = MODES[t.get_advance_mode().clamp(0, 2) as usize];
+    Ok(TailoringOrderInput {
+        customer: CartCustomer { id: n.customer_id, name: t.get_name().to_string(), phone: t.get_phone().to_string(), ..Default::default() },
+        own_use,
+        due_on,
+        trial_on,
+        notes: t.get_notes().to_string(),
+        jobs,
+        advance: if advance.0 > 0 { vec![(mode, advance)] } else { vec![] },
+        upi_id: if mode == PaymentMode::Upi { chosen_upi(ctx, t.get_upi_index()) } else { None },
+    })
+}
+
+/// An order's page.
+fn wire_order(ctx: &Shared, st: &St, t: &Tailor) {
     let (c, s) = (ctx.clone(), st.clone());
     t.on_set_status(move |status| {
-        let id = c.ui().global::<Tailor>().get_order_id() as i64;
+        let id = s.borrow().order;
         let user = c.actor();
         let r = c.store.borrow_mut().set_tailoring_status(&user, id, &status, "");
         match r {
             Ok(()) => {
-                open_detail(&c, &s, id);
-                if status == "ready" {
-                    c.toast("Marked ready. Tap WhatsApp customer to tell them.", "success");
-                } else {
-                    c.toast("Marked not ready yet", "success");
-                }
+                open_order(&c, &s, id);
+                c.toast(if status == "ready" { "Marked ready. Press WhatsApp to tell the customer" } else { "Marked not ready yet" }, "success");
             }
             Err(e) => c.error(&e),
         }
     });
 
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_print_slip(move || crate::print::print_slip(&c, s.borrow().order));
     let c = ctx.clone();
-    t.on_print_slip(move || {
-        let id = c.ui().global::<Tailor>().get_order_id() as i64;
-        crate::print::print_slip(&c, id);
-    });
+    t.on_print_bill(move || crate::print::print_invoice(&c, c.ui().global::<Tailor>().get_d_bill() as i64, "thermal"));
+    let c = ctx.clone();
+    t.on_pdf_bill(move || crate::print::save_invoice_pdf(&c, c.ui().global::<Tailor>().get_d_bill() as i64));
 
-    let c = ctx.clone();
+    let (c, s) = (ctx.clone(), st.clone());
     t.on_message_customer(move || {
-        let ui = c.ui();
-        let t = ui.global::<Tailor>();
-        let id = t.get_order_id() as i64;
-        let Ok(o) = c.store.borrow().tailoring_order(id) else { return };
+        let Ok(o) = c.store.borrow().tailoring_order(s.borrow().order) else { return };
         let shop = c.store.borrow().company().map(|x| x.name).unwrap_or_default();
-        let s = &o.summary;
-        let text = if s.status == "ready" {
-            if s.balance().0 > 0 {
-                format!("Namaste {}, your {} is ready at {shop}. Balance to pay: {}. Order {}.", s.customer_name, s.jobs.to_lowercase(), s.balance().format_inr(), s.number)
-            } else {
-                format!("Namaste {}, your {} is ready at {shop}. Order {}.", s.customer_name, s.jobs.to_lowercase(), s.number)
-            }
-        } else {
-            format!("Namaste {}, this is {shop} about your stitching order {}.", s.customer_name, s.number)
+        let o = &o.summary;
+        let left = o.left.format_inr();
+        let text = match o.status.as_str() {
+            "ready" if o.left.0 > 0 => format!("Namaste {}, your {} is ready at {shop}. Left to pay: {left}. Order {}.", o.customer_name, o.jobs.to_lowercase(), o.number),
+            "ready" => format!("Namaste {}, your {} is ready at {shop}. Order {}.", o.customer_name, o.jobs.to_lowercase(), o.number),
+            "delivered" if o.left.0 > 0 => format!("Namaste {}, {left} is left to pay at {shop} for your stitching order {}.", o.customer_name, o.number),
+            _ => format!("Namaste {}, this is {shop} about your stitching order {}.", o.customer_name, o.number),
         };
-        let url = format!("https://wa.me/91{}?text={}", normalize_phone(&s.customer_phone), url_encode(&text));
+        let url = format!("https://wa.me/91{}?text={}", normalize_phone(&o.customer_phone), url_encode(&text));
         match paths::open_external(&url) {
             Ok(()) => c.toast("Opening WhatsApp with the message ready. Check it and press send.", "success"),
             Err(e) => c.toast(format!("Could not open WhatsApp: {e}"), "danger"),
         }
     });
 
-    let c = ctx.clone();
-    t.on_print_bill(move |id| crate::print::print_invoice(&c, id as i64, "thermal"));
-    let c = ctx.clone();
-    t.on_print_bill_a4(move |id| crate::print::print_invoice(&c, id as i64, "a4"));
-    let c = ctx.clone();
-    t.on_pdf_bill(move |id| crate::print::save_invoice_pdf(&c, id as i64));
-    let c = ctx.clone();
-    t.on_move_cash(move || {
-        let ui = c.ui();
-        let t = ui.global::<Tailor>();
-        let amount = match Paise::parse(&t.get_mv_amount()) {
-            Ok(a) => a,
-            Err(e) => return t.set_dialog_error(e.to_string().into()),
-        };
-        let how = retail_store::tailoring_money::CashMove::at(t.get_mv_how());
-        let owner = c.actor();
-        let done = c.store.borrow_mut().move_tailoring_cash(&owner, how, amount, &t.get_mv_note());
-        match done {
-            Ok(()) => {
-                t.set_mv_open(false);
-                refresh_list(&c);
-                c.toast(format!("Moved {} of tailoring cash.", amount.format_inr()), "success");
-            }
-            Err(e) => t.set_dialog_error(e.to_string().into()),
-        }
-    });
-
-    let c = ctx.clone();
-    t.on_open_invoice(move || {
-        let id = c.ui().global::<Tailor>().get_order_id() as i64;
-        let inv = c.store.borrow().tailoring_order(id).ok().and_then(|o| o.invoice_id);
-        if let Some(inv) = inv {
-            crate::print::save_invoice_pdf(&c, inv);
-        }
-    });
-
     let (c, s) = (ctx.clone(), st.clone());
-    t.on_deliver(move || {
-        let ui = c.ui();
-        let t = ui.global::<Tailor>();
-        let id = t.get_order_id() as i64;
-        let pays = if t.get_d_own_use() || t.get_d_free() {
-            vec![]
-        } else {
-            match Paise::parse(&t.get_deliver_amount()) {
-                Ok(a) if a.0 > 0 => vec![(MODES[t.get_deliver_mode().clamp(0, 2) as usize], a)],
-                Ok(_) => vec![],
-                Err(e) => return t.set_dialog_error(e.to_string().into()),
-            }
-        };
-        let user = c.actor();
-        let upi = if t.get_deliver_mode() == 1 { chosen_upi(&c, t.get_upi_index()) } else { None };
-        let r = c.store.borrow_mut().deliver_tailoring_order_to(&user, id, &pays, &new_client_key(), upi);
-        match r {
-            Ok(sale) => {
-                open_detail(&c, &s, id);
-                match sale {
-                    // The window stays open on the bill, with its print buttons.
-                    Some(sale) => {
-                        let ui = c.ui();
-                        let t = ui.global::<Tailor>();
-                        t.set_deliver_bill_number(sale.number.clone().into());
-                        t.set_deliver_bill_total(c.store.borrow().invoice(sale.invoice_id).map(|i| fmt::money(i.total)).unwrap_or_default());
-                        t.set_deliver_bill_id(sale.invoice_id as i32);
-                        t.set_deliver_open(true);
-                        crate::print::print_invoice(&c, sale.invoice_id, "thermal");
-                    }
-                    None => {
-                        c.ui().global::<Tailor>().set_deliver_open(false);
-                        c.toast("Handed over", "success");
-                    }
-                }
-            }
-            Err(e) => t.set_dialog_error(e.to_string().into()),
-        }
-    });
-
+    t.on_pay(move |kind| open_pay(&c, &s, kind));
     let (c, s) = (ctx.clone(), st.clone());
-    t.on_add_advance(move || {
-        let ui = c.ui();
-        let t = ui.global::<Tailor>();
-        let id = t.get_order_id() as i64;
-        let amount = match Paise::parse(&t.get_more_advance()) {
-            Ok(a) => a,
-            Err(e) => return t.set_dialog_error(e.to_string().into()),
-        };
-        let user = c.actor();
-        let upi = if t.get_more_mode() == 1 { chosen_upi(&c, t.get_upi_index()) } else { None };
-        let r = c.store.borrow_mut().add_tailoring_advance_to(&user, id, MODES[t.get_more_mode().clamp(0, 2) as usize], amount, upi);
-        match r {
-            Ok(()) => {
-                t.set_advance_open(false);
-                t.set_more_advance("".into());
-                open_detail(&c, &s, id);
-                if t.get_advance_print() {
-                    // The customer's slip with the new balance; the toast says it is printing.
-                    crate::print::print_slip(&c, id);
-                } else {
-                    c.toast("Advance saved", "success");
-                }
-            }
-            Err(e) => t.set_dialog_error(e.to_string().into()),
-        }
-    });
+    t.on_pay_edited(move || show_rest(&c, &s));
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_save_pay(move || save_pay(&c, &s));
 
     let (c, s) = (ctx.clone(), st.clone());
     t.on_change_date(move || {
         let ui = c.ui();
         let t = ui.global::<Tailor>();
-        let id = t.get_order_id() as i64;
+        let id = s.borrow().order;
         let d = match parse_date(&t.get_new_due()) {
             Ok(d) => d,
             Err(e) => return t.set_dialog_error(e.to_string().into()),
@@ -951,7 +1421,7 @@ pub fn wire(ctx: &Shared) {
         match r {
             Ok(()) => {
                 t.set_date_open(false);
-                open_detail(&c, &s, id);
+                open_order(&c, &s, id);
             }
             Err(e) => t.set_dialog_error(e.to_string().into()),
         }
@@ -961,36 +1431,57 @@ pub fn wire(ctx: &Shared) {
     t.on_cancel_order(move || {
         let ui = c.ui();
         let t = ui.global::<Tailor>();
-        let id = t.get_order_id() as i64;
-        let mode = [PaymentMode::Cash, PaymentMode::Upi, PaymentMode::Bank][t.get_refund_mode().clamp(0, 2) as usize];
+        let id = s.borrow().order;
+        let back = t.get_cancel_back();
+        let mode = OUT_MODES[t.get_refund_mode().clamp(0, 2) as usize];
         let user = c.actor();
         let r = c.store.borrow_mut().cancel_tailoring_order(&user, id, &t.get_cancel_reason(), mode);
         match r {
             Ok(()) => {
                 t.set_cancel_open(false);
-                open_detail(&c, &s, id);
-                c.toast("Order cancelled and advance refunded", "success");
+                open_order(&c, &s, id);
+                c.toast(if back.is_empty() { "Order cancelled".to_string() } else { format!("Order cancelled. Give back {back}") }, "success");
             }
             Err(e) => t.set_dialog_error(e.to_string().into()),
         }
     });
+}
 
-    let c = ctx.clone();
-    t.on_save_worker(move || {
-        let ui = c.ui();
-        let t = ui.global::<Tailor>();
-        let role = ["cutter", "tailor", "both"][t.get_w_role().clamp(0, 2) as usize];
-        let user = c.actor();
-        let r = c.store.borrow_mut().save_worker(&user, None, &t.get_w_name(), &t.get_w_phone(), role);
-        match r {
-            Ok(_) => {
-                t.set_workers_open(false);
-                t.set_w_name("".into());
-                t.set_w_phone("".into());
-                t.set_dialog_error("".into());
-                c.toast("Saved. Choose them on an order to track the work.", "success");
-            }
-            Err(e) => t.set_dialog_error(e.to_string().into()),
-        }
-    });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_days_of_a_choice() {
+        let t = date!(2026 - 12 - 20); // a Sunday
+        assert_eq!(Days::Any.span(t), None);
+        assert_eq!(Days::Today.span(t), Some((t, t)));
+        assert_eq!(Days::Tomorrow.span(t), Some((date!(2026 - 12 - 21), date!(2026 - 12 - 21))));
+        assert_eq!(Days::Week.span(t), Some((date!(2026 - 12 - 14), t)));
+        assert_eq!(Days::Month.span(t), Some((date!(2026 - 12 - 01), date!(2026 - 12 - 31))));
+        assert_eq!(Days::LastMonth.span(t), Some((date!(2026 - 11 - 01), date!(2026 - 11 - 30))));
+        assert_eq!(Days::LastMonth.span(date!(2027 - 03 - 31)), Some((date!(2027 - 02 - 01), date!(2027 - 02 - 28))));
+        assert_eq!(Days::Year.span(t), Some((date!(2026 - 04 - 01), date!(2027 - 03 - 31))));
+        assert_eq!(Days::LastYear.span(date!(2027 - 02 - 01)), Some((date!(2025 - 04 - 01), date!(2026 - 03 - 31))));
+    }
+
+    #[test]
+    fn days_typed_by_hand() {
+        assert_eq!(typed_days("", " ").unwrap(), None);
+        assert_eq!(typed_days("01-12-2026", "15 Dec 2026").unwrap(), Some((date!(2026 - 12 - 01), date!(2026 - 12 - 15))));
+        assert_eq!(typed_days("01-12-2026", "").unwrap(), Some((date!(2026 - 12 - 01), EVER.1)));
+        assert!(typed_days("15-12-2026", "01-12-2026").is_err());
+        assert!(typed_days("some day", "").is_err());
+    }
+
+    #[test]
+    fn a_saved_book_is_named_by_its_days() {
+        let t = date!(2026 - 12 - 20);
+        assert_eq!(period_name(Days::Month.span(t)), "December 2026");
+        assert_eq!(period_name(Days::Year.span(t)), "2026-27");
+        assert_eq!(period_name(Days::Today.span(t)), display_date(t));
+        assert_eq!(period_name(Days::Any.span(t)), "all time");
+        assert_eq!(period_name(Some((date!(2026 - 12 - 01), date!(2026 - 12 - 15)))), format!("{} to {}", display_date(date!(2026 - 12 - 01)), display_date(date!(2026 - 12 - 15))));
+        assert_eq!(period_name(Some((date!(2026 - 12 - 01), EVER.1))), format!("from {}", display_date(date!(2026 - 12 - 01))));
+    }
 }

@@ -72,6 +72,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     t!("tags_waiting_pieces", s.tags_waiting_pieces());
     t!("tags_to_print", s.tags_to_print());
     t!("reorder_suggestions", s.reorder_suggestions());
-    t!("tailoring_orders(all)", s.tailoring_orders(retail_store::tailoring::OrderFilter::All, ""));
+    t!("tailoring_orders(all)", s.tailoring_orders(retail_store::tailoring::OrderList::All, None, ""));
+    t!("tailoring_orders(owed)", s.tailoring_orders(retail_store::tailoring::OrderList::Owed, None, ""));
+    t!("tailoring_counts", s.tailoring_counts());
     Ok(())
 }

@@ -8,12 +8,13 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use retail_docs::tspl::Feed;
-use retail_docs::{AnnualSummary, InvoiceData, InvoiceLine, Renderer, SlipData, SlipJob, TaxRow, amount_in_words};
+use retail_docs::{AnnualSummary, InvoiceData, InvoiceLine, MoneyBox, PaidRow, Renderer, SlipData, SlipJob, TaxRow, amount_in_words};
 use retail_domain::Paise;
 use retail_domain::accounting::PaymentMode;
 use retail_domain::gst::{SupplyKind, pct};
 use retail_store::clock::display_date;
 use retail_store::setup::state_name;
+use retail_store::tailoring_money::PaidFor;
 
 use crate::{Shared, paths};
 
@@ -34,10 +35,6 @@ pub fn warm_up() {
 
 pub(crate) fn renderer() -> &'static Mutex<Renderer> {
     RENDERER.get_or_init(|| Mutex::new(Renderer::new()))
-}
-
-pub fn documents_dir() -> PathBuf {
-    paths::default_backup_dir().parent().map(|p| p.join("Local Retail Bills")).unwrap_or_else(|| PathBuf::from("Local Retail Bills"))
 }
 
 /// The UPI QR for `amount` on a document, or `None` when nothing is to pay or the shop has
@@ -65,6 +62,10 @@ pub(crate) fn invoice_data(ctx: &Shared, invoice_id: i64, width: &str, shared: b
     let inv = ctx.store.borrow().invoice(invoice_id).map_err(|e| e.to_string())?;
     let (still_to_pay, upi_id) = ctx.store.borrow().bill_still_to_pay(invoice_id).map_err(|e| e.to_string())?;
     let c = &inv.company;
+    // A stitching bill belongs to the tailoring business (Tailoring module §9): its own name,
+    // no GSTIN, the order it is for, and its money in one box, in whole rupees like its slip.
+    let stitching = ctx.store.borrow().stitching_doc(invoice_id).map_err(|e| e.to_string())?;
+    let rupees = |p: Paise| if stitching.is_some() { crate::fmt::money_short(p).to_string() } else { p.format_inr() };
     let inter = inv.supply == SupplyKind::InterState;
     let mut tax: std::collections::BTreeMap<i64, (Paise, Paise, Paise, Paise)> = Default::default();
     let lines = inv
@@ -82,10 +83,10 @@ pub(crate) fn invoice_data(ctx: &Shared, invoice_id: i64, width: &str, shared: b
                 description: l.description.clone(),
                 hsn: l.hsn.clone(),
                 qty: l.qty.to_string(),
-                price: l.unit_price.format_inr(),
+                price: rupees(l.unit_price),
                 discount: if l.discount.is_zero() { String::new() } else { l.discount.format_inr() },
                 rate: format!("{}%", pct(l.rate_bps)),
-                amount: l.net.format_inr(),
+                amount: rupees(l.net),
             }
         })
         .collect();
@@ -125,25 +126,9 @@ pub(crate) fn invoice_data(ctx: &Shared, invoice_id: i64, width: &str, shared: b
             payments.push(format!("UPI ref {}", utr_text(&p.utr)));
         }
     }
-    // A stitching bill belongs to the tailoring business (Tailoring module §9): its own name,
-    // no GSTIN, the order and its dates, the advance with its day, and dues collected since.
-    let stitching = ctx.store.borrow().stitching_doc(invoice_id).map_err(|e| e.to_string())?;
-    if !inv.advance_applied.is_zero() {
-        match &stitching {
-            Some(st) => {
-                let when = if st.advance_on.is_empty() { " earlier".to_string() } else { format!(" on {}", crate::fmt::date_text(&st.advance_on)) };
-                payments.insert(0, format!("Advance paid{when} {}", inv.advance_applied.format_inr()));
-            }
-            None => {
-                for (i, l) in credit_lines(ctx, invoice_id, inv.advance_applied).into_iter().enumerate() {
-                    payments.insert(i, l);
-                }
-            }
-        }
-    }
-    if let Some(s) = &stitching {
-        for (m, a) in &s.collected {
-            payments.push(format!("Received later by {} {}", m.label(), a.format_inr()));
+    if !inv.advance_applied.is_zero() && stitching.is_none() {
+        for (i, l) in credit_lines(ctx, invoice_id, inv.advance_applied).into_iter().enumerate() {
+            payments.insert(i, l);
         }
     }
     if inv.upi_waiting.0 > 0 && inv.cancelled_at.is_none() {
@@ -229,11 +214,8 @@ pub(crate) fn invoice_data(ctx: &Shared, invoice_id: i64, width: &str, shared: b
         cancelled,
         stitching: stitching.map(|s| retail_docs::StitchingPrint {
             order: s.order_number.clone(),
-            dates: [("Booked", &s.booked_on), ("Trial", &s.trial_on), ("Ready by", &s.due_on)]
-                .into_iter()
-                .filter(|(_, d)| !d.is_empty())
-                .map(|(l, d)| (l.to_string(), crate::fmt::date_text(d)))
-                .collect(),
+            booked: crate::fmt::date_text(&s.booked_on),
+            money: money_box(inv.total, &s.paid, s.due_left),
         }),
     })
 }
@@ -255,7 +237,37 @@ pub(crate) fn utr_text(utr: &str) -> String {
     chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
 }
 
-fn slip_data(ctx: &Shared, order_id: i64) -> Result<SlipData, String> {
+/// What a stitching order comes to, what was paid on it (each time with its day and way), and
+/// what is left, for the box on its slip and its bill.
+fn money_box(total: Paise, paid: &[retail_store::tailoring_money::OrderPayment], left: Paise) -> MoneyBox {
+    let mut rows: Vec<(PaidFor, Vec<&retail_store::tailoring_money::OrderPayment>)> = Vec::new();
+    for p in paid {
+        match rows.iter_mut().find(|(what, _)| *what == p.what) {
+            Some((_, of)) => of.push(p),
+            None => rows.push((p.what, vec![p])),
+        }
+    }
+    MoneyBox {
+        total: crate::fmt::money_short(total).into(),
+        paid: rows
+            .into_iter()
+            .map(|(what, of)| PaidRow {
+                label: what.label().into(),
+                amount: crate::fmt::money_short(of.iter().map(|p| p.amount).sum()).into(),
+                when: of
+                    .iter()
+                    .map(|p| {
+                        let when = format!("{} · {}", crate::fmt::date_text(&p.date), p.mode.label());
+                        if of.len() == 1 { when } else { format!("{when} {}", crate::fmt::money_short(p.amount)) }
+                    })
+                    .collect(),
+            })
+            .collect(),
+        left: if left.0 > 0 { crate::fmt::money_short(left).into() } else { String::new() },
+    }
+}
+
+pub(crate) fn slip_data(ctx: &Shared, order_id: i64) -> Result<SlipData, String> {
     let store = ctx.store.borrow();
     let o = store.tailoring_order(order_id).map_err(|e| e.to_string())?;
     let c = store.company().map_err(|e| e.to_string())?;
@@ -269,8 +281,8 @@ fn slip_data(ctx: &Shared, order_id: i64) -> Result<SlipData, String> {
         booked: crate::fmt::date_text(&s.booked_on),
         customer_name: s.customer_name.clone(),
         customer_phone: s.customer_phone.clone(),
-        trial: if s.trial_on.is_empty() { String::new() } else { crate::fmt::date_text(&s.trial_on) },
-        due: crate::fmt::date_text(&s.due_on),
+        trial: crate::fmt::day_text(&s.trial_on),
+        due: crate::fmt::day_text(&s.due_on),
         jobs: o
             .jobs
             .iter()
@@ -280,14 +292,16 @@ fn slip_data(ctx: &Shared, order_id: i64) -> Result<SlipData, String> {
                 fabric: if j.fabric_source == "shop" { "Cloth from our shop".into() } else { "Customer's own cloth".into() },
                 measurements: j.measurements.clone(),
                 instructions: j.instructions.clone(),
-                charge: if s.own_use { String::new() } else { j.line_charge().format_inr() },
+                charge: if s.own_use { String::new() } else { crate::fmt::money_short(j.line_charge()).into() },
             })
             .collect(),
-        total: s.total.format_inr(),
-        advance: s.advance.format_inr(),
-        balance: s.balance().format_inr(),
+        money: if s.own_use || s.total.is_zero() {
+            None
+        } else {
+            Some(money_box(s.total, &store.order_payments(order_id).map_err(|e| e.to_string())?, s.left))
+        },
         width,
-        upi: if s.own_use || !s.is_open() { None } else { upi_qr(ctx, None, s.balance(), &format!("Stitching {}", s.number), &s.number, false) },
+        upi: if s.left.0 > 0 && s.is_open() { upi_qr(ctx, store.tailoring_upi().ok().flatten(), s.left, &format!("Stitching {}", s.number), &s.number, false) } else { None },
     })
 }
 
@@ -800,7 +814,7 @@ pub fn save_invoice_pdf(ctx: &Shared, invoice_id: i64) {
     match pdf {
         Ok(bytes) => {
             let number = ctx.store.borrow().invoice(invoice_id).map(|i| i.number).unwrap_or_default();
-            let dir = documents_dir();
+            let dir = paths::bills_dir();
             let _ = std::fs::create_dir_all(&dir);
             let file = dir.join(format!("{}.pdf", number.replace('/', "-")));
             match std::fs::write(&file, bytes) {
@@ -988,7 +1002,7 @@ pub fn save_annual_summary(ctx: &Shared, data: &AnnualSummary) {
     let pdf = renderer().lock().map_err(|_| "renderer busy".to_string()).and_then(|r| r.annual_summary(data).map_err(|e| e.to_string()));
     match pdf {
         Ok(bytes) => {
-            let dir = documents_dir().parent().map(|p| p.join("Local Retail Reports")).unwrap_or_else(|| PathBuf::from("Local Retail Reports"));
+            let dir = paths::reports_dir();
             let _ = std::fs::create_dir_all(&dir);
             let file = dir.join(format!("{}.pdf", data.title.to_lowercase().replace(' ', "-")));
             match std::fs::write(&file, bytes) {
@@ -1008,7 +1022,7 @@ pub fn save_report_pdf(ctx: &Shared, doc: &retail_docs::ReportDoc, file_name: &s
     let pdf = renderer().lock().map_err(|_| "renderer busy".to_string()).and_then(|r| r.report(doc).map_err(|e| e.to_string()));
     match pdf {
         Ok(bytes) => {
-            let dir = crate::gst_files::reports_dir();
+            let dir = paths::reports_dir();
             let _ = std::fs::create_dir_all(&dir);
             let file = dir.join(file_name);
             match std::fs::write(&file, bytes) {
@@ -1028,7 +1042,7 @@ pub fn save_statement(ctx: &Shared, data: &retail_docs::StatementData) {
     let pdf = renderer().lock().map_err(|_| "renderer busy".to_string()).and_then(|r| r.statement(data).map_err(|e| e.to_string()));
     match pdf {
         Ok(bytes) => {
-            let dir = documents_dir().parent().map(|p| p.join("Local Retail Reports")).unwrap_or_else(|| PathBuf::from("Local Retail Reports"));
+            let dir = paths::reports_dir();
             let _ = std::fs::create_dir_all(&dir);
             let slug: String = data.party_name.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
             let file = dir.join(format!("statement-{}-{}.pdf", slug.trim_matches('-'), retail_store::clock::fmt_date(retail_store::clock::today())));

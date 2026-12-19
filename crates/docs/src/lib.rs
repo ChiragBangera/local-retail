@@ -130,17 +130,37 @@ pub struct InvoiceData {
     pub cancelled: String,
     /// The QR for what is still to pay on this bill, if anything.
     pub upi: Option<UpiQr>,
-    /// A stitching bill of the tailoring business: its order and dates (Tailoring module §9).
+    /// A stitching bill of the tailoring business: its order and money (Tailoring module §9).
     pub stitching: Option<StitchingPrint>,
 }
 
-/// The stitching order a tailoring bill is for.
+/// The stitching order a tailoring bill is for. Its money prints in the box, in place of the
+/// bill's totals, payments and due.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct StitchingPrint {
     /// e.g. "TO/2026-27/0004".
     pub order: String,
-    /// (label, date) pairs: Booked, Trial, Ready by.
-    pub dates: Vec<(String, String)>,
+    pub booked: String,
+    pub money: MoneyBox,
+}
+
+/// What a stitching order comes to, what was paid on it, and what is left: the box on both
+/// copies of its slip and on its bill.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MoneyBox {
+    pub total: String,
+    pub paid: Vec<PaidRow>,
+    /// Still to pay; empty once it is paid in full.
+    pub left: String,
+}
+
+/// Money paid on a stitching order: "Advance paid ₹500".
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PaidRow {
+    pub label: String,
+    pub amount: String,
+    /// The day and way of each payment in it: "22 Nov 2026 · Cash".
+    pub when: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -180,10 +200,9 @@ pub struct SlipData {
     pub trial: String,
     pub due: String,
     pub jobs: Vec<SlipJob>,
-    pub total: String,
-    pub advance: String,
-    pub balance: String,
-    /// "58", "80", or "a4".
+    /// None for work that is not charged.
+    pub money: Option<MoneyBox>,
+    /// "58" or "80".
     pub width: String,
     /// The QR for the balance to pay on delivery, on the customer copy only.
     pub upi: Option<UpiQr>,
@@ -817,7 +836,7 @@ mod tests {
             ("upi-receipt-80.pdf", r.receipt(&InvoiceData { width: "80".into(), ..bill.clone() }).unwrap()),
             ("upi-invoice.pdf", r.invoice_a4(&InvoiceData { upi: Some(shared.clone()), ..bill.clone() }).unwrap()),
         ];
-        let slip = SlipData { shop_name: "Demo Silks".into(), number: "TO/2026-27/0001".into(), balance: "₹499.00".into(), width: "80".into(), upi: Some(paper.clone()), ..Default::default() };
+        let slip = SlipData { shop_name: "Demo Silks".into(), number: "TO/2026-27/0001".into(), money: Some(MoneyBox { total: "₹499".into(), left: "₹499".into(), ..Default::default() }), width: "80".into(), upi: Some(paper.clone()), ..Default::default() };
         pdfs.push(("upi-slip.pdf", r.tailoring_slip(&slip).unwrap()));
         let st = StatementData { shop_name: "Demo Silks".into(), title: "Statement of account".into(), closing_text: "Asha owes ₹499.00".into(), upi: Some(shared), ..Default::default() };
         pdfs.push(("upi-statement.pdf", r.statement(&st).unwrap()));
@@ -840,22 +859,6 @@ mod tests {
         if let Some(dir) = std::env::var_os("RETAIL_DOCS_DUMP") {
             for (name, pdf) in &pdfs {
                 std::fs::write(std::path::PathBuf::from(&dir).join(name), pdf).unwrap();
-            }
-        }
-        // A whole slip with its QR, as pictures to look at (`DOCS_SAMPLE_DIR`).
-        if let Ok(dir) = std::env::var("DOCS_SAMPLE_DIR") {
-            let full = SlipData {
-                booked: "1 Dec 2026".into(),
-                customer_name: "Arjun".into(),
-                customer_phone: "9845012345".into(),
-                due: "8 Dec 2026".into(),
-                jobs: vec![SlipJob { job_type: "Pant / trouser".into(), fabric: "Customer's own cloth".into(), measurements: vec![("Length".into(), "40".into()), ("Waist".into(), "32".into())], charge: "₹500.00".into(), ..Default::default() }],
-                total: "₹500.00".into(),
-                advance: "₹1.00".into(),
-                ..slip.clone()
-            };
-            for (i, page) in r.pngs(PrintDoc::Slip(&full), 203.2).unwrap().iter().enumerate() {
-                std::fs::write(format!("{dir}/slip-qr-{i}.png"), page).unwrap();
             }
         }
     }
@@ -904,9 +907,40 @@ mod tests {
         }
     }
 
+    /// What a page says, its lines joined as they are drawn.
+    fn text_of(r: &Renderer, template: &str, data: String) -> String {
+        fn walk(frame: &typst::layout::Frame, out: &mut String) {
+            for (_, item) in frame.items() {
+                match item {
+                    typst::layout::FrameItem::Group(g) => walk(&g.frame, out),
+                    typst::layout::FrameItem::Text(t) => {
+                        out.push_str(&t.text);
+                        out.push(' ');
+                    }
+                    _ => {}
+                }
+            }
+        }
+        r.layout(template, data)
+            .unwrap()
+            .pages()
+            .iter()
+            .map(|p| {
+                let mut out = String::new();
+                walk(&p.frame, &mut out);
+                out
+            })
+            .collect::<Vec<_>>()
+            .join("\u{c}")
+    }
+
+    fn paid(label: &str, amount: &str, when: &[&str]) -> PaidRow {
+        PaidRow { label: label.into(), amount: amount.into(), when: when.iter().map(|w| w.to_string()).collect() }
+    }
+
     /// A stitching bill is the tailoring business's own (Tailoring module §9): its name, no
-    /// GSTIN or GST, the order with its dates, the advance with its day, and the UPI QR for
-    /// what is still to pay. `DOCS_SAMPLE_DIR` keeps the pictures.
+    /// GSTIN or GST, the order it is for, and one box with the total, what was paid and when,
+    /// and what is left (the user, 2026-12-20). `DOCS_SAMPLE_DIR` keeps the pictures.
     #[test]
     fn a_stitching_bill_is_the_tailoring_business_own() {
         let r = Renderer::new();
@@ -927,63 +961,113 @@ mod tests {
             customer_name: "Priya Rao".into(),
             customer_phone: "9845077665".into(),
             lines: vec![
-                InvoiceLine { no: "1".into(), description: "Blouse stitching – Silk blouse, princess cut".into(), hsn: "998821".into(), qty: "1".into(), price: "₹550.00".into(), amount: "₹550.00".into(), ..Default::default() },
-                InvoiceLine { no: "2".into(), description: "Saree fall and pico stitching".into(), hsn: "998821".into(), qty: "1".into(), price: "₹150.00".into(), amount: "₹150.00".into(), ..Default::default() },
+                InvoiceLine { no: "1".into(), description: "Blouse stitching – Silk blouse, princess cut".into(), hsn: "998821".into(), qty: "1".into(), price: "₹550".into(), amount: "₹550".into(), ..Default::default() },
+                InvoiceLine { no: "2".into(), description: "Saree Fall and Pico stitching".into(), hsn: "998821".into(), qty: "1".into(), price: "₹150".into(), amount: "₹150".into(), ..Default::default() },
             ],
-            totals: vec![("Price before discount".into(), "₹700.00".into())],
             total: "₹700".into(),
             amount_words: "Seven hundred rupees only".into(),
-            payments: vec!["Advance paid on 22 Nov 2026 ₹200.00".into(), "Paid by Cash ₹400.00".into()],
-            due: "₹100.00".into(),
             footer: "Thank you for choosing Demo Tailors.".into(),
-            bill_bars: code128_bars("TL/2026-27/0001").unwrap_or_default(),
+            bill_bars: code128_bars("26270001").unwrap_or_default(),
             width: "80".into(),
             upi: Some(UpiQr::new(&req, false).unwrap()),
             stitching: Some(StitchingPrint {
                 order: "TO/2026-27/0004".into(),
-                dates: vec![("Booked".into(), "22 Nov 2026".into()), ("Trial".into(), "24 Nov 2026".into()), ("Ready by".into(), "26 Nov 2026".into())],
+                booked: "22 Nov 2026".into(),
+                money: MoneyBox {
+                    total: "₹700".into(),
+                    paid: vec![paid("Advance paid", "₹200", &["22 Nov 2026 · Cash"]), paid("Paid at hand over", "₹400", &["26 Nov 2026 · UPI"])],
+                    left: "₹100".into(),
+                },
             }),
             ..Default::default()
         };
-        let a4 = r.pngs(PrintDoc::InvoiceA4(&bill), 100.0).unwrap();
-        let r80 = r.pngs(PrintDoc::Receipt(&bill), 203.2).unwrap();
-        let r58 = r.pngs(PrintDoc::Receipt(&InvoiceData { width: "58".into(), ..bill.clone() }), 203.2).unwrap();
-        assert!(a4[0].starts_with(b"\x89PNG") && r80[0].starts_with(b"\x89PNG") && r58[0].starts_with(b"\x89PNG"));
+        let full = InvoiceData {
+            upi: None,
+            stitching: bill.stitching.clone().map(|st| StitchingPrint {
+                money: MoneyBox { paid: vec![paid("Advance paid", "₹200", &["22 Nov 2026 · Cash"]), paid("Paid at hand over", "₹500", &["26 Nov 2026 · Cash"])], left: String::new(), ..st.money },
+                ..st
+            }),
+            ..bill.clone()
+        };
+        for (template, b) in [("receipt.typ", &bill), ("invoice.typ", &bill), ("receipt.typ", &full), ("invoice.typ", &full)] {
+            let says = text_of(&r, template, serde_json::to_string(b).unwrap());
+            for word in ["Priya Rao", "9845077665", "TO/2026-27/0004", "Total", "₹700", "Advance paid", "₹200", "22 Nov 2026 · Cash", "Paid at hand over"] {
+                assert!(says.contains(word), "{word} is not on {template}: {says}");
+            }
+            let owed = says.contains("LEFT TO PAY") && says.contains("₹100");
+            assert_eq!((owed, says.contains("PAID IN FULL")), if b.upi.is_some() { (true, false) } else { (false, true) }, "{says}");
+        }
         if let Ok(dir) = std::env::var("DOCS_SAMPLE_DIR") {
-            std::fs::write(format!("{dir}/stitching-a4.png"), &a4[0]).unwrap();
-            std::fs::write(format!("{dir}/stitching-80.png"), &r80[0]).unwrap();
-            std::fs::write(format!("{dir}/stitching-58.png"), &r58[0]).unwrap();
+            let narrow = InvoiceData { width: "58".into(), ..bill.clone() };
+            for (name, doc, dpi) in [("stitching-a4", PrintDoc::InvoiceA4(&bill), 100.0), ("stitching-80", PrintDoc::Receipt(&bill), 203.2), ("stitching-58", PrintDoc::Receipt(&narrow), 203.2), ("stitching-paid", PrintDoc::Receipt(&full), 203.2)] {
+                std::fs::write(format!("{dir}/{name}.png"), &r.pngs(doc, dpi).unwrap()[0]).unwrap();
+            }
         }
     }
 
-    /// A stitching slip's two copies part (the user, 2026-11-26): on a receipt printer each
-    /// copy is its own page with a cut after each; on A4 both stay on one page.
+    /// A stitching slip's two copies part (the user, 2026-11-26): each is its own page with a
+    /// cut after it. Both name the customer and say the total, what was paid and when, and
+    /// what is left (2026-12-20: the shop keeps the tailor copy in its stitching book).
     #[test]
-    fn a_slip_is_cut_between_its_copies() {
+    fn both_copies_of_a_slip_say_what_is_owed() {
         let r = Renderer::new();
+        let req = retail_domain::upi::UpiRequest {
+            upi_id: "demosilks@sbi".into(),
+            payee_name: "Demo Silks".into(),
+            amount: retail_domain::Paise(35_000),
+            note: "Stitching TO/2026-27/0004".into(),
+            reference: "TO/2026-27/0004".into(),
+            merchant_code: String::new(),
+        };
         let slip = SlipData {
             shop_name: "Demo Tailors".into(),
             number: "TO/2026-27/0004".into(),
             booked: "26 Nov 2026".into(),
             customer_name: "Priya Rao".into(),
-            due: "3 Dec 2026".into(),
-            jobs: vec![SlipJob { job_type: "Blouse".into(), description: "Silk, princess cut".into(), measurements: vec![("Bust".into(), "34".into()), ("Waist".into(), "30".into())], charge: "₹550.00".into(), ..Default::default() }],
-            total: "₹550.00".into(),
-            advance: "₹200.00".into(),
-            balance: "₹350.00".into(),
+            customer_phone: "9845077665".into(),
+            trial: "Tue 1 Dec 2026".into(),
+            due: "Thu 3 Dec 2026".into(),
+            jobs: vec![
+                SlipJob {
+                    job_type: "Blouse".into(),
+                    description: "Silk, princess cut".into(),
+                    fabric: "Customer's own cloth".into(),
+                    measurements: [("Bust", "34"), ("Waist", "30"), ("Shoulder", "14 1/2"), ("Sleeve Length", "10"), ("Front Neck", "7")].map(|(a, b)| (a.to_string(), b.to_string())).to_vec(),
+                    instructions: "Deep back neck".into(),
+                    charge: "₹550".into(),
+                },
+                SlipJob { job_type: "Saree Fall and Pico".into(), fabric: "Cloth from our shop".into(), charge: "₹150".into(), ..Default::default() },
+            ],
+            money: Some(MoneyBox { total: "₹700".into(), paid: vec![paid("Advance paid", "₹350", &["26 Nov 2026 · Cash ₹200", "28 Nov 2026 · UPI ₹150"])], left: "₹350".into() }),
             width: "80".into(),
-            ..Default::default()
+            upi: Some(UpiQr::new(&req, false).unwrap()),
         };
-        let pages = r.pngs(PrintDoc::Slip(&slip), 203.2).unwrap();
-        assert_eq!(pages.len(), 2, "customer copy and tailor copy");
+        let none = SlipData { money: Some(MoneyBox { total: "₹12,500".into(), left: "₹12,500".into(), ..Default::default() }), customer_name: "Venkataramana Subrahmanya Bhat".into(), upi: None, ..slip.clone() };
+        let full = SlipData { money: Some(MoneyBox { total: "₹700".into(), paid: vec![paid("Advance paid", "₹700", &["26 Nov 2026 · Cash"])], left: String::new() }), upi: None, ..slip.clone() };
+        let free = SlipData { money: None, upi: None, ..slip.clone() };
+        let pages = |d: &SlipData| -> Vec<String> { text_of(&r, "slip.typ", serde_json::to_string(d).unwrap()).split('\u{c}').map(String::from).collect() };
+        let both = pages(&slip);
+        assert_eq!(both.len(), 2, "customer copy and tailor copy");
+        for copy in &both {
+            for word in ["Priya Rao", "9845077665", "Thu 3 Dec 2026", "Total", "₹700", "Advance paid", "26 Nov 2026 · Cash ₹200", "28 Nov 2026 · UPI ₹150", "₹350", "Shoulder", "14 1/2", "Deep back neck"] {
+                assert!(copy.contains(word), "{word} is not on the copy: {copy}");
+            }
+        }
+        assert!(both[0].contains("LEFT TO PAY") && both[0].contains("bring this slip"));
+        assert!(both[1].contains("TO COLLECT") && !both[1].contains("bring this slip"));
+        assert!(pages(&none).iter().all(|c| c.contains("No advance paid") && c.contains("₹12,500")));
+        assert!(pages(&full).iter().all(|c| c.contains("PAID IN FULL") && !c.contains("TO COLLECT") && !c.contains("LEFT TO PAY")));
+        assert!(pages(&free).iter().all(|c| !c.contains("Total") && !c.contains("PAID")), "nothing about money on work that is not charged");
         let job = r.escpos(PrintDoc::Slip(&slip), 72.0).unwrap();
-        let cuts = job.windows(2).filter(|w| w == &[0x1D, 0x56]).count();
-        assert_eq!(cuts, 2, "a cut after each copy");
-        let a4 = r.pngs(PrintDoc::Slip(&SlipData { width: "a4".into(), ..slip.clone() }), 100.0).unwrap();
-        assert_eq!(a4.len(), 1);
+        assert_eq!(job.windows(2).filter(|w| w == &[0x1D, 0x56]).count(), 2, "a cut after each copy");
         if let Ok(dir) = std::env::var("DOCS_SAMPLE_DIR") {
-            std::fs::write(format!("{dir}/slip-customer.png"), &pages[0]).unwrap();
-            std::fs::write(format!("{dir}/slip-tailor.png"), &pages[1]).unwrap();
+            let narrow = SlipData { width: "58".into(), ..slip.clone() };
+            let narrow_none = SlipData { width: "58".into(), ..none.clone() };
+            for (name, d) in [("slip", &slip), ("slip-none", &none), ("slip-full", &full), ("slip-free", &free), ("slip-58", &narrow), ("slip-none-58", &narrow_none)] {
+                for (i, png) in r.pngs(PrintDoc::Slip(d), 203.2).unwrap().iter().enumerate() {
+                    std::fs::write(format!("{dir}/{name}-{}.png", ["customer", "tailor"][i]), png).unwrap();
+                }
+            }
         }
     }
 

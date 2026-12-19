@@ -7,7 +7,6 @@ pub fn money(p: Paise) -> SharedString {
     p.format_inr().into()
 }
 
-/// Whole rupees when there are no paise: `₹1,438`, else `₹1,438.50`.
 /// "3 at ₹949 · 6 at ₹1,049": a size's pieces at each of its prices, from
 /// `Store::size_prices` (PRD §28), so the counter and the vendor bill see the split at a
 /// glance. Empty for a size with one price.
@@ -18,6 +17,7 @@ pub fn price_split(rows: &[retail_store::catalog::VariantInfo]) -> String {
     rows.iter().map(|v| format!("{} at {}", if v.on_hand.is_positive() { v.on_hand.to_string() } else { "none".into() }, money_short(v.price))).collect::<Vec<_>>().join(" · ")
 }
 
+/// Whole rupees when there are no paise: `₹1,438`, else `₹1,438.50`.
 pub fn money_short(p: Paise) -> SharedString {
     if p.0 % 100 == 0 {
         let s = p.format_inr();
@@ -60,6 +60,14 @@ pub fn plural(n: i64, one: &str, many: &str) -> String {
 /// `2026-04-05` -> `05 Apr 2026`.
 pub fn date_text(iso: &str) -> String {
     retail_store::clock::parse_date(iso).map(retail_store::clock::display_date).unwrap_or_else(|_| iso.to_string())
+}
+
+/// `2026-04-05` -> `Sun 05 Apr 2026`, for a day promised to a customer; empty for no date.
+pub fn day_text(iso: &str) -> String {
+    match retail_store::clock::parse_date(iso) {
+        Ok(d) => format!("{} {}", &d.weekday().to_string()[..3], retail_store::clock::display_date(d)),
+        Err(_) => iso.to_string(),
+    }
 }
 
 /// An item's name with its brand beside it, as reports list items (PRD §19.5), so two

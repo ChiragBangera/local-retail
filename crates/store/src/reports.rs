@@ -22,8 +22,6 @@ pub struct DaySummary {
     pub discount: Paise,
     /// Not ready yet and promised for today (Home: "check they are back from the tailor").
     pub tailoring_due_today: i64,
-    /// Ready and promised for today; Tailoring's "due today" counts these too.
-    pub tailoring_ready_today: i64,
     pub tailoring_overdue: i64,
     pub tailoring_ready: i64,
     pub low_stock: i64,
@@ -1815,7 +1813,6 @@ impl Store {
             due_collected: Paise(one(&format!("SELECT SUM(p.amount) FROM payments p WHERE p.date = ?1 AND p.doc_type = 'due_receipt' AND NOT {SET_AGAINST_DUES}"))?),
             discount: Paise(one("SELECT SUM(discount) FROM sales_invoices WHERE date = ?1 AND status = 'final' AND tailoring_order_id IS NULL")?),
             tailoring_due_today: one("SELECT COUNT(*) FROM tailoring_orders WHERE due_on = ?1 AND status NOT IN ('delivered', 'cancelled', 'ready')")?,
-            tailoring_ready_today: one("SELECT COUNT(*) FROM tailoring_orders WHERE due_on = ?1 AND status = 'ready'")?,
             tailoring_overdue: one("SELECT COUNT(*) FROM tailoring_orders WHERE due_on < ?1 AND status NOT IN ('delivered', 'cancelled', 'ready')")?,
             tailoring_ready: one("SELECT COUNT(*) FROM tailoring_orders WHERE status = 'ready' AND ?1 = ?1")?,
             low_stock: one(

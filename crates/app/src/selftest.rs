@@ -9,7 +9,7 @@ use slint::{ComponentHandle, Model};
 
 use crate::ctx::go;
 use crate::products::open_detail;
-use crate::{Bill, Onboard, People, Products, Returns, Shared, SignIn, Stock, Tailor};
+use crate::{App, Bill, Onboard, People, Products, Returns, Shared, SignIn, Stock, Tailor};
 
 /// Signs in as a person does at the sign-in screen: their name, then their PIN.
 fn sign_in_as(c: &Shared, name: &str, pin: &str) {
@@ -1482,29 +1482,60 @@ fn run(c: &Shared) -> Vec<String> {
     if !t.get_error().is_empty() {
         eprintln!("       tailoring screen says: {}", t.get_error());
     }
-    let orders = c.store.borrow().tailoring_orders(retail_store::tailoring::OrderFilter::Open, "").unwrap_or_default();
-    check(orders.len() == 1 && orders[0].advance == Paise::from_rupees(200), "order saved with advance", &mut f);
+    let orders = c.store.borrow().tailoring_orders(retail_store::tailoring::OrderList::ToStitch, None, "").unwrap_or_default();
+    check(orders.len() == 1 && orders[0].advance == Paise::from_rupees(200) && orders[0].left == Paise::from_rupees(400), "order saved with advance", &mut f);
     if let Some(o) = orders.first() {
+        // The order says what is left to collect, and when the advance was paid and how (the
+        // user, 2026-12-20).
+        let today = retail_store::clock::display_date(retail_store::clock::today());
+        check(
+            t.get_d_left_word() == "To collect" && t.get_d_left() == "₹400" && t.get_d_total() == "₹600"
+                && t.get_d_paid().row_data(0).is_some_and(|p| p.what == "Advance paid" && p.amount == "₹200" && p.when == format!("{today} · Cash")),
+            "the order shows what to collect, and the advance with its day and way",
+            &mut f,
+        );
         // One step only (the user, 2026-12-01): Mark ready, and Not ready yet undoes it.
         t.invoke_set_status("ready".into());
-        let ready = t.get_d_status() == "Ready to hand over";
+        let ready = t.get_d_status() == "Ready";
         t.invoke_set_status("booked".into());
-        let undone = t.get_d_status() == "Booked" && t.get_d_events().row_data(0).is_some_and(|e| e.what == "Not ready yet");
-        check(ready && undone && t.get_advance_print(), &format!("Mark ready can be undone with Not ready yet ({ready}, {undone}), and an advance offers a fresh slip"), &mut f);
+        let undone = t.get_d_status() == "To stitch" && t.get_d_events().row_data(0).is_some_and(|e| e.what == "Not ready yet");
+        t.invoke_pay(crate::tailoring::ADVANCE);
+        check(ready && undone && t.get_pay_slip(), &format!("Mark ready can be undone with Not ready yet ({ready}, {undone}), and an advance offers a fresh slip"), &mut f);
+        t.set_pay_open(false);
         t.invoke_set_status("ready".into());
-        t.set_deliver_amount("400".into());
-        t.invoke_deliver();
+
+        // Handing over says how much to collect and what stays owed, and prints nothing (the
+        // user, 2026-12-20: "waste of paper").
+        t.invoke_pay(crate::tailoring::HAND_OVER);
+        let asked = t.get_pay_open() && t.get_pay_amount() == "400" && t.get_pay_title().contains("Lakshmi");
+        t.set_pay_amount("300".into());
+        t.invoke_pay_edited();
+        let part = t.get_pay_note() == "₹100 will still be owed";
+        t.set_pay_amount("500".into());
+        t.invoke_pay_edited();
+        let over = t.get_pay_note() == "Only ₹400 is left to pay";
+        t.set_pay_amount("400".into());
+        t.invoke_pay_edited();
+        check(asked && part && over && t.get_pay_note() == "Paid in full", &format!("Hand over asks for what is left, and says what stays owed ({asked}, {part}, {over})"), &mut f);
+        t.invoke_save_pay();
         let done = c.store.borrow().tailoring_order(o.id).map(|d| d.summary.status).unwrap_or_default();
-        check(done == "delivered", "order handed over", &mut f);
+        check(done == "delivered" && !t.get_pay_open() && t.get_d_left() == "Paid in full" && t.get_d_paid().row_count() == 2, "order handed over, paid in full, with both payments shown", &mut f);
 
         // Tailoring kept apart from the shop (Tailoring module §9).
         let bill = c.store.borrow().tailoring_order(o.id).ok().and_then(|d| d.invoice_id).and_then(|id| c.store.borrow().invoice(id).ok());
         let number = bill.map(|b| b.number).unwrap_or_default();
-        check(number.starts_with("TL/"), "the stitching bill has its own number series", &mut f);
-        // The window stays on the bill with its print buttons (the user's dad, 2026-11-28).
-        check(t.get_deliver_open() && t.get_deliver_bill_id() > 0 && t.get_deliver_bill_number() == number.as_str(), "after Hand over the stitching bill shows with Print receipt and Print A4 bill", &mut f);
-        t.set_deliver_open(false);
-        t.set_deliver_bill_id(0);
+        check(number.starts_with("TL/") && t.get_d_info().contains(&number), "the stitching bill has its own number series", &mut f);
+        let prints = std::env::temp_dir().join("local-retail-print");
+        let stem = number.replace('/', "-");
+        let printed = std::fs::read_dir(&prints).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with(&stem))).unwrap_or(false);
+        check(!printed && t.get_d_bill() > 0, "nothing prints at hand over; Print bill is on the order", &mut f);
+        let saved = crate::paths::bills_dir().join(format!("{stem}.pdf"));
+        let apart = saved.starts_with(std::env::temp_dir());
+        if apart {
+            let _ = std::fs::remove_file(&saved);
+            t.invoke_pdf_bill();
+        }
+        check(apart && saved.is_file(), "A4 / PDF saves the stitching bill, and what a test saves stays out of Documents", &mut f);
         check(
             !c.store.borrow().invoices("", None, None, 500).unwrap_or_default().iter().any(|b| b.number == number),
             "the stitching bill is not in the shop's Bills",
@@ -1519,30 +1550,116 @@ fn run(c: &Shared) -> Vec<String> {
         let inv_id = c.store.borrow().tailoring_order(o.id).ok().and_then(|d| d.invoice_id).unwrap_or(0);
         let printed = crate::print::invoice_data(c, inv_id, "80", false);
         check(
-            printed.as_ref().is_ok_and(|d| d.shop_name == "Demo Tailors" && d.shop_gstin.is_empty() && d.title == "Bill" && d.tax_rows.is_empty() && d.stitching.is_some()),
-            "the stitching bill prints as Demo Tailors, with its order and no GST",
+            printed.as_ref().is_ok_and(|d| d.shop_name == "Demo Tailors" && d.shop_gstin.is_empty() && d.title == "Bill" && d.tax_rows.is_empty() && d.stitching.as_ref().is_some_and(|s| s.money.total == "₹600" && s.money.left.is_empty() && s.money.paid.len() == 2)),
+            "the stitching bill prints as Demo Tailors, with its order, every payment, and no GST",
             &mut f,
         );
         let shop_pl = c.store.borrow().profit_and_loss(retail_store::clock::today(), retail_store::clock::today()).unwrap_or_default();
-        let own_pl = c.store.borrow().tailoring_profit_and_loss(retail_store::clock::today(), retail_store::clock::today()).unwrap_or_default();
+        let own_income = -c.store.borrow().tailoring_balance(retail_domain::accounting::acct::TAILORING_INCOME).unwrap_or_default();
         check(
-            !shop_pl.income.iter().any(|l| l.code == retail_domain::accounting::acct::TAILORING_INCOME) && own_pl.total_income == Paise::from_rupees(600) && c.store.borrow().books_balance().unwrap_or(false),
+            !shop_pl.income.iter().any(|l| l.code == retail_domain::accounting::acct::TAILORING_INCOME) && own_income == Paise::from_rupees(600) && c.store.borrow().books_balance().unwrap_or(false),
             "stitching income is in the tailoring book only, never the shop's profit",
             &mut f,
         );
+
+        // One list of orders, found by day or by name, which comes back as it was left.
+        let found = |t: &Tailor| (0..t.get_orders().row_count()).filter_map(|i| t.get_orders().row_data(i)).map(|r| r.left.to_string()).collect::<Vec<_>>();
         go(c, "tailoring");
+        let none = t.get_list() == 0 && found(&t).is_empty();
+        t.set_list(3);
+        t.invoke_list_changed();
+        t.set_day(1);
+        t.invoke_day_changed();
+        let handed = found(&t) == ["Paid"] && t.get_from() == today.as_str() && t.get_to() == today.as_str();
+        t.set_day(2);
+        t.invoke_day_changed();
+        let yesterday = found(&t).is_empty();
+        t.set_search("lakshmi".into());
+        t.invoke_search_changed();
+        let all = t.get_list() == 4 && found(&t).len() == 1;
+        t.invoke_search_enter();
+        let opened = ui.global::<App>().get_page() == "tailoring-detail";
+        t.invoke_back();
+        let kept = t.get_list() == 4 && t.get_search() == "lakshmi";
+        t.set_search("".into());
+        t.invoke_search_changed();
+        let back = t.get_list() == 3 && t.get_day() == 2;
+        check(none && handed && yesterday && all && opened && kept && back, &format!("orders are listed by day, and a search looks through all of them ({none}, {handed}, {yesterday}, {all}, {opened}, {kept}, {back})"), &mut f);
+
+        // Tailoring's own money, each payment under its day.
         t.set_view(1);
-        t.invoke_filter_changed();
+        t.invoke_view_changed();
+        let rows: Vec<String> = (0..t.get_m_payments().row_count()).filter_map(|i| t.get_m_payments().row_data(i)).map(|r| r.c.to_string()).collect();
+        let figures: Vec<String> = (0..t.get_m_figures().row_count()).filter_map(|i| t.get_m_figures().row_data(i)).map(|k| k.value.to_string()).collect();
         check(
-            t.get_money_shown() && t.get_m_cash() == "₹600" && (0..t.get_bills().row_count()).filter_map(|i| t.get_bills().row_data(i)).any(|b| b.number.as_str() == number),
-            "Tailoring shows its own cash and its stitching bills",
+            t.get_n_cash() == "₹600" && rows == ["₹600", "₹400", "₹200"] && figures == ["₹600", "₹600", "₹600"],
+            &format!("Tailoring shows its own money, each payment under its day ({rows:?}, {figures:?})"),
             &mut f,
         );
-        t.set_view(3);
-        t.invoke_filter_changed();
-        check(t.get_r_bills() == "₹600" && t.get_r_profit() != "", "Tailoring's own reports show its bills", &mut f);
-        t.set_view(0);
-        t.invoke_filter_changed();
+    }
+
+    eprintln!("selftest: the owner's own jobs and measurements");
+    {
+        go(c, "tailoring");
+        t.set_view(2);
+        t.invoke_view_changed();
+        let before = t.get_kinds().row_count();
+        t.invoke_kind_open(0);
+        t.set_kw_name("sherwani".into());
+        t.set_kw_charge("1500".into());
+        t.invoke_kw_edit(0, "Full Length".into());
+        t.invoke_kw_edit(1, "Chest".into());
+        t.invoke_kw_edit(2, "Waist".into());
+        t.invoke_kw_move(2, true);
+        t.invoke_kw_drop(2);
+        let boxes = t.get_kw_fields().row_count();
+        t.invoke_kw_save();
+        let last = t.get_kinds().row_data(before);
+        check(
+            boxes == 3 && !t.get_kw_open() && last.as_ref().is_some_and(|k| k.name == "Sherwani" && k.charge == "₹1,500" && k.fields == "Full Length, Waist"),
+            &format!("the owner adds a job with their own measurements ({boxes}, {last:?})"),
+            &mut f,
+        );
+        // On a new order it is there to choose, and what is measured for it changes without
+        // losing what is typed.
+        go(c, "tailoring-new");
+        let names: Vec<String> = (0..t.get_job_types().row_count()).filter_map(|i| t.get_job_types().row_data(i)).map(|s| s.to_string()).collect();
+        let at = names.iter().position(|n| n == "Sherwani").unwrap_or(0) as i32;
+        t.invoke_job_type_changed(0, at);
+        t.invoke_edit_measure(0, 1, "34 1/2".into());
+        t.invoke_edit_job(0, "instructions".into(), "Golden buttons".into());
+        t.invoke_change_measures(0);
+        t.invoke_kw_edit(1, "Waist Round".into());
+        t.invoke_kw_edit(2, "Neck".into());
+        t.invoke_kw_save();
+        let job = t.get_jobs().row_data(0);
+        let measures: Vec<String> = job.iter().flat_map(|j| (0..j.measures.row_count()).filter_map(|i| j.measures.row_data(i))).map(|m| format!("{}={}", m.name, m.value)).collect();
+        check(
+            names.last().is_some_and(|n| n == "Add a job…") && measures == ["Full Length=", "Waist Round=34 1/2", "Neck="]
+                && job.is_some_and(|j| j.charge == "1500" && j.instructions == "Golden buttons" && j.type_index == at),
+            &format!("what is measured changes from a new order, and what was typed stays ({measures:?})"),
+            &mut f,
+        );
+        // "Add a job…" opens the window, and the new job takes its place on the order.
+        t.invoke_job_type_changed(0, names.len() as i32 - 1);
+        let open = t.get_kw_open() && t.get_kw_new() && t.get_jobs().row_data(0).is_some_and(|j| j.type_index == at);
+        t.set_kw_name("Frock".into());
+        t.set_kw_like(1);
+        t.invoke_kw_like_changed();
+        let like = t.get_kw_fields().row_count() > 2;
+        t.invoke_kw_save();
+        let on_order = t.get_jobs().row_data(0).is_some_and(|j| j.measures.row_count() > 1 && j.type_index == names.len() as i32 - 1);
+        check(open && like && on_order, &format!("a job missing from the list is added from the order ({open}, {like}, {on_order})"), &mut f);
+        // Taken off again, so the rest of the self-test starts from the usual list.
+        go(c, "tailoring");
+        t.set_view(2);
+        t.invoke_view_changed();
+        for name in ["Sherwani", "Frock"] {
+            let id = (0..t.get_kinds().row_count()).filter_map(|i| t.get_kinds().row_data(i)).find(|k| k.name == name).map_or(0, |k| k.id);
+            t.invoke_kind_open(id);
+            t.invoke_kw_remove();
+        }
+        check(t.get_kinds().row_count() == before, "a job can be taken off the list", &mut f);
     }
 
     eprintln!("selftest: return");

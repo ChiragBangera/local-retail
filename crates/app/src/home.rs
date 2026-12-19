@@ -337,7 +337,7 @@ fn refresh(ctx: &Shared) {
         work.push(WorkItem {
             kind: "danger".into(),
             title: format!("{} past the promised date", fmt::plural(s.tailoring_overdue, "stitching order is", "stitching orders are")).into(),
-            detail: "Call the tailor, or tell the customer a new date.".into(),
+            detail: "Finish it soon, or tell the customer a new date.".into(),
             action: "Open tailoring".into(),
             target: "tailoring".into(),
         });
@@ -345,8 +345,8 @@ fn refresh(ctx: &Shared) {
     if s.tailoring_due_today > 0 {
         work.push(WorkItem {
             kind: "warning".into(),
-            title: format!("{} due today", fmt::plural(s.tailoring_due_today, "stitching order", "stitching orders")).into(),
-            detail: "Check they are back from the tailor.".into(),
+            title: format!("{} for today", fmt::plural(s.tailoring_due_today, "stitching order is promised", "stitching orders are promised")).into(),
+            detail: "Mark it ready when the stitching is done.".into(),
             action: "Open tailoring".into(),
             target: "tailoring".into(),
         });
@@ -357,7 +357,7 @@ fn refresh(ctx: &Shared) {
             title: format!("{} ready to hand over", fmt::plural(s.tailoring_ready, "stitching order", "stitching orders")).into(),
             detail: "You can tell the customer it is ready.".into(),
             action: "Open tailoring".into(),
-            target: "tailoring".into(),
+            target: "tailoring-ready".into(),
         });
     }
     if s.purchase_drafts > 0 {
@@ -400,7 +400,7 @@ fn refresh(ctx: &Shared) {
         home.set_counter_note(note.into());
         let backup_problem = work.iter().any(|w| w.target == "backup");
         let stitching = ctx.store.borrow().allowed(&u, retail_store::people::Allow::Stitching);
-        work.retain(|w| w.target == "upi-waiting" || w.target == "clock" || (stitching && w.target == "tailoring"));
+        work.retain(|w| w.target == "upi-waiting" || w.target == "clock" || (stitching && w.target.starts_with("tailoring")));
         if backup_problem {
             work.push(WorkItem { kind: "warning".into(), title: "The backup needs the owner".into(), detail: "Tell the owner when they are in.".into(), action: "".into(), target: "".into() });
         }
@@ -467,6 +467,8 @@ pub fn wire(ctx: &Shared) {
         } else if target == "sales" {
             // Offers, where the sales are.
             go(&c, "offers");
+        } else if target == "tailoring-ready" {
+            crate::tailoring::open_list(&c, crate::tailoring::READY);
         } else if target == "crash-seen" {
             if let Some(dir) = c.data_dir.borrow().clone() {
                 crate::crash::mark_seen(&dir);

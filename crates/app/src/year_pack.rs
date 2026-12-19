@@ -344,7 +344,7 @@ fn refresh(ctx: &Shared) {
     } else {
         checks.iter().filter(|c| !c.ok).map(|c| c.text.clone()).collect::<Vec<_>>().join(" ").into()
     });
-    a.set_yp_folder(format!("Files go in {}", crate::gst_files::reports_dir().join(y.folder()).display()).into());
+    a.set_yp_folder(format!("Files go in {}", crate::paths::reports_dir().join(y.folder()).display()).into());
 }
 
 fn save(ctx: &Shared) {
@@ -355,7 +355,7 @@ fn save(ctx: &Shared) {
         Ok(p) => p,
         Err(e) => return ctx.toast(format!("Could not prepare the year-end reports: {e}"), "danger"),
     };
-    match write(&crate::gst_files::reports_dir(), &pack) {
+    match write(&crate::paths::reports_dir(), &pack) {
         Ok(dir) => {
             a.set_yp_open(false);
             let _ = paths::open_external(&dir.display().to_string());

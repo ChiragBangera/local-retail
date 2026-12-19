@@ -443,7 +443,7 @@ fn refresh_vendors(ctx: &Shared) {
     ));
 }
 
-fn open_customer(ctx: &Shared, id: i64) {
+pub(crate) fn open_customer(ctx: &Shared, id: i64) {
     let store = ctx.store.borrow();
     let Ok(cust) = store.customer(id) else { return };
     let ui = ctx.ui();
@@ -477,7 +477,8 @@ fn open_customer(ctx: &Shared, id: i64) {
             .into_iter()
             .map(|o| {
                 let kind = if o.status == "delivered" { "success" } else if o.is_open() { "info" } else { "neutral" };
-                row(o.id, format!("{} · {}", o.number, o.jobs), format!("Ready by {}", fmt::date_text(&o.due_on)), String::new(), String::new(), if o.is_open() { o.balance().format_inr() } else { "–".into() }, retail_store::tailoring::status_label(&o.status), kind)
+                let day = if o.status == "delivered" { format!("Handed over {}", fmt::date_text(&o.delivered_on)) } else { format!("Ready by {}", fmt::date_text(&o.due_on)) };
+                row(o.id, format!("{} · {}", o.number, o.jobs), day, String::new(), String::new(), crate::tailoring::left_words(&o).0.into(), retail_store::tailoring::order_status_label(&o.status), kind)
             })
             .collect(),
     ));
@@ -1054,7 +1055,7 @@ fn wire_party_import(ctx: &Shared) {
             retail_store::import_parties::PartyKind::Customers => ("customer-import-template.csv", retail_store::import_parties::CUSTOMER_TEMPLATE),
             retail_store::import_parties::PartyKind::Vendors => ("vendor-import-template.csv", retail_store::import_parties::VENDOR_TEMPLATE),
         };
-        let dir = crate::print::documents_dir().parent().map(|p| p.join("Local Retail Reports")).unwrap_or_default();
+        let dir = crate::paths::reports_dir();
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(name);
         match std::fs::write(&path, body) {

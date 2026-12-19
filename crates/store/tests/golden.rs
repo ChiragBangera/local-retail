@@ -10,7 +10,7 @@ use retail_store::parties::{CustomerInput, VendorInput};
 use retail_store::purchase::{PurchaseDraft, PurchaseLineDraft};
 use retail_store::sales::{Cart, CartCustomer, CartDiscount, CartLine, Checkout, OwnerOverride, new_client_key};
 use retail_store::setup::{CompanySetup, User};
-use retail_store::tailoring::{JobInput, OrderFilter, TailoringOrderInput};
+use retail_store::tailoring::{JobInput, OrderList, TailoringOrderInput};
 use retail_store::{Store, StoreError};
 
 mod common;
@@ -272,7 +272,7 @@ fn full_shop_loop() {
     s.set_tailoring_status(&owner, oid, "with_cutter", "").unwrap();
     s.set_tailoring_status(&owner, oid, "with_tailor", "").unwrap();
     s.set_tailoring_status(&owner, oid, "ready", "").unwrap();
-    assert_eq!(s.tailoring_orders(OrderFilter::Ready, "").unwrap().len(), 1);
+    assert_eq!(s.tailoring_orders(OrderList::Ready, None, "").unwrap().len(), 1);
     assert_eq!(s.tailoring_balance(acct::WORKER_PAYABLES).unwrap(), rs(-400), "owed to the tailors, in the tailoring book");
     let delivered = s.deliver_tailoring_order(&owner, oid, &[(PaymentMode::Cash, rs(400))], &new_client_key()).unwrap().unwrap();
     assert_eq!(delivered.total, rs(600));
@@ -584,10 +584,11 @@ fn an_order_ready_for_today_counts_as_due_today() {
     let ready = order(&mut s, "9845012346");
     s.set_tailoring_status(&owner, ready, "ready", "").unwrap();
     let day = s.today_summary().unwrap();
-    assert_eq!((day.tailoring_due_today, day.tailoring_ready_today, day.tailoring_ready), (1, 1, 1));
-    // Tailoring's "due today" is both, the same as its Due today tab.
-    assert_eq!(s.tailoring_orders(OrderFilter::DueToday, "").unwrap().len() as i64, day.tailoring_due_today + day.tailoring_ready_today);
-    assert!(s.tailoring_orders(OrderFilter::Overdue, "").unwrap().is_empty());
+    assert_eq!((day.tailoring_due_today, day.tailoring_ready, day.tailoring_overdue), (1, 1, 0));
+    // Tailoring says the same as Home: one still to stitch, the other waiting to be handed
+    // over.
+    let c = s.tailoring_counts().unwrap();
+    assert_eq!((c.to_stitch, c.ready, c.owed), (1, 1, 0));
 }
 
 #[test]

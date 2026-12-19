@@ -33,6 +33,7 @@ export global Icons {
     out property <image> log-out: @image-url("icons/log-out.svg");
     out property <image> chevron-right: @image-url("icons/chevron-right.svg");
     out property <image> chevron-down: @image-url("icons/chevron-down.svg");
+    out property <image> chevron-up: @image-url("icons/chevron-up.svg");
     out property <image> arrow-left: @image-url("icons/arrow-left.svg");
     out property <image> bag: @image-url("icons/bag.svg");
     out property <image> banknote: @image-url("icons/banknote.svg");
@@ -1243,7 +1244,10 @@ export component Select inherits Rectangle {
     callback selected(int);
     forward-focus: combo;
     min-width: 140px;
-    VerticalLayout {
+    // The toolkit's list is never narrower than 160px by itself, so in less room its arrow
+    // stood outside the outline: it shrinks with it.
+    preferred-width: max(162px, fields.preferred-width);
+    fields := VerticalLayout {
         spacing: Theme.s1;
         if root.label != "": FieldLabel { text: root.label; }
         // An outline that shows on any screen, like the text boxes (TextBox).
@@ -1271,6 +1275,7 @@ export component Select inherits Rectangle {
                         model: root.options;
                         enabled: root.enabled;
                         current-index <=> root.current-index;
+                        min-width: 0px;
                         min-height: Theme.control - 2px;
                         accessible-label: root.label != "" ? root.label : root.a11y-label;
                         selected(v) => { root.selected(self.current-index); }

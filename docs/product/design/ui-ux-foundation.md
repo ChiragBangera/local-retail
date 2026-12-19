@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.31 |
+| Version | 0.32 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -305,6 +305,11 @@ stock exceptions.
 - Row identity is first; status and next action are scannable.
 - Selection enables a contextual action bar.
 - Advanced filters remain available without blocking ordinary access.
+- The lists of one page never repeat each other under another name. Each holds one
+  thing, its count is in its name when something waits in it, and money owed is called
+  money, never "dues" next to "due today". A list with dates has the When row of §5.6,
+  goes by one day that its column shows, and is in that day's order. A search looks
+  through every list at once.
 
 ### 5.4 List/detail
 
@@ -320,6 +325,9 @@ customer dues, or vendor claims.
 Use for one product, vendor, customer, sale, purchase, return, or journal.
 
 - Identity, document number, date, amount, and status remain visible.
+- Where money is still to be collected, that amount is the largest figure on the page
+  and in the window that takes it (§7.1, amount to collect), beside the total and every
+  payment with its day and how it was paid. The printed copies carry the same figures.
 - Related sections use tabs or anchored headings based on depth.
 - Actions live in one consistent header/command location.
 - Audit, accounting, and technical details use progressive disclosure.
@@ -358,9 +366,11 @@ column on the right.
 - Group by user intent: Company, Billing, GST, Products & stock, Printing,
   Users & permissions, Backup & data, Accounting, Appearance & language.
   Built 2026-11-21 as: Shop and people, Printers, Bank accounts and UPI,
-  Selling and returns, Stitching, GST rates, Starting out (owner), Easier to
-  see; one section shows at a time. Offers (sales, combos, price lists) are
-  daily work and live under Sell, not in Settings.
+  Selling and returns, GST rates, Starting out (owner), Easier to see; one
+  section shows at a time. Offers (sales, combos, price lists) are daily work
+  and live under Sell, not in Settings. The owner's stitching jobs and
+  measurements live in Tailoring, where they are used, and can be changed from
+  a new order without losing what is typed.
 - Ordinary settings use sections and aligned fields, not floating cards.
 - Binary settings use switches/checkboxes; option sets use radio groups,
   segmented controls, or selects according to count and importance.
@@ -463,6 +473,7 @@ Initial type roles:
 | Table/control | 14 / 20 px | 400 | Dense operational data |
 | Caption | 12 / 16 px | 400 | Secondary metadata only |
 | Monetary total | 24 / 32 px | 650 | Bill/payment total |
+| Amount to collect | 40 / 52 px | 700 | The one amount a customer still has to pay, read across the counter |
 
 Rules:
 
@@ -1270,6 +1281,7 @@ available.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-20 | 0.32 | Lists and money on an order, from the user (at hand over nobody at the counter could see what was paid or left to collect; the tailoring lists repeated each other and had no dates): what is still to be collected is the largest figure on its page, its window and its printed copies, with every payment and its day (§5.5, §7.1); lists of one page never repeat each other and go by one day they show (§5.3); stitching jobs and measurements leave Settings for Tailoring (§5.7). |
 | 2026-12-19 | 0.31 | Windows on a short screen (§8.7), from the user (the buttons of Tag design were below the edge of the shop's screen): the title and the buttons always show and the middle scrolls, widths follow bigger text, and checks are made at the room a 1366 x 768 screen really leaves (§14.1), with wider and taller text than a Mac draws. |
 | 2026-12-19 | 0.30 | Direct owner APK download and phone camera code (§18.19). |
 | 2026-12-19 | 0.29 | Read-only Android approval history (§18.18). |

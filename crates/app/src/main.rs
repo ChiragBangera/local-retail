@@ -144,6 +144,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The shop's real data: one copy of the app at a time, and the data looked at before it is
     // opened (PRD §24 Release hardening). Demo, snapshot, and self-test runs use throwaway data.
     let real = !args.demo && !args.selftest && args.snapshot.is_none();
+    paths::set_throwaway(!real);
     let data_dir = db_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(paths::data_dir);
     if real {
         crash::install(&data_dir);

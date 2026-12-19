@@ -504,7 +504,7 @@ pub fn wire(ctx: &Shared) {
             csv.push_str(&crate::admin::csv_line(&[&x.name, &x.phone, &x.detail, &x.amount.to_plain(), offers]));
         }
         let slug: String = title.chars().map(|ch| if ch.is_alphanumeric() { ch.to_ascii_lowercase() } else { '-' }).collect::<String>().split('-').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("-");
-        let dir = crate::gst_files::reports_dir();
+        let dir = crate::paths::reports_dir();
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join(format!("customers-{slug}-{}.csv", retail_store::clock::fmt_date(today())));
         match std::fs::write(&file, csv) {

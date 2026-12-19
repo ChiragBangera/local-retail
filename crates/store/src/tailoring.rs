@@ -1,7 +1,8 @@
 //! Tailoring and stitching orders (the Tailoring module of the product docs).
 //!
-//! The owner measures; an outside cutter cuts; an outside karigar stitches. The app tracks
-//! who has each customer's cloth, advances and balances, and what the shop owes workers.
+//! The owner measures; an outside cutter cuts; an outside karigar stitches. The app keeps
+//! what each customer gave to stitch, the day promised, what they paid and when, and what
+//! they still have to pay. What is stitched and what is measured for it is the owner's list.
 
 use retail_domain::accounting::{Journal, PaymentMode, acct};
 use retail_domain::{Paise, Qty};
@@ -25,8 +26,8 @@ pub const STATUSES: &[(&str, &str)] = &[
     ("with_tailor", "With stitching tailor"),
     ("trial", "Ready for trial"),
     ("alteration", "Alteration"),
-    ("ready", "Ready to hand over"),
-    ("delivered", "Delivered"),
+    ("ready", "Ready"),
+    ("delivered", "Handed over"),
     ("cancelled", "Cancelled"),
 ];
 
@@ -34,23 +35,33 @@ pub fn status_label(s: &str) -> &'static str {
     STATUSES.iter().find(|(k, _)| *k == s).map(|(_, l)| *l).unwrap_or("Unknown")
 }
 
-/// What an order says it is: booked, ready, delivered, or cancelled. The steps between
-/// (with the cutter, with the tailor, trial, alteration) are no longer used (the user,
-/// 2026-12-01: only Ready, which can be undone); an older order still in one is booked. Its
-/// history keeps the steps it went through.
+/// Where an order is, in the words of the Tailoring lists ([`OrderList`]): to stitch, ready,
+/// handed over, or cancelled. The steps between (with the cutter, with the tailor, trial,
+/// alteration) are no longer used (the user, 2026-12-01: only Ready, which can be undone); an
+/// older order still in one is to stitch. Its history keeps the steps it went through.
 pub fn order_status_label(s: &str) -> &'static str {
     match s {
         "ready" | "delivered" | "cancelled" => status_label(s),
-        _ => "Booked",
+        _ => "To stitch",
     }
 }
 
+/// Something the owner stitches, its usual charge, and what they measure for it, in their own
+/// words and order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobType {
     pub id: i64,
     pub name: String,
     pub default_charge: Paise,
     pub fields: Vec<String>,
+}
+
+/// One measurement of a job type being saved: its name, and the name it had before (empty
+/// for a new one), so what is already measured for customers follows the new name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JobField {
+    pub was: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -108,16 +119,18 @@ pub struct OrderSummary {
     pub booked_on: String,
     pub due_on: String,
     pub trial_on: String,
+    /// The day it was handed over; empty before that.
+    pub delivered_on: String,
     pub total: Paise,
+    /// Paid before it was handed over.
     pub advance: Paise,
+    /// What the customer still has to pay: the total less the advance until it is handed
+    /// over, then what its stitching bill is still owed; nothing once cancelled.
+    pub left: Paise,
     pub jobs: String,
 }
 
 impl OrderSummary {
-    pub fn balance(&self) -> Paise {
-        self.total - self.advance
-    }
-
     pub fn is_open(&self) -> bool {
         !matches!(self.status.as_str(), "delivered" | "cancelled")
     }
@@ -157,19 +170,61 @@ pub struct OrderDetail {
     pub invoice_id: Option<i64>,
 }
 
+/// The lists on the Tailoring screen, which do not repeat each other (the user, 2026-12-20:
+/// Orders, Open, Stitching bills and Dues all showed the same thing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OrderFilter {
-    Open,
-    DueToday,
-    Overdue,
+pub enum OrderList {
+    /// Not ready yet, the day promised first on top.
+    ToStitch,
+    /// Waiting for the customer.
     Ready,
+    /// Handed over with money left to pay, the oldest first.
+    Owed,
+    /// Handed over, the newest first.
+    HandedOver,
+    /// Every order, cancelled ones too, the newest booked first.
     All,
 }
 
-const ORDER_SELECT: &str = "
-    SELECT o.id, o.number, o.customer_name, o.customer_phone, o.status, o.own_use, o.booked_on, o.due_on, COALESCE(o.trial_on, ''),
-           o.total, o.advance, COALESCE((SELECT group_concat(CASE WHEN j.pieces > 1 THEN j.pieces || ' × ' || j.job_type ELSE j.job_type END, ', ') FROM tailoring_jobs j WHERE j.order_id = o.id), '')
-    FROM tailoring_orders o";
+impl OrderList {
+    /// The day the list is narrowed by: the day promised until it is handed over, then the
+    /// day it was handed over; the day it was booked among all orders.
+    fn day(self) -> &'static str {
+        match self {
+            OrderList::ToStitch | OrderList::Ready => "o.due_on",
+            OrderList::Owed | OrderList::HandedOver => "o.delivered_on",
+            OrderList::All => "o.booked_on",
+        }
+    }
+}
+
+/// How many orders wait in each list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OrderCounts {
+    pub to_stitch: i64,
+    pub ready: i64,
+    pub owed: i64,
+}
+
+/// SQL: what the customer still has to pay on order `o` ([`OrderSummary::left`]).
+fn left_to_pay() -> String {
+    format!(
+        "CASE WHEN o.status = 'cancelled' OR o.own_use = 1 THEN 0
+              WHEN o.status = 'delivered' THEN COALESCE((SELECT {} FROM sales_invoices i WHERE i.id = o.invoice_id AND i.status = 'final'), 0)
+              ELSE o.total - o.advance END",
+        crate::tailoring_money::DUE_LEFT
+    )
+}
+
+fn order_select() -> String {
+    format!(
+        "SELECT o.id, o.number, o.customer_name, o.customer_phone, o.status, o.own_use, o.booked_on, o.due_on, COALESCE(o.trial_on, ''), COALESCE(o.delivered_on, ''),
+                o.total, o.advance, {},
+                COALESCE((SELECT group_concat(CASE WHEN j.pieces > 1 THEN j.pieces || ' × ' || j.job_type ELSE j.job_type END, ', ') FROM tailoring_jobs j WHERE j.order_id = o.id), '')
+         FROM tailoring_orders o",
+        left_to_pay()
+    )
+}
 
 fn map_summary(r: &rusqlite::Row) -> rusqlite::Result<OrderSummary> {
     Ok(OrderSummary {
@@ -182,9 +237,11 @@ fn map_summary(r: &rusqlite::Row) -> rusqlite::Result<OrderSummary> {
         booked_on: r.get(6)?,
         due_on: r.get(7)?,
         trial_on: r.get(8)?,
-        total: Paise(r.get(9)?),
-        advance: Paise(r.get(10)?),
-        jobs: r.get(11)?,
+        delivered_on: r.get(9)?,
+        total: Paise(r.get(10)?),
+        advance: Paise(r.get(11)?),
+        left: Paise(r.get(12)?),
+        jobs: r.get(13)?,
     })
 }
 
@@ -266,6 +323,39 @@ fn record_advance(conn: &Connection, order_id: i64, customer_id: Option<i64>, nu
     Ok(sum)
 }
 
+/// Whether two names of a job or a measurement are the same one, whatever their capitals: an
+/// upgrade wrote "Pant / trouser" as "Pant / Trouser", and what was measured for it stayed
+/// under the old spelling.
+pub fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// Carries customers' saved measurements over to a job's new name and its measurements' new
+/// names. A saved measurement whose old name is now another one's gives way to it.
+fn rename_measurements(conn: &Connection, was: &str, name: &str, fields: &[JobField]) -> StoreResult<()> {
+    let renamed: Vec<&JobField> = fields.iter().filter(|f| !f.was.is_empty() && f.was != f.name).collect();
+    if was == name && renamed.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<(i64, String)> = {
+        let mut st = conn.prepare("SELECT id, measurements FROM customer_measurements WHERE lower(job_type) = lower(?1)")?;
+        st.query_map([was], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+    };
+    for (id, json) in rows {
+        let taken: Vec<(String, String)> = serde_json::from_str(&json)?;
+        let now: Vec<(String, String)> = taken
+            .into_iter()
+            .filter_map(|(n, v)| match renamed.iter().find(|f| same_name(&f.was, &n)) {
+                Some(f) => Some((f.name.clone(), v)),
+                None if renamed.iter().any(|f| same_name(&f.name, &n)) => None,
+                None => Some((n, v)),
+            })
+            .collect();
+        conn.execute("UPDATE customer_measurements SET job_type = ?1, measurements = ?2 WHERE id = ?3", params![name, serde_json::to_string(&now)?, id])?;
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn job_types(&self) -> StoreResult<Vec<JobType>> {
         let mut st = self.conn().prepare("SELECT id, name, default_charge, measurement_fields FROM job_types WHERE active = 1 ORDER BY sort, name")?;
@@ -281,21 +371,46 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Adds or edits a job type ("any stitching job": the list is the owner's).
-    pub fn save_job_type(&mut self, owner: &User, id: Option<i64>, name: &str, charge: Paise, fields: &[String]) -> StoreResult<i64> {
+    /// Adds a job type, or changes one: what the owner stitches, its usual charge, and what
+    /// is measured for it. Measurements already taken follow a new name of the job or of a
+    /// measurement, so they still fill in on the customer's next order. Orders already
+    /// booked keep the words they were booked with.
+    pub fn save_job_type(&mut self, owner: &User, id: Option<i64>, name: &str, charge: Paise, fields: &[JobField]) -> StoreResult<i64> {
         require_owner(owner)?;
-        let name = retail_domain::casing::proper(&required(name, "job name")?);
-        let fields = fields.iter().map(|f| f.trim().replace(',', " ")).filter(|f| !f.is_empty()).collect::<Vec<_>>().join(",");
+        let name = retail_domain::casing::proper(&required(name, "job's name")?);
+        if charge.is_negative() {
+            return invalid("The usual charge cannot be negative");
+        }
+        let fields: Vec<JobField> = fields
+            .iter()
+            .map(|f| JobField { was: f.was.clone(), name: retail_domain::casing::proper(&f.name.replace(',', " ")) })
+            .filter(|f| !f.name.is_empty())
+            .collect();
+        for (i, f) in fields.iter().enumerate() {
+            if fields[..i].iter().any(|g| same_name(&g.name, &f.name)) {
+                return invalid(format!("{} is there twice", f.name));
+            }
+        }
+        let names = fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(",");
         self.tx(|tx| {
+            let taken: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM job_types WHERE lower(name) = lower(?1) AND id != ?2)", params![name, id.unwrap_or(0)], |r| r.get(0))?;
+            if taken {
+                return invalid(format!("{name} is already on the list"));
+            }
             let jid = match id {
                 Some(jid) => {
-                    tx.execute("UPDATE job_types SET name = ?1, default_charge = ?2, measurement_fields = ?3 WHERE id = ?4", params![name, charge.0, fields, jid])?;
+                    let was: String = tx
+                        .query_row("SELECT name FROM job_types WHERE id = ?1", [jid], |r| r.get(0))
+                        .optional()?
+                        .ok_or_else(|| StoreError::NotFound("Job".into()))?;
+                    tx.execute("UPDATE job_types SET name = ?1, default_charge = ?2, measurement_fields = ?3 WHERE id = ?4", params![name, charge.0, names, jid])?;
+                    rename_measurements(tx, &was, &name, &fields)?;
                     jid
                 }
                 None => {
                     tx.execute(
                         "INSERT INTO job_types(name, default_charge, measurement_fields, sort) VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(sort), 0) + 1 FROM job_types))",
-                        params![name, charge.0, fields],
+                        params![name, charge.0, names],
                     )?;
                     tx.last_insert_rowid()
                 }
@@ -305,12 +420,45 @@ impl Store {
         })
     }
 
+    /// Takes a job type off the list. Orders booked with it, and what was measured for it,
+    /// stay as they are.
+    pub fn remove_job_type(&mut self, owner: &User, id: i64) -> StoreResult<()> {
+        require_owner(owner)?;
+        self.tx(|tx| {
+            let name: String = tx
+                .query_row("SELECT name FROM job_types WHERE id = ?1", [id], |r| r.get(0))
+                .optional()?
+                .ok_or_else(|| StoreError::NotFound("Job".into()))?;
+            if tx.query_row("SELECT COUNT(*) FROM job_types WHERE active = 1", [], |r| r.get::<_, i64>(0))? <= 1 {
+                return invalid("Keep at least one job to stitch");
+            }
+            tx.execute("DELETE FROM job_types WHERE id = ?1", [id])?;
+            audit(tx, Some(owner.id), "job_type.remove", "job_type", Some(id), &name)
+        })
+    }
+
+    /// Moves a job type one place up or down the list a new order chooses from.
+    pub fn move_job_type(&mut self, owner: &User, id: i64, up: bool) -> StoreResult<()> {
+        require_owner(owner)?;
+        let mut ids: Vec<i64> = self.job_types()?.iter().map(|j| j.id).collect();
+        let Some(at) = ids.iter().position(|j| *j == id) else { return Err(StoreError::NotFound("Job".into())) };
+        let to = if up { at.checked_sub(1) } else { Some(at + 1).filter(|t| *t < ids.len()) };
+        let Some(to) = to else { return Ok(()) };
+        ids.swap(at, to);
+        self.tx(|tx| {
+            for (i, j) in ids.iter().enumerate() {
+                tx.execute("UPDATE job_types SET sort = ?1 WHERE id = ?2", params![i as i64, j])?;
+            }
+            Ok(())
+        })
+    }
+
     /// The customer's most recent measurements for a job type, to pre-fill a new order.
     pub fn last_measurements(&self, customer_id: i64, job_type: &str) -> StoreResult<Option<(String, Vec<(String, String)>)>> {
         let row: Option<(String, String)> = self
             .conn()
             .query_row(
-                "SELECT taken_on, measurements FROM customer_measurements WHERE customer_id = ?1 AND job_type = ?2 ORDER BY taken_on DESC, id DESC LIMIT 1",
+                "SELECT taken_on, measurements FROM customer_measurements WHERE customer_id = ?1 AND lower(job_type) = lower(?2) ORDER BY taken_on DESC, id DESC LIMIT 1",
                 params![customer_id, job_type],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -426,8 +574,11 @@ impl Store {
         if !o.summary.is_open() {
             return invalid("This order is already closed");
         }
-        if amount.0 <= 0 || amount > o.summary.balance() {
-            return invalid(format!("The balance on this order is {}", o.summary.balance()));
+        if amount.0 <= 0 {
+            return invalid("Enter the amount received");
+        }
+        if amount > o.summary.left {
+            return invalid(format!("Only {} is left to pay on this order", o.summary.left.format_inr()));
         }
         self.tx(|tx| {
             record_advance(tx, order_id, o.customer_id, &o.summary.number, &[(mode, amount)], upi_id, user)?;
@@ -606,35 +757,51 @@ impl Store {
         })
     }
 
-    pub fn tailoring_orders(&self, filter: OrderFilter, search: &str) -> StoreResult<Vec<OrderSummary>> {
-        let today = fmt_date(today());
-        let like = format!("%{}%", search.trim().to_lowercase());
-        let cond = match filter {
-            OrderFilter::Open => "o.status NOT IN ('delivered', 'cancelled')",
-            OrderFilter::DueToday => "o.status NOT IN ('delivered', 'cancelled') AND o.due_on = ?2",
-            // A ready order past its date is not late: it waits in Ready to hand over.
-            OrderFilter::Overdue => "o.status NOT IN ('delivered', 'cancelled', 'ready') AND o.due_on < ?2",
-            OrderFilter::Ready => "o.status = 'ready'",
-            OrderFilter::All => "1 = 1",
+    /// One list of orders, found by name, mobile, order number or stitching bill number (or
+    /// its scanned barcode), and kept to the list's own day from the first of `days` to the last.
+    pub fn tailoring_orders(&self, list: OrderList, days: Option<(Date, Date)>, search: &str) -> StoreResult<Vec<OrderSummary>> {
+        let typed = format!("%{}%", search.trim().to_lowercase());
+        // A bill's barcode (`26270001`) is found too; ten digits can also be a mobile.
+        let scanned = match retail_domain::numbering::bill_number_end(search) {
+            Some(end) => format!("% tl{}", end.to_lowercase()),
+            None => typed.clone(),
         };
-        // Open orders first, soonest due first; then the finished ones, newest first
-        // (2026-11-28: oldest first, so past 500 orders All left out the newest finished ones).
+        let left = left_to_pay();
+        let (cond, order) = match list {
+            OrderList::ToStitch => ("o.status NOT IN ('delivered', 'cancelled', 'ready')".to_string(), "o.due_on, o.id".to_string()),
+            OrderList::Ready => ("o.status = 'ready'".into(), "o.due_on, o.id".into()),
+            OrderList::Owed => (format!("o.status = 'delivered' AND {left} > 0"), "o.delivered_on, o.id".into()),
+            OrderList::HandedOver => ("o.status = 'delivered'".into(), "o.delivered_on DESC, o.id DESC".into()),
+            OrderList::All => ("1 = 1".into(), "o.booked_on DESC, o.id DESC".into()),
+        };
         let sql = format!(
-            "{ORDER_SELECT} WHERE {cond} AND lower(o.number || ' ' || o.customer_name || ' ' || o.customer_phone) LIKE ?1 AND (?2 = ?2)
-             ORDER BY CASE WHEN o.status IN ('delivered', 'cancelled') THEN 1 ELSE 0 END,
-                      CASE WHEN o.status IN ('delivered', 'cancelled') THEN '' ELSE o.due_on END,
-                      CASE WHEN o.status IN ('delivered', 'cancelled') THEN o.due_on END DESC,
-                      CASE WHEN o.status IN ('delivered', 'cancelled') THEN -o.id ELSE o.id END
-             LIMIT 500"
+            "{} WHERE {cond} AND (?3 IS NULL OR {day} >= ?3) AND (?4 IS NULL OR {day} <= ?4)
+               AND (lower({text}) LIKE ?1 OR lower({text}) LIKE ?2)
+             ORDER BY {order} LIMIT 500",
+            order_select(),
+            day = list.day(),
+            text = "o.number || ' ' || o.customer_name || ' ' || o.customer_phone || COALESCE((SELECT ' ' || i.number FROM sales_invoices i WHERE i.id = o.invoice_id), '')",
         );
         let mut st = self.conn().prepare(&sql)?;
-        let rows = st.query_map(params![like, today], map_summary)?;
+        let rows = st.query_map(params![typed, scanned, days.map(|d| fmt_date(d.0)), days.map(|d| fmt_date(d.1))], map_summary)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// How many orders wait in each list.
+    pub fn tailoring_counts(&self) -> StoreResult<OrderCounts> {
+        let sql = format!(
+            "SELECT COALESCE(SUM(o.status NOT IN ('delivered', 'cancelled', 'ready')), 0),
+                    COALESCE(SUM(o.status = 'ready'), 0),
+                    COALESCE(SUM(o.status = 'delivered' AND {} > 0), 0)
+             FROM tailoring_orders o",
+            left_to_pay()
+        );
+        Ok(self.conn().query_row(&sql, [], |r| Ok(OrderCounts { to_stitch: r.get(0)?, ready: r.get(1)?, owed: r.get(2)? }))?)
     }
 
     /// One customer's stitching orders, open ones first.
     pub fn customer_tailoring_orders(&self, customer_id: i64) -> StoreResult<Vec<OrderSummary>> {
-        let sql = format!("{ORDER_SELECT} WHERE o.customer_id = ?1 ORDER BY CASE WHEN o.status IN ('delivered', 'cancelled') THEN 1 ELSE 0 END, o.due_on DESC, o.id DESC LIMIT 200");
+        let sql = format!("{} WHERE o.customer_id = ?1 ORDER BY CASE WHEN o.status IN ('delivered', 'cancelled') THEN 1 ELSE 0 END, o.due_on DESC, o.id DESC LIMIT 200", order_select());
         let mut st = self.conn().prepare(&sql)?;
         let rows = st.query_map([customer_id], map_summary)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -643,7 +810,7 @@ impl Store {
     pub fn tailoring_order(&self, id: i64) -> StoreResult<OrderDetail> {
         let summary = self
             .conn()
-            .query_row(&format!("{ORDER_SELECT} WHERE o.id = ?1"), [id], map_summary)
+            .query_row(&format!("{} WHERE o.id = ?1", order_select()), [id], map_summary)
             .optional()?
             .ok_or_else(|| StoreError::NotFound("Tailoring order".into()))?;
         let (customer_id, notes, invoice_id): (Option<i64>, String, Option<i64>) =

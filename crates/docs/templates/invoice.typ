@@ -1,5 +1,7 @@
-#import "common.typ": sans, muted, rule, pay-lines
+#import "common.typ": sans, muted, rule, pay-lines, money-box
 #let d = json(bytes(sys.inputs.data))
+// The order a stitching bill is for; none on a shop bill.
+#let s = d.at("stitching", default: none)
 
 #set page(paper: "a4", margin: (x: 14mm, y: 12mm))
 #set text(font: sans, size: 9.5pt, lang: "en")
@@ -40,17 +42,16 @@
   column-gutter: 8mm,
   [
     #text(fill: muted)[Bill to] \
-    *#d.customer_name* \
+    #text(size: if s != none { 14pt } else { 9.5pt }, weight: "bold")[#d.customer_name] \
     #if d.customer_phone != "" [#d.customer_phone \ ]
     #if d.customer_gstin != "" [GSTIN #d.customer_gstin]
   ],
   [
-    // A stitching bill names its order and dates; a shop bill its place of supply.
-    #let s = d.at("stitching", default: none)
+    // A stitching bill names its order; a shop bill its place of supply.
     #if s != none [
       #text(fill: muted)[Stitching order] \
       *#s.order* \
-      #for x in s.dates [#x.at(0): #x.at(1) \ ]
+      Booked #s.booked
     ] else [
       #text(fill: muted)[Place of supply] \
       #d.place_of_supply
@@ -60,14 +61,14 @@
 
 #v(4mm)
 // No GST column on a bill of supply.
-#if d.at("stitching", default: none) != none {
+#if s != none {
   table(
-    columns: (auto, 1fr, auto, auto, auto, auto),
+    columns: (auto, 1fr, auto, auto, auto),
     stroke: (x, y) => (bottom: if y == 0 { 0.8pt + black } else { 0.4pt + rule }),
     inset: (x: 4pt, y: 5pt),
     align: (x, y) => if x in (0, 1) { left } else { right },
-    table.header([*\#*], [*Work*], [*Qty*], [*Rate*], [*Disc.*], [*Amount*]),
-    ..d.lines.map(l => (l.no, l.description, l.qty, l.price, l.discount, l.amount)).flatten(),
+    table.header([*\#*], [*Work*], [*Qty*], [*Rate*], [*Amount*]),
+    ..d.lines.map(l => (l.no, l.description, l.qty, l.price, l.amount)).flatten(),
   )
 } else if d.tax_rows.len() > 0 {
   table(
@@ -91,7 +92,7 @@
 
 #v(3mm)
 #grid(
-  columns: (1fr, 62mm),
+  columns: (1fr, if s != none { 80mm } else { 62mm }),
   column-gutter: 8mm,
   [
     #if d.tax_rows.len() > 0 [
@@ -126,7 +127,7 @@
       )
     ]
   ],
-  [
+  if s != none { money-box(s.money, 10pt, "LEFT TO PAY") } else [
     #table(
       columns: (1fr, auto),
       stroke: none,

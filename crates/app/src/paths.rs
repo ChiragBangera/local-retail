@@ -15,6 +15,15 @@ pub fn dry_run() -> bool {
     DRY_RUN.load(Ordering::Relaxed)
 }
 
+/// Set for the demo, an empty trial shop, the self-test and pictures, whose data is thrown
+/// away. What they save stays out of the shop's own files too (2026-12-20: a picture run's
+/// bill was written over the real one with the same number).
+static THROWAWAY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_throwaway(on: bool) {
+    THROWAWAY.store(on, Ordering::Relaxed);
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -51,9 +60,24 @@ pub fn fresh_db_path() -> PathBuf {
     std::env::temp_dir().join("local-retail-fresh").join("fresh-shop.sqlite3")
 }
 
+/// The Documents folder, where people find what the app saves.
+fn documents() -> PathBuf {
+    if THROWAWAY.load(Ordering::Relaxed) { std::env::temp_dir().join("local-retail-demo").join("Documents") } else { home().join("Documents") }
+}
+
 /// `Documents/Local Retail Backups`, the suggested backup folder (PRD rev 0.14).
 pub fn default_backup_dir() -> PathBuf {
-    home().join("Documents").join("Local Retail Backups")
+    documents().join("Local Retail Backups")
+}
+
+/// `Documents/Local Retail Bills`, for bills saved as a PDF.
+pub fn bills_dir() -> PathBuf {
+    documents().join("Local Retail Bills")
+}
+
+/// `Documents/Local Retail Reports`, for reports, GST files, statements and import templates.
+pub fn reports_dir() -> PathBuf {
+    documents().join("Local Retail Reports")
 }
 
 pub fn platform() -> &'static str {

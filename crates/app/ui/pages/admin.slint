@@ -398,11 +398,6 @@ export global Admin {
     callback al-changed();
     callback save-allowances();
     in property <[ListRow]> tax-rules;
-    in property <[ListRow]> job-types;
-    in-out property <string> jt-name;
-    in-out property <string> jt-charge;
-    in-out property <string> jt-fields;
-    callback add-job-type();
     in-out property <string> min-margin;
     callback save-margin();
     // This financial year's discount budget (PRD §12): rupees, a share of sales, or both,
@@ -1029,7 +1024,6 @@ export component SettingsPage inherits Rectangle {
             NavItem { icon: Icons.printer; text: "Printers"; active: Admin.settings-section == 1; clicked => { Admin.settings-section = 1; Admin.settings-scroll = 0; } }
             NavItem { icon: Icons.wallet; text: "Bank accounts and UPI"; active: Admin.settings-section == 2; clicked => { Admin.settings-section = 2; Admin.settings-scroll = 0; } }
             NavItem { icon: Icons.receipt; text: "Selling and returns"; active: Admin.settings-section == 3; clicked => { Admin.settings-section = 3; Admin.settings-scroll = 0; } }
-            NavItem { icon: Icons.scissors; text: "Stitching"; active: Admin.settings-section == 4; clicked => { Admin.settings-section = 4; Admin.settings-scroll = 0; } }
             NavItem { icon: Icons.file; text: "GST rates"; active: Admin.settings-section == 5; clicked => { Admin.settings-section = 5; Admin.settings-scroll = 0; } }
             if App.is-owner: NavItem { icon: Icons.clipboard-check; text: "Starting out"; active: Admin.settings-section == 6; clicked => { Admin.settings-section = 6; Admin.settings-scroll = 0; } }
             NavItem { icon: Icons.info; text: "Easier to see"; active: Admin.settings-section == 7; clicked => { Admin.settings-section = 7; Admin.settings-scroll = 0; } }
@@ -1334,29 +1328,6 @@ export component SettingsPage inherits Rectangle {
                                 Rectangle { horizontal-stretch: 1; }
                             }
                             Segmented { label: "Returns without a bill"; show-label: false; options: ["Not accepted", "Exchange only"]; current <=> Admin.nb-policy; changed => { Admin.save-nb-policy(); } }
-                        }
-                    }
-                }
-                if Admin.settings-section == 4: VerticalLayout {
-                    spacing: Theme.s4;
-                    Panel {
-                        VerticalLayout {
-                            padding: Theme.s4;
-                            spacing: Theme.s3;
-                            SectionTitle { text: "Stitching jobs"; }
-                            for j in Admin.job-types: HorizontalLayout {
-                                spacing: Theme.s3;
-                                Td { text: j.title; width: 200px; font-weight: 600; }
-                                Td { text: j.a; width: 100px; }
-                                Text { text: j.sub; font-size: Theme.fs-small; color: Theme.text-secondary; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
-                            }
-                            HorizontalLayout {
-                                spacing: Theme.s3;
-                                Field { label: "New job"; placeholder: "e.g. Sherwani"; text <=> Admin.jt-name; }
-                                Field { label: "Usual charge ₹"; input-type: InputType.decimal; text <=> Admin.jt-charge; width: 140px; }
-                                Field { label: "Measurements (comma separated)"; placeholder: "Length, Chest, Waist"; text <=> Admin.jt-fields; horizontal-stretch: 1; }
-                                VerticalLayout { alignment: end; Button { text: "Add job"; enter-stop: true; clicked => { Admin.add-job-type(); } } }
-                            }
                         }
                     }
                 }
