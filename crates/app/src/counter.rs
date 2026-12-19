@@ -13,6 +13,9 @@ use tokio::sync::{oneshot, watch};
 
 use crate::{App, Bill, PhoneRow, Phones, Shared, ctx};
 
+// Pin the compatible APK. GitHub's latest release is the desktop updater feed.
+const OWNER_APK: &str = "https://github.com/ChiragBangera/local-retail/releases/download/android-v1.0.0/local-retail-owner.apk";
+
 pub struct Session {
     id: u64,
     _stop: oneshot::Sender<()>,
@@ -417,6 +420,13 @@ fn change_relay(c: &Shared, demo: bool, input: &str) {
 pub fn wire(c: &Shared, demo: bool) {
     let ui = c.ui();
     let p = ui.global::<Phones>();
+    p.on_download_qr(|| crate::cloud::qr_image(OWNER_APK));
+    let ctx = c.clone();
+    p.on_download_app(move || {
+        if ctx.is_owner() && crate::paths::open_external(OWNER_APK).is_err() {
+            ctx.toast("Couldn’t open browser. Scan the download code.", "warning");
+        }
+    });
     p.set_remote(c.store.borrow().remote_connection().unwrap_or(false));
     match c.store.borrow().phone_relay() {
         Ok(relay) => p.set_relay(relay.unwrap_or_default().into()),

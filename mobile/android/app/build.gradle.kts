@@ -21,8 +21,8 @@ android {
         applicationId = "in.localretail.owner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-link-test"
+        versionCode = 2
+        versionName = "1.0.0"
         ndk { abiFilters += rustAbis }
     }
 

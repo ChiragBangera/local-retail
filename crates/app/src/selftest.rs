@@ -1330,6 +1330,11 @@ fn run(c: &Shared) -> Vec<String> {
         let phone = c.store.borrow().paired_phones().unwrap().remove(0);
         let phones = ui.global::<crate::Phones>();
         check(!phones.get_remote(), "phone connections start on the shop network", &mut f);
+        let qr = phones.invoke_download_qr();
+        phones.invoke_download_app();
+        check(qr.size().width > 0 && qr.size().width == qr.size().height
+            && phones.get_invite().is_empty() && phones.get_mode().is_empty() && !phones.get_remote(),
+            "Android download works without starting pairing or enabling remote access", &mut f);
         phones.invoke_set_remote_access(true);
         check(phones.get_remote() && c.store.borrow().remote_connection().unwrap(), "owner enables remote connections", &mut f);
         phones.set_editing_relay(true);

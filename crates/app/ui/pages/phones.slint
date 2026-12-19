@@ -29,6 +29,38 @@ export global Phones {
     callback start();
     callback confirm();
     callback stop();
+    pure callback download-qr() -> image;
+    callback download-app();
+}
+
+export component AndroidDownload inherits Panel {
+    HorizontalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s5;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: Theme.s3;
+            SectionTitle { text: "Android owner app"; }
+            Muted { text: "Scan with your phone camera"; }
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: "Download app";
+                    accessible-label: "Download the Android owner app from GitHub";
+                    clicked => { Phones.download-app(); }
+                }
+            }
+        }
+        Image {
+            source: Phones.download-qr();
+            width: 184px;
+            height: 184px;
+            image-rendering: pixelated;
+            accessible-role: image;
+            accessible-label: "Scan to download the Android owner app from GitHub";
+        }
+    }
 }
 
 export component PhonesPanel inherits Panel {

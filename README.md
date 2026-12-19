@@ -30,6 +30,16 @@ It is in daily use at one family shop and is open source under the GPL-3.0.
 
 **macOS and Linux:** the same app runs there, but no ready-made installers are published yet. Build it from source (below), or make a `.dmg`, `.deb`, or AppImage with cargo-packager ([packaging/README.md](packaging/README.md)). They are tested less than Windows.
 
+### Android owner app
+
+On a compatible desktop build, open **Settings → Phones**. Scan the
+download code with the phone camera or [download the signed Android APK](https://github.com/ChiragBangera/local-retail/releases/download/android-v1.0.0/local-retail-owner.apk)
+on a 64-bit ARM phone running Android 8 or newer. Then select **Link phone**
+on the desktop and scan the new code inside Local Retail.
+See the [phone setup guide](mobile/android/README.md) for mobile data and approval alerts.
+The desktop must include **Settings → Phones**. Older installers without
+that page cannot pair.
+
 ## Try it from source
 
 You need Rust 1.85 or newer (`rustup` installs it). On Linux you also need the fontconfig, xkbcommon, and OpenGL development packages.

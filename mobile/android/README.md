@@ -5,6 +5,19 @@ Kotlin and Jetpack Compose on Material 3, with the product's colours, flat contr
 icons and short labels (UI/UX foundation §18). The link to the PC is the same Rust code the PC uses (`crates/link`),
 given to Kotlin through UniFFI by `crates/phone`.
 
+## Install
+
+In **Settings → Phones**, scan the Android download code with the phone's
+camera. **Download app** opens the same [signed APK on GitHub](https://github.com/ChiragBangera/local-retail/releases/download/android-v1.0.0/local-retail-owner.apk).
+Use Android 8 or later on a 64-bit ARM phone. The download code is public
+and contains no shop information. **Link phone** creates a separate,
+temporary pairing code to scan inside Local Retail.
+
+If you installed the earlier debug APK, keep it until you have access to the
+shop PC. The release has a different signing key. Remove the old phone link
+on the PC, uninstall the debug app, install the signed APK, then pair again
+and enable alerts. The shop's bills stay on the PC.
+
 ## Live counter
 
 Open the desktop demo with `cargo run -p retail_app -- --demo`. Sign in as the
@@ -190,6 +203,23 @@ Gradle builds the Rust core for the phone with cargo-ndk and writes its Kotlin b
 into `app/build` before compiling the app, so nothing generated is kept in the repository.
 An emulator on an Intel computer also needs `x86_64`: add the Rust target
 `x86_64-linux-android` and build with `-PrustAbis=arm64-v8a,x86_64`.
+
+### Publishing an Android update
+
+Increase `versionCode` and `versionName` in `app/build.gradle.kts`. Update
+`OWNER_APK` in `crates/app/src/counter.rs` and both README links to the
+new `android-v<version>` tag. Keep the asset name `local-retail-owner.apk`.
+
+Run `./gradlew assembleRelease lintRelease testDebugUnitTest`. Sign the
+unsigned release APK with the existing Android release key using
+`apksigner`, then verify the signature, package ID, version and ARM64 ABI.
+Keep the signing key and passwords outside the repository. Test installation
+and an upgrade from the previous signed build before publishing.
+
+Attach the APK and its SHA-256 checksum to the Android tag on GitHub
+Releases. Use `gh release create --latest=false` so the desktop updater
+continues to find `latest.json`. Verify the downloaded file against the
+local signed APK and check that the desktop feed still resolves.
 
 ## Connection test only
 

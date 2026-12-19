@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.29 |
+| Version | 0.30 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1239,10 +1239,20 @@ Reuse the itemised receipt with the reason and original amounts. Keep it
 read-only. Back returns to the same list position. Use Older and Newer
 for longer histories.
 
+### 18.19 Download the Android app
+
+Under Settings → Phones, keep the Android download separate from Link
+phone. The Download app button and the phone camera code point to the
+same compatible GitHub APK. Show the download even with remote access off
+or a phone already paired. Hide it during pairing and relay editing so
+there is only one code to scan. If the browser cannot open, keep the code
+available.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-19 | 0.30 | Direct owner APK download and phone camera code (§18.19). |
 | 2026-12-19 | 0.29 | Read-only Android approval history (§18.18). |
 | 2026-12-19 | 0.28 | Optional relay in phone settings (§18.17). |
 | 2026-12-19 | 0.27 | Single-app Android alerts with one switch (§18.16). |

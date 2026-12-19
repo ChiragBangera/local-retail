@@ -6,7 +6,7 @@ import { OpeningPanel, OpeningDialog, Opening } from "opening.slint";
 import { SalesPanel, SaleCalendarPanel, SaleDialog, SaleReviewDialog, ComboDialog, TestBillDialog, PairsDialog, CompareDialog, GoalDialog, FestivalDialog, Promo } from "campaigns.slint";
 import { TagDesignDialog, Tags } from "tags.slint";
 import { OldRecordsPanel, OldRecordsDialog, OldRecordsUi } from "old.slint";
-import { Phones, PhonesPanel } from "phones.slint";
+import { AndroidDownload, Phones, PhonesPanel } from "phones.slint";
 import { Theme } from "../theme.slint";
 import { DateField, Button, IconButton, HelpTip, Field, FieldLabel, Select, Segmented, Check, Banner, Pill, Muted, Icons, Icon, Divider, Panel, EmptyState, Th, Td, Dialog, PageTitle, SectionTitle, Metric, NavItem, Chip, Kpi, KpiBand } from "../components.slint";
 import { App, ListRow } from "../state.slint";
@@ -1045,6 +1045,7 @@ export component SettingsPage inherits Rectangle {
                 alignment: start;
                 if Admin.s-message != "": Banner { kind: Admin.s-message-kind; text: Admin.s-message; }
                 if App.is-owner && Admin.settings-section == 9: PhonesPanel { }
+                if App.is-owner && Admin.settings-section == 9 && Phones.mode == "" && !Phones.editing-relay: AndroidDownload { }
                 if Admin.settings-section == 0: VerticalLayout {
                     spacing: Theme.s4;
                     Panel {
