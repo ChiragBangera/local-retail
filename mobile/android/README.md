@@ -181,7 +181,7 @@ pairing and one with a stale relay address.
 
 ## Building
 
-You need the Android SDK with platform 37.1 and an NDK, a JDK (17 or newer), Rust with
+You need the Android SDK with platform 37.1 and NDK 30.0.16248370, a JDK (17 or newer), Rust with
 the `aarch64-linux-android` target, and `cargo-ndk`:
 
 ```bash

@@ -12,6 +12,7 @@ val rustAbis = (findProperty("rustAbis") as String? ?: "arm64-v8a").split(",").m
 
 android {
     namespace = "localretail.phone"
+    ndkVersion = "30.0.16248370"
     compileSdk {
         version = release(37) { minorApiLevel = 1 }
     }
@@ -77,6 +78,12 @@ abstract class BuildRust @Inject constructor(private val exec: ExecOperations) :
             exec.exec {
                 workingDir = repo
                 environment("ANDROID_HOME", sdk.get())
+                if (profile.get() == "release") {
+                    // Keep local paths out of Rust panic messages in the distributed APK.
+                    val home = System.getProperty("user.home")
+                    val flags = listOf("--remap-path-prefix=$home=/build", "--remap-path-prefix=$repo=/source")
+                    environment("CARGO_ENCODED_RUSTFLAGS", flags.joinToString("\u001f"))
+                }
                 // UniFFI reads the symbol table before Android strips the packaged library.
                 commandLine(cargo.get(), "ndk", "-t", abi, "-P", "26", "rustc", "-p", "retail_phone", "--lib", "--profile", profile.get(), "--", "-Cstrip=none")
             }
