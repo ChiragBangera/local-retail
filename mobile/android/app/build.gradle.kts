@@ -77,7 +77,8 @@ abstract class BuildRust @Inject constructor(private val exec: ExecOperations) :
             exec.exec {
                 workingDir = repo
                 environment("ANDROID_HOME", sdk.get())
-                commandLine(cargo.get(), "ndk", "-t", abi, "-P", "26", "build", "-p", "retail_phone", "--lib", "--profile", profile.get())
+                // UniFFI reads the symbol table before Android strips the packaged library.
+                commandLine(cargo.get(), "ndk", "-t", abi, "-P", "26", "rustc", "-p", "retail_phone", "--lib", "--profile", profile.get(), "--", "-Cstrip=none")
             }
             repo.resolve("target/${targets.getValue(abi)}/$dir/libretail_phone.so")
                 .copyTo(libs.get().asFile.resolve("$abi/libretail_phone.so"), overwrite = true)
