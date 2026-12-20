@@ -1517,6 +1517,7 @@ fn run(c: &Shared) -> Vec<String> {
         t.set_pay_amount("400".into());
         t.invoke_pay_edited();
         check(asked && part && over && t.get_pay_note() == "Paid in full", &format!("Hand over asks for what is left, and says what stays owed ({asked}, {part}, {over})"), &mut f);
+        let waiting = waiting_to_print();
         t.invoke_save_pay();
         let done = c.store.borrow().tailoring_order(o.id).map(|d| d.summary.status).unwrap_or_default();
         check(done == "delivered" && !t.get_pay_open() && t.get_d_left() == "Paid in full" && t.get_d_paid().row_count() == 2, "order handed over, paid in full, with both payments shown", &mut f);
@@ -1525,11 +1526,8 @@ fn run(c: &Shared) -> Vec<String> {
         let bill = c.store.borrow().tailoring_order(o.id).ok().and_then(|d| d.invoice_id).and_then(|id| c.store.borrow().invoice(id).ok());
         let number = bill.map(|b| b.number).unwrap_or_default();
         check(number.starts_with("TL/") && t.get_d_info().contains(&number), "the stitching bill has its own number series", &mut f);
-        let prints = std::env::temp_dir().join("local-retail-print");
-        let stem = number.replace('/', "-");
-        let printed = std::fs::read_dir(&prints).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with(&stem))).unwrap_or(false);
-        check(!printed && t.get_d_bill() > 0, "nothing prints at hand over; Print bill is on the order", &mut f);
-        let saved = crate::paths::bills_dir().join(format!("{stem}.pdf"));
+        check(waiting_to_print() == waiting && t.get_d_bill() > 0, "nothing prints at hand over; Print bill is on the order", &mut f);
+        let saved = crate::paths::bills_dir().join(format!("{}.pdf", number.replace('/', "-")));
         let apart = saved.starts_with(std::env::temp_dir());
         if apart {
             let _ = std::fs::remove_file(&saved);
@@ -5898,6 +5896,16 @@ fn year_plan(c: &Shared, f: &mut Vec<String>) {
     if let Some(id) = onam {
         p.invoke_fest_remove(id as i32);
     }
+}
+
+/// The files on their way to a printer, and when each was written: the same before and after a
+/// step that prints nothing. The folder keeps what earlier runs and the shop's app printed
+/// (2026-12-20: an old bill with the same number was taken for one printed at hand over).
+fn waiting_to_print() -> Vec<(std::ffi::OsString, Option<std::time::SystemTime>)> {
+    let files = std::fs::read_dir(std::env::temp_dir().join("local-retail-print")).into_iter().flatten().flatten();
+    let mut files: Vec<_> = files.map(|e| (e.file_name(), e.metadata().and_then(|m| m.modified()).ok())).collect();
+    files.sort();
+    files
 }
 
 /// Bills to a thermal printer as printer dots (PRD §18.2), and the short bill barcode: a
