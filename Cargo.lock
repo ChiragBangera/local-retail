@@ -7085,7 +7085,7 @@ dependencies = [
 
 [[package]]
 name = "retail_app"
-version = "1.0.24"
+version = "1.0.25"
 dependencies = [
  "base64 0.22.1",
  "cargo-packager-updater",
@@ -7108,7 +7108,7 @@ dependencies = [
 
 [[package]]
 name = "retail_docs"
-version = "1.0.24"
+version = "1.0.25"
 dependencies = [
  "image",
  "qrcodegen",
@@ -7124,7 +7124,7 @@ dependencies = [
 
 [[package]]
 name = "retail_domain"
-version = "1.0.24"
+version = "1.0.25"
 dependencies = [
  "thiserror 2.0.21",
  "time",
@@ -7132,7 +7132,7 @@ dependencies = [
 
 [[package]]
 name = "retail_link"
-version = "1.0.24"
+version = "1.0.25"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -7148,7 +7148,7 @@ dependencies = [
 
 [[package]]
 name = "retail_phone"
-version = "1.0.24"
+version = "1.0.25"
 dependencies = [
  "retail_link",
  "thiserror 2.0.21",
@@ -7158,7 +7158,7 @@ dependencies = [
 
 [[package]]
 name = "retail_store"
-version = "1.0.24"
+version = "1.0.25"
 dependencies = [
  "age",
  "argon2",
@@ -9667,7 +9667,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "1.0.24"
+version = "1.0.25"
 dependencies = [
  "uniffi",
 ]
