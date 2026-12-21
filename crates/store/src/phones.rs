@@ -36,6 +36,8 @@ impl PairedPhone {
         let store = Store { conn, path: None, read_only: true, counter_only: true };
         let _snapshot = store.conn().unchecked_transaction()?;
         self.active_owner(store.conn())?;
+        // The shop's own words for Brand and Item are kept for each thread.
+        crate::names::load(store.conn())?;
         read(&store)
     }
 }

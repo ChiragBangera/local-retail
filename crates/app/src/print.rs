@@ -12,6 +12,7 @@ use retail_docs::{AnnualSummary, InvoiceData, InvoiceLine, MoneyBox, PaidRow, Re
 use retail_domain::Paise;
 use retail_domain::accounting::PaymentMode;
 use retail_domain::gst::{SupplyKind, pct};
+use retail_store::Store;
 use retail_store::clock::display_date;
 use retail_store::setup::state_name;
 use retail_store::tailoring_money::PaidFor;
@@ -39,32 +40,32 @@ pub(crate) fn renderer() -> &'static Mutex<Renderer> {
 
 /// The UPI QR for `amount` on a document, or `None` when nothing is to pay or the shop has
 /// no UPI ID set up (UPI QR PRD §7). `shared` adds the tappable link for PDFs sent to phones.
-pub fn upi_qr(ctx: &Shared, upi_id: Option<i64>, amount: Paise, note: &str, reference: &str, shared: bool) -> Option<retail_docs::UpiQr> {
-    let req = ctx.store.borrow().upi_request_for(upi_id, amount, note, reference).ok().flatten()?;
+pub fn upi_qr(store: &Store, upi_id: Option<i64>, amount: Paise, note: &str, reference: &str, shared: bool) -> Option<retail_docs::UpiQr> {
+    let req = store.upi_request_for(upi_id, amount, note, reference).ok().flatten()?;
     retail_docs::UpiQr::new(&req, shared).ok()
 }
 
 /// The QR a bill paid by UPI was paid with, marked paid: all its UPI parts, on the UPI ID
 /// the last one went to, with the bill's own note and reference, so it is the same QR a bill
 /// printed with a QR carried (UPI QR PRD §5.4). `None` when no UPI was taken.
-fn paid_upi_qr(ctx: &Shared, inv: &retail_store::sales::InvoiceDoc, stitching: bool) -> Option<retail_docs::UpiQr> {
+fn paid_upi_qr(store: &Store, inv: &retail_store::sales::InvoiceDoc, stitching: bool) -> Option<retail_docs::UpiQr> {
     let upi: Vec<_> = inv.parts.iter().filter(|p| p.mode == PaymentMode::Upi).collect();
     let amount = Paise(upi.iter().map(|p| p.amount.0).sum());
     let mut upi_id = upi.last()?.upi_id;
     if stitching && upi_id.is_none() {
-        upi_id = ctx.store.borrow().tailoring_upi().ok().flatten();
+        upi_id = store.tailoring_upi().ok().flatten();
     }
-    let req = ctx.store.borrow().upi_request_for(upi_id, amount, &format!("Bill {}", inv.number), &inv.number).ok().flatten()?;
+    let req = store.upi_request_for(upi_id, amount, &format!("Bill {}", inv.number), &inv.number).ok().flatten()?;
     retail_docs::UpiQr::paid(&req).ok()
 }
 
-pub(crate) fn invoice_data(ctx: &Shared, invoice_id: i64, width: &str, shared: bool) -> Result<InvoiceData, String> {
-    let inv = ctx.store.borrow().invoice(invoice_id).map_err(|e| e.to_string())?;
-    let (still_to_pay, upi_id) = ctx.store.borrow().bill_still_to_pay(invoice_id).map_err(|e| e.to_string())?;
+pub(crate) fn invoice_data(store: &Store, invoice_id: i64, width: &str, shared: bool) -> Result<InvoiceData, String> {
+    let inv = store.invoice(invoice_id).map_err(|e| e.to_string())?;
+    let (still_to_pay, upi_id) = store.bill_still_to_pay(invoice_id).map_err(|e| e.to_string())?;
     let c = &inv.company;
     // A stitching bill belongs to the tailoring business (Tailoring module §9): its own name,
     // no GSTIN, the order it is for, and its money in one box, in whole rupees like its slip.
-    let stitching = ctx.store.borrow().stitching_doc(invoice_id).map_err(|e| e.to_string())?;
+    let stitching = store.stitching_doc(invoice_id).map_err(|e| e.to_string())?;
     let rupees = |p: Paise| if stitching.is_some() { crate::fmt::money_short(p).to_string() } else { p.format_inr() };
     let inter = inv.supply == SupplyKind::InterState;
     let mut tax: std::collections::BTreeMap<i64, (Paise, Paise, Paise, Paise)> = Default::default();
@@ -127,7 +128,7 @@ pub(crate) fn invoice_data(ctx: &Shared, invoice_id: i64, width: &str, shared: b
         }
     }
     if !inv.advance_applied.is_zero() && stitching.is_none() {
-        for (i, l) in credit_lines(ctx, invoice_id, inv.advance_applied).into_iter().enumerate() {
+        for (i, l) in credit_lines(store, invoice_id, inv.advance_applied).into_iter().enumerate() {
             payments.insert(i, l);
         }
     }
@@ -206,10 +207,10 @@ pub(crate) fn invoice_data(ctx: &Shared, invoice_id: i64, width: &str, shared: b
         upi: if !cancelled.is_empty() {
             None
         } else if still_to_pay.0 > 0 {
-            let upi_id = if stitching.is_some() { upi_id.or_else(|| ctx.store.borrow().tailoring_upi().ok().flatten()) } else { upi_id };
-            upi_qr(ctx, upi_id, still_to_pay, &format!("Bill {}", inv.number), &inv.number, shared)
+            let upi_id = if stitching.is_some() { upi_id.or_else(|| store.tailoring_upi().ok().flatten()) } else { upi_id };
+            upi_qr(store, upi_id, still_to_pay, &format!("Bill {}", inv.number), &inv.number, shared)
         } else {
-            paid_upi_qr(ctx, &inv, stitching.is_some())
+            paid_upi_qr(store, &inv, stitching.is_some())
         },
         cancelled,
         stitching: stitching.map(|s| retail_docs::StitchingPrint {
@@ -301,14 +302,14 @@ pub(crate) fn slip_data(ctx: &Shared, order_id: i64) -> Result<SlipData, String>
             Some(money_box(s.total, &store.order_payments(order_id).map_err(|e| e.to_string())?, s.left))
         },
         width,
-        upi: if s.left.0 > 0 && s.is_open() { upi_qr(ctx, store.tailoring_upi().ok().flatten(), s.left, &format!("Stitching {}", s.number), &s.number, false) } else { None },
+        upi: if s.left.0 > 0 && s.is_open() { upi_qr(&store, store.tailoring_upi().ok().flatten(), s.left, &format!("Stitching {}", s.number), &s.number, false) } else { None },
     })
 }
 
 /// What paid a shop bill before its money: each exchange credit used, with what came back and
 /// from which bill, and (for a bill the owner edited) what was paid on it before.
-pub(crate) fn credit_lines(ctx: &Shared, invoice_id: i64, advance: retail_domain::Paise) -> Vec<String> {
-    let credits = ctx.store.borrow().credits_on_bill(invoice_id).unwrap_or_default();
+pub(crate) fn credit_lines(store: &Store, invoice_id: i64, advance: retail_domain::Paise) -> Vec<String> {
+    let credits = store.credits_on_bill(invoice_id).unwrap_or_default();
     let mut out: Vec<String> = credits
         .iter()
         .map(|c| {
@@ -318,7 +319,7 @@ pub(crate) fn credit_lines(ctx: &Shared, invoice_id: i64, advance: retail_domain
         .collect();
     let rest = advance - credits.iter().map(|c| c.used).sum::<retail_domain::Paise>();
     if rest.0 > 0 {
-        out.push(if credits.is_empty() && ctx.store.borrow().bill_edits(invoice_id).map(|e| e.is_empty()).unwrap_or(true) {
+        out.push(if credits.is_empty() && store.bill_edits(invoice_id).map(|e| e.is_empty()).unwrap_or(true) {
             format!("Advance paid earlier {}", rest.format_inr())
         } else {
             format!("Paid before this bill was changed {}", rest.format_inr())
@@ -797,7 +798,7 @@ fn deliver(ctx: &Shared, doc: Result<Doc, String>, name: &str, printer_key: &str
 
 pub fn print_invoice(ctx: &Shared, invoice_id: i64, kind: &str) {
     let width = ctx.store.borrow().setting("printer.thermal_width").ok().flatten().unwrap_or_else(|| "80".into());
-    let data = invoice_data(ctx, invoice_id, &width, false);
+    let data = invoice_data(&ctx.store.borrow(), invoice_id, &width, false);
     let number = ctx.store.borrow().invoice(invoice_id).map(|i| i.number).unwrap_or_default();
     if kind == "a4" {
         deliver(ctx, data.map(Doc::InvoiceA4), &format!("{number}-a4"), "printer.a4", "bill");
@@ -809,7 +810,7 @@ pub fn print_invoice(ctx: &Shared, invoice_id: i64, kind: &str) {
 /// Saves an A4 PDF in Documents/Local Retail Bills and shows it, ready to attach to
 /// WhatsApp Web or email (the user always starts the sharing; PRD §18.3).
 pub fn save_invoice_pdf(ctx: &Shared, invoice_id: i64) {
-    let data = invoice_data(ctx, invoice_id, "80", true);
+    let data = invoice_data(&ctx.store.borrow(), invoice_id, "80", true);
     let pdf = data.and_then(|d| renderer().lock().map_err(|_| "renderer busy".to_string())?.invoice_a4(&d).map_err(|e| e.to_string()));
     match pdf {
         Ok(bytes) => {

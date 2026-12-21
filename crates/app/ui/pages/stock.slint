@@ -308,6 +308,7 @@ export component FileChip inherits Rectangle {
         focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
+                if (e.repeat) { return accept; }
                 root.open();
                 return accept;
             }
@@ -489,7 +490,7 @@ export component StockListPage inherits Rectangle {
                     Th { text: "Items"; width: 70px; horizontal-alignment: right; }
                     Th { text: "Total"; width: 130px; horizontal-alignment: right; }
                     Th { text: "Bill photo"; width: 110px; }
-                    Th { text: "Status"; width: 170px; }
+                    Th { text: "Status"; width: 190px; }
                 }
                 Divider { }
                 // Only the rows on screen are made (2026-11-28): every vendor bill ever is listed.
@@ -517,7 +518,7 @@ export component StockListPage inherits Rectangle {
                                 if b.files > 0: Icon { source: Icons.paperclip; y: (parent.height - self.height) / 2; }
                                 Td { text: b.files-text; color: Theme.text-secondary; }
                             }
-                            HorizontalLayout { width: 170px; alignment: start; Pill { y: (parent.height - self.height) / 2; text: b.status; kind: b.draft ? "warning" : "success"; } }
+                            HorizontalLayout { width: 190px; alignment: start; Pill { y: (parent.height - self.height) / 2; text: b.status; kind: b.draft ? "warning" : "success"; } }
                         }
                         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
                     }

@@ -108,45 +108,60 @@ pub(crate) fn read_phone(
     Ok(page)
 }
 
+fn hold_time(at: &str) -> String {
+    if at.starts_with(&fmt_date(today())) {
+        at.get(11..16).unwrap_or_default().to_string()
+    } else {
+        crate::fmt::date_text(at.get(..10).unwrap_or_default())
+    }
+}
+
+/// The bills on hold now.
+pub(crate) fn holds(store: &Store) -> StoreResult<Vec<Ticket>> {
+    let mut rows = Vec::new();
+    for h in store.held_bills()? {
+        let (token, cart) = store.held_cart(h.id)?;
+        // Desktop hold labels count rows. Show pieces here, matching Live and the receipt.
+        let items: Qty = cart.lines.iter().map(|l| Qty(l.qty)).sum();
+        let units = if items == Qty::units(1) { "1 item".into() } else { format!("{items} items") };
+        let name = cart.customer.as_ref().map_or("", |c| c.name.trim());
+        let total = store.preview_sale(&cart).ok().map(|p| p.totals.grand_total.format_inr_short()).unwrap_or_default();
+        rows.push(Ticket {
+            key: format!("hold/{token}"),
+            held: true,
+            title: if name.is_empty() { units } else { join(&[name, &units]) },
+            subtitle: join(&[&hold_time(&h.at), &h.by]),
+            total,
+        });
+    }
+    Ok(rows)
+}
+
 /// Fetch either the index or one receipt. Resolve keys against the shop's
 /// current day and current holds each time, never against a list position.
+/// `bill/` opens a bill of any day; the phone app before 1.1 asks for `sale/`, of today.
 pub(crate) fn read(store: &Store, key: Option<&str>) -> StoreResult<Today> {
     let day = today();
     let mut result = Today::default();
-    if key.is_none_or(|k| k.starts_with("hold/")) {
-        for h in store.held_bills()? {
-            let (token, cart) = store.held_cart(h.id)?;
-            let id = format!("hold/{token}");
-            let when = if h.at.starts_with(&fmt_date(day)) {
-                h.at.get(11..16).unwrap_or_default().to_string()
-            } else {
-                crate::fmt::date_text(h.at.get(..10).unwrap_or_default())
-            };
-            if let Some(selected) = key {
-                if selected == id {
-                    result.bill = Some(held(store, &cart, h.by, when)?);
-                    return Ok(result);
-                }
-                continue;
-            }
-            // Desktop hold labels count rows. Show pieces here, matching Live and the receipt.
-            let items: Qty = cart.lines.iter().map(|l| Qty(l.qty)).sum();
-            let units = if items == Qty::units(1) { "1 item".into() } else { format!("{items} items") };
-            let name = cart.customer.as_ref().map_or("", |c| c.name.trim());
-            let title = if name.is_empty() { units } else { join(&[name, &units]) };
-            let total = store
-                .preview_sale(&cart)
-                .ok()
-                .map(|p| p.totals.grand_total.format_inr_short())
-                .unwrap_or_default();
-            result.tickets.push(Ticket {
-                key: id,
-                held: true,
-                title,
-                subtitle: join(&[&when, &h.by]),
-                total,
-            });
+    if let Some(number) = key.and_then(|k| k.strip_prefix("bill/")) {
+        if let Some(sale) = store.bill_numbered(number)? {
+            result.share = sale.status == "final";
+            result.bill = Some(completed(store, &sale)?);
         }
+        return Ok(result);
+    }
+    if let Some(token) = key.and_then(|k| k.strip_prefix("hold/")) {
+        for h in store.held_bills()? {
+            let (found, cart) = store.held_cart(h.id)?;
+            if found == token {
+                result.bill = Some(held(store, &cart, h.by, hold_time(&h.at))?);
+                break;
+            }
+        }
+        return Ok(result);
+    }
+    if key.is_none() {
+        result.tickets = holds(store)?;
     }
     if key.is_none_or(|k| k.starts_with("sale/")) {
         let number = key

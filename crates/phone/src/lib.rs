@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use retail_link::books::{self, Found};
 use retail_link::{IncomingAsk, Invite, LinkError, Net, Phone};
 use tokio::runtime::Runtime;
 
@@ -151,6 +152,133 @@ pub struct DayBills {
     pub history: bool,
     pub older: Option<String>,
     pub reason: String,
+    /// The open bill can be sent to its customer.
+    pub share: bool,
+}
+
+/// Which days' bills; the shop PC's clock says what today is.
+#[derive(uniffi::Enum)]
+pub enum Days {
+    Today,
+    Week,
+    /// Both `YYYY-MM-DD`, both included.
+    Range { from: String, to: String },
+    All,
+}
+
+#[derive(uniffi::Record)]
+pub struct BillRow {
+    pub key: String,
+    pub number: String,
+    pub day: String,
+    pub time: String,
+    pub customer: String,
+    pub items: String,
+    pub paid: String,
+    pub tag: String,
+    pub due: bool,
+    pub cancelled: bool,
+    pub total: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct BillsPage {
+    pub held: Vec<BillTicket>,
+    pub bills: Vec<BillRow>,
+    /// Of all the days asked, not of this page.
+    pub count: i64,
+    pub total: String,
+    pub older: Option<String>,
+}
+
+/// A bill's PDF, and where to send it.
+#[derive(uniffi::Record)]
+pub struct SharedBill {
+    pub file: String,
+    pub words: String,
+    /// The customer's mobile with the country code, or empty.
+    pub phone: String,
+    pub pdf: Vec<u8>,
+}
+
+/// What to look for among the products; an empty field is any.
+#[derive(uniffi::Record)]
+pub struct Pick {
+    pub brand: String,
+    pub item: String,
+    pub sub_item: String,
+    pub search: String,
+}
+
+impl From<Pick> for books::Pick {
+    fn from(p: Pick) -> Self {
+        Self { brand: p.brand, item: p.item, sub_item: p.sub_item, search: p.search }
+    }
+}
+
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum Facet {
+    Brand,
+    Item,
+    SubItem,
+}
+
+#[derive(uniffi::Record)]
+pub struct Choice {
+    pub name: String,
+    pub count: i64,
+}
+
+#[derive(uniffi::Record)]
+pub struct Choices {
+    /// The shop's own words for brand, item and sub-item.
+    pub names: Vec<String>,
+    pub choices: Vec<Choice>,
+}
+
+#[derive(uniffi::Record)]
+pub struct ProductRow {
+    pub key: String,
+    pub brand: String,
+    pub name: String,
+    pub stock: String,
+    pub price: String,
+    pub none_left: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct ProductsPage {
+    pub products: Vec<ProductRow>,
+    pub count: i64,
+}
+
+#[derive(uniffi::Record)]
+pub struct SizeRow {
+    pub size: String,
+    pub colour: String,
+    pub stock: String,
+    pub price: String,
+    pub none_left: bool,
+    pub older: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct ProductSheet {
+    pub row: ProductRow,
+    pub sizes: Vec<SizeRow>,
+    pub details: Vec<SummaryRow>,
+}
+
+impl From<retail_link::Ticket> for BillTicket {
+    fn from(t: retail_link::Ticket) -> Self {
+        Self { key: t.key, held: t.held, title: t.title, subtitle: t.subtitle, total: t.total }
+    }
+}
+
+impl From<books::ProductRow> for ProductRow {
+    fn from(p: books::ProductRow) -> Self {
+        Self { key: p.key, brand: p.brand, name: p.name, stock: p.stock, price: p.price, none_left: p.none_left }
+    }
 }
 
 impl From<retail_link::LiveBill> for CounterBill {
@@ -252,10 +380,68 @@ impl ShopLink {
             history: day.history,
             older: day.older,
             reason: day.reason,
-            tickets: day.tickets.into_iter().map(|t| BillTicket {
-                key: t.key, held: t.held, title: t.title, subtitle: t.subtitle, total: t.total,
-            }).collect(),
+            share: day.share,
+            tickets: day.tickets.into_iter().map(Into::into).collect(),
             bill: day.bill.map(Into::into),
+        })
+    }
+
+    /// The shop PC can look up older bills and products; an older one shows today's bills only.
+    pub fn supports_books(&self) -> bool {
+        self.phone.books
+    }
+
+    /// Bills of some days, a page at a time; a search looks at every day.
+    pub async fn bills(&self, days: Days, search: String, older: Option<String>) -> Result<BillsPage, PhoneError> {
+        let days = match days {
+            Days::Today => books::Days::Today,
+            Days::Week => books::Days::Week,
+            Days::Range { from, to } => books::Days::Range { from, to },
+            Days::All => books::Days::All,
+        };
+        let Found::Bills(b) = self.look(books::Question::Bills { days, search, older }).await? else { return Err(gone()) };
+        Ok(BillsPage {
+            held: b.held.into_iter().map(Into::into).collect(),
+            bills: b.bills.into_iter().map(|r| BillRow {
+                key: r.key, number: r.number, day: r.day, time: r.time, customer: r.customer, items: r.items,
+                paid: r.paid, tag: r.tag, due: r.due, cancelled: r.cancelled, total: r.total,
+            }).collect(),
+            count: b.count,
+            total: b.total,
+            older: b.older,
+        })
+    }
+
+    /// The bill's PDF and its customer's number, asked for only when the owner sends it.
+    pub async fn share(&self, key: String) -> Result<SharedBill, PhoneError> {
+        let Found::Share(b) = self.look(books::Question::Share { key }).await? else { return Err(gone()) };
+        Ok(SharedBill { file: b.file, words: b.words, phone: b.phone, pdf: b.pdf })
+    }
+
+    /// The brands, items or sub-items to choose from, given what is already chosen.
+    pub async fn choices(&self, by: Facet, pick: Pick) -> Result<Choices, PhoneError> {
+        let by = match by {
+            Facet::Brand => books::Facet::Brand,
+            Facet::Item => books::Facet::Item,
+            Facet::SubItem => books::Facet::SubItem,
+        };
+        let Found::Choices(c) = self.look(books::Question::Choices { by, pick: pick.into() }).await? else { return Err(gone()) };
+        Ok(Choices { names: c.names.into(), choices: c.choices.into_iter().map(|(name, count)| Choice { name, count }).collect() })
+    }
+
+    pub async fn products(&self, pick: Pick, skip: u32) -> Result<ProductsPage, PhoneError> {
+        let Found::Products(p) = self.look(books::Question::Products { pick: pick.into(), skip }).await? else { return Err(gone()) };
+        Ok(ProductsPage { products: p.products.into_iter().map(Into::into).collect(), count: p.count })
+    }
+
+    pub async fn product(&self, key: String) -> Result<ProductSheet, PhoneError> {
+        let Found::Product(p) = self.look(books::Question::Product { key }).await? else { return Err(gone()) };
+        Ok(ProductSheet {
+            row: p.row.into(),
+            sizes: p.sizes.into_iter().map(|z| SizeRow {
+                size: z.size, colour: z.colour, stock: z.stock, price: z.price, none_left: z.none_left, older: z.older,
+            }).collect(),
+            details: p.details.into_iter().map(|(label, amount)| SummaryRow { label, amount }).collect(),
         })
     }
 
@@ -295,5 +481,16 @@ impl ShopLink {
     pub async fn disconnect(&self) {
         let phone = self.phone.clone();
         let _ = on_runtime(async move { phone.close().await }).await;
+    }
+}
+
+fn gone() -> PhoneError {
+    PhoneError::Link("Not found".into())
+}
+
+impl ShopLink {
+    async fn look(&self, question: books::Question) -> Result<Found, PhoneError> {
+        let phone = self.phone.clone();
+        on_runtime(async move { phone.look(question).await }).await??.ok_or_else(|| PhoneError::Link("Not available".into()))
     }
 }

@@ -427,7 +427,7 @@ impl Store {
 
     /// Stitching bills made in a period, oldest first, for the accountant.
     pub fn stitching_bills(&self, from: Date, to: Date) -> StoreResult<Vec<StitchingBill>> {
-        let bills = crate::sales::invoice_rows(self.conn(), "", Some(from), Some(to), i64::MAX, None, true, None)?;
+        let bills = crate::sales::invoice_rows(self.conn(), "", Some(from), Some(to), i64::MAX, None, true, None, None)?;
         let mut out = Vec::with_capacity(bills.len());
         for bill in bills.into_iter().rev() {
             let (order_id, order_number, left) = self.conn().query_row(

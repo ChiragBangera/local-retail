@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.32 |
+| Version | 0.33 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -709,6 +709,11 @@ Rules:
 - Composite controls use expected arrow-key navigation.
 - `Enter`, `Space`, `Escape`, and Tab behavior matches desktop and component
   expectations on the active OS.
+- A key held down presses a button once (2026-12-22): the repeats the keyboard sends do
+  nothing, so a held Enter cannot print a stack of receipts or pass by a saved bill.
+- On a bill just saved, Enter prints the receipt and Enter again starts the next bill
+  (2026-12-22). The button Enter will press has the ring and the word Enter. A bill
+  finished with Print with QR is already printed, so one Enter starts the next.
 - Shortcut labels render `Command` on macOS and `Control` on Windows/Linux; a
   central registry owns platform mapping and prevents conflicting duplicates.
 - Global shortcuts are registered centrally, avoid OS/browser conflicts, and
@@ -1092,19 +1097,23 @@ large ("₹100 off") and what it is about ("Bill 1001").
 
 ### 18.2 Surfaces and actions
 
-On the design trial branch the phone uses the same flat surfaces as the PC.
-Touch controls keep Android sizing and a bounded ripple when pressed.
+The phone looks new and modern (the user, 2026-12-22): one solid blue panel with the
+page's figure, and round white pieces on a soft ground under it.
 
-- Use the Material shape scale in `ui/Theme.kt`. Status labels have 8 dp corners,
-  actions 12 dp, icon tiles and panels 16 dp, and the question sheet 24 dp.
-- The main action uses the product accent. Secondary buttons have a neutral
-  outline. Use soft tints for icons and pair status colours with words.
+- One **Hero** panel a page: the product blue, 28 dp corners, the figure that matters
+  largest (what is to be paid, what the bills came to, a product's price), at most two
+  short lines with it. No gradients, glass, or shadows for show.
+- Lists are stacks of rounded pieces 3 dp apart, with 24 dp corners at the ends of the
+  stack; no divider lines between rows.
+- Actions are full pills. A page's own tools are round icon buttons beside its title.
+  Choices (days, brand, item) are chips, the chosen one filled with the accent.
+- Brands and items get a tile with their letters on one of five soft colours, always the
+  same colour for the same name (`PHONE_TILES`). It is decoration: the name is beside it.
+- Loading shows the shape of what is coming, softly pulsing.
 - Pairing offers Scan QR code, Paste code and Enter code. Read the clipboard
-  only when the owner requests a paste. Align both primary and secondary
-  actions to the same edges. Open manual entry in a dialog with an aligned
+  only when the owner requests a paste. Open manual entry in a dialog with an aligned
   full-width field and Connect button. Show validation beside the field.
 - The activity list shows each answer in words alongside the request and time.
-  Only the connection measurement needs a separate panel.
 
 ### 18.3 One product, at home on Android
 
@@ -1129,10 +1138,10 @@ The same shapes and spacing apply in both modes.
 
 - Sizes are in `sp`, so the phone's own font size setting applies everywhere, up to
   200%. Screens scroll rather than cut anything off, and buttons grow with their words.
-- Type roles: the big figure 72 extra bold; the question's title 40 extra bold; page
-  title 28 bold; heading 24 bold; subtitle 17 bold; body 16; buttons 18 bold. No text
+- Type roles: the link test's figure 72 extra bold; a panel's figure 44 bold; the
+  question's title 40 extra bold; page title 28 bold; heading 24 bold; subtitle 17 bold; body 16; buttons 18 bold. No text
   below 12 sp.
-- Touch targets are at least 48 dp. The main button is full width and 64 dp tall; the
+- Touch targets are at least 48 dp. The main button is full width and 60 dp tall; the
   Approve and Refuse buttons are 88 dp square with rounded corners.
 
 ### 18.6 Approvals
@@ -1154,7 +1163,7 @@ new value. The phone's own Remove animations setting turns these off.
 ### 18.8 Checking the phone app
 
 Each screen is checked on the Android emulator in light and in dark, at the largest
-font size, and with the camera refused. Before a phase is done, it is checked on the
+font size, turned sideways (it keeps its place), and with the camera refused. Before a phase is done, it is checked on the
 owner's real phone, on the shop's Wi-Fi and on mobile data.
 
 ### 18.9 Live counter
@@ -1183,15 +1192,24 @@ figures share a right edge. Use a dash for an unavailable percentage. Show
 the held count beside the cashier only when there are held bills. Their items
 and totals stay out of the current bill.
 
-### 18.12 Today on Android
+### 18.12 Counter, Bills, and Products
 
-From the unlocked counter, Today opens a short list grouped by Held and
-Completed. Each heading shows the number of bills. Make the whole row
-tappable and align totals at the right edge. At large font sizes place the
-amount below the label. A tap opens the complete receipt with the same
-item rows as the live counter. Keep the back and refresh actions in reach
-while the items scroll. Back returns to the list at the same position.
-The next Back returns to the current sale.
+The unlocked app has three places along the bottom, always in reach: Counter (the live
+bill), Bills, and Products. Tapping the place already open goes back to its first page.
+Leaving the app locks it and forgets the place; only sending a bill (§18.21) keeps it
+open, for five minutes. An approval request comes over whatever is open, and closes back
+onto it.
+
+Bills opens on today, held bills first. Nothing else loads until it is asked for: 7 days,
+a range of dates, All, or a search by bill number or customer, each a page at a time with
+Show more. The panel at the top has the count and the total of everything asked for, not
+only of what has loaded. A row has the customer, the time, the number, how it was paid,
+and the total, with a word when it is due, returned, or cancelled. A tap opens the whole
+receipt with the live counter's rows; Back returns to the same position. At large font
+sizes amounts go below their label.
+
+A shop PC that has not been updated shows today's bills only, and Products says
+"Update the shop PC".
 
 ### 18.13 Owner decisions
 
@@ -1260,13 +1278,12 @@ pairings. Show Reconnect on the phone when a paired device needs it.
 
 ### 18.18 Phone approval history
 
-Use **Today → Approvals** for the paired owner's decisions across dates.
-Keep the action visible on an empty day. Move it below the title on narrow
-screens or with larger text. Show newest first, with Approved or Declined,
+Use **Approvals**, beside the title of Bills, for the paired owner's decisions
+across dates. Show newest first, with Approved or Declined,
 time, cashier, customer if named, total and any resulting invoice number.
 Reuse the itemised receipt with the reason and original amounts. Keep it
-read-only. Back returns to the same list position. Use Older and Newer
-for longer histories.
+read-only. Back returns to the same list position. Show more
+adds the older ones.
 
 ### 18.19 Download the Android app
 
@@ -1277,10 +1294,30 @@ or a phone already paired. Hide it during pairing and relay editing so
 there is only one code to scan. If the browser cannot open, keep the code
 available.
 
+### 18.20 Products
+
+Read from the shop PC each time and never kept on the phone, where stock would soon be
+wrong. The first page is a grid of the shop's items, or its brands, under the shop's own
+words for them, each with how many products it has. A tap lists that item's products;
+chips above the list change the item or the brand and, when the item has any, choose a
+sub-item. The search box finds a product by name, size, colour, or code within what is
+chosen. A row has the price and the pieces left; a product's page has every size and
+colour, "None left" in words as well as red, and pieces still at an older price marked so.
+
+### 18.21 Sending a bill on WhatsApp
+
+A finished bill's page ends with one green WhatsApp button. The shop PC makes the same A4
+PDF it prints, and the phone opens WhatsApp on the customer's chat with the PDF and one
+line of words; the owner presses send there. With both WhatsApp and WhatsApp Business the
+phone asks which, and with neither it opens Android's own share sheet. The customer's
+mobile number is never shown in the app and reaches the phone only for that tap. The
+phone's copy of the PDF is deleted afterwards. Cancelled and held bills have no button.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-22 | 0.33 | The phone app, from the user (send any bill on WhatsApp, see bills of any day and products on request, and "it should look new and modern"): one blue panel and round pieces in place of the flat bordered look (§18.2); Counter, Bills, and Products along the bottom (§18.12, §18.20); sending a bill (§18.21). On the PC the menu always shows the page that is open, a key held down presses a button once, and Enter on a saved bill prints, then starts the next (§8.6). |
 | 2026-12-20 | 0.32 | Lists and money on an order, from the user (at hand over nobody at the counter could see what was paid or left to collect; the tailoring lists repeated each other and had no dates): what is still to be collected is the largest figure on its page, its window and its printed copies, with every payment and its day (§5.5, §7.1); lists of one page never repeat each other and go by one day they show (§5.3); stitching jobs and measurements leave Settings for Tailoring (§5.7). |
 | 2026-12-19 | 0.31 | Windows on a short screen (§8.7), from the user (the buttons of Tag design were below the edge of the shop's screen): the title and the buttons always show and the middle scrolls, widths follow bigger text, and checks are made at the room a 1366 x 768 screen really leaves (§14.1), with wider and taller text than a Mac draws. |
 | 2026-12-19 | 0.30 | Direct owner APK download and phone camera code (§18.19). |

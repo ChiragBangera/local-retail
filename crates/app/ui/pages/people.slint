@@ -41,6 +41,8 @@ export component ListTable inherits Panel {
     in property <string> h-d;
     in property <string> h-e;
     in property <string> h-tag;
+    in property <length> a-width: 130px;
+    in property <length> tag-width: 170px;
     in property <string> action;
     in property <string> action2;
     // When set, the action button shows only on rows of this kind (Customers: only those who
@@ -57,12 +59,12 @@ export component ListTable inherits Panel {
         TableHeader {
             Th { text: root.h-title; horizontal-stretch: 1; }
             if root.bars: Rectangle { width: 160px; }
-            if root.h-a != "": Th { text: root.h-a; width: 130px; horizontal-alignment: right; }
+            if root.h-a != "": Th { text: root.h-a; width: root.a-width; horizontal-alignment: right; }
             if root.h-b != "": Th { text: root.h-b; width: 130px; horizontal-alignment: right; }
             if root.h-d != "": Th { text: root.h-d; width: 120px; horizontal-alignment: right; }
             if root.h-c != "": Th { text: root.h-c; width: 130px; horizontal-alignment: right; }
             if root.h-e != "": Th { text: root.h-e; width: 80px; horizontal-alignment: right; }
-            if root.h-tag != "": Th { text: root.h-tag; width: 170px; }
+            if root.h-tag != "": Th { text: root.h-tag; width: root.tag-width; }
             if root.action != "" || root.action2 != "": Rectangle { width: 230px; }
             if root.drill: Rectangle { width: 16px; }
         }
@@ -109,13 +111,13 @@ export component ListTable inherits Panel {
                             }
                         }
                     }
-                    if root.h-a != "": Td { text: r.a; width: 130px; horizontal-alignment: right; }
+                    if root.h-a != "": Td { text: r.a; width: root.a-width; horizontal-alignment: right; }
                     if root.h-b != "": Td { text: r.b; width: 130px; horizontal-alignment: right; }
                     if root.h-d != "": Td { text: r.d; width: 120px; horizontal-alignment: right; }
                     if root.h-c != "": Td { text: r.c; width: 130px; horizontal-alignment: right; font-weight: 600; }
                     if root.h-e != "": Td { text: r.e; width: 80px; horizontal-alignment: right; }
                     if root.h-tag != "": VerticalLayout {
-                        width: 170px;
+                        width: root.tag-width;
                         alignment: center;
                         spacing: 2px;
                         if r.tag != "": HorizontalLayout { alignment: start; Pill { text: r.tag; kind: r.kind; } }
@@ -591,6 +593,9 @@ export component BillsPage inherits Rectangle {
             h-b: People.bill-range == 4 ? "Discount" : "Due";
             h-c: "Total";
             h-tag: People.bill-range == 4 ? "Status" : "Paid by";
+            // Room for the customer and the date.
+            a-width: 70px;
+            tag-width: People.bill-range == 4 ? 170px : 130px;
             // Old bills are not in this app's books and do not print again.
             action: People.bill-range == 4 ? "" : "Receipt";
             action2: People.bill-range == 4 ? "" : "A4 / PDF";
@@ -896,13 +901,13 @@ export component VendorsPage inherits Rectangle {
         spacing: Theme.s4;
         HorizontalLayout {
             spacing: Theme.s3;
-            PageTitle { text: "Vendors"; horizontal-stretch: 1; }
-            Button { text: "Compare vendors"; has-icon: true; icon: Icons.truck; clicked => { People.open-compare(); } }
-            if App.is-owner: Button { text: "Import vendors from spreadsheet"; has-icon: true; icon: Icons.file; clicked => { People.import-parties(1); } }
-        }
-        HorizontalLayout {
-            SectionTitle { text: "Vendors"; horizontal-stretch: 1; }
-            Muted { text: People.vendor-total; horizontal-alignment: right; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PageTitle { text: "Vendors"; }
+                Muted { text: People.vendor-total; }
+            }
+            VerticalLayout { alignment: center; Button { text: "Compare vendors"; has-icon: true; icon: Icons.truck; clicked => { People.open-compare(); } } }
+            if App.is-owner: VerticalLayout { alignment: center; Button { text: "Import vendors from spreadsheet"; has-icon: true; icon: Icons.file; clicked => { People.import-parties(1); } } }
         }
         if App.is-owner && People.vendor-twice != "": Banner { kind: "warning"; title: "The same vendor twice"; text: People.vendor-twice; }
         ListTable {

@@ -227,6 +227,27 @@ fn search_words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_lowercase).take(8).collect()
 }
 
+/// The sizes a search finds: SQL that makes a table `hits(vid)`, and the values of its
+/// parameters, `?1` onward.
+pub(crate) fn search_hits(text: &str) -> (String, Vec<String>) {
+    let mut sql = format!(
+        "WITH said AS MATERIALIZED (
+             SELECT v.id AS vid, {SEARCH_HAY} AS h
+             FROM variants v JOIN products p ON p.id = v.product_id
+             WHERE v.active = 1 AND p.active = 1 AND {SHOWN}),
+         hay AS MATERIALIZED (SELECT vid, {SEARCH_SPACED} AS t FROM said),
+         hits AS MATERIALIZED (SELECT vid FROM hay WHERE 1"
+    );
+    let mut likes = Vec::new();
+    for w in &search_words(text) {
+        let w = w.replace('\\', "\\\\").replace('%', "\\%");
+        likes.push(if w.chars().count() <= 2 { format!("% {w}%") } else { format!("%{w}%") });
+        sql.push_str(&format!(" AND t LIKE ?{} ESCAPE '\\'", likes.len()));
+    }
+    sql.push(')');
+    (sql, likes)
+}
+
 /// Which rows a list shows (PRD §28): every current row, and a row at an older price only
 /// while it has pieces; an emptied one is history (a scan of its tag still finds it).
 pub(crate) const SHOWN: &str = "(v.newer_id IS NULL OR COALESCE((SELECT sb.qty FROM stock_balances sb WHERE sb.variant_id = v.id), 0) > 0)";
@@ -496,21 +517,8 @@ impl Store {
     /// of a word, so "jeans m" does not bring every name with an m in it; a longer word
     /// anywhere, so part of a model number finds it.
     pub fn search_variants(&self, text: &str, limit: i64) -> StoreResult<Vec<VariantInfo>> {
-        let words = search_words(text);
-        let mut sql = format!(
-            "WITH said AS MATERIALIZED (
-                 SELECT v.id AS vid, {SEARCH_HAY} AS h
-                 FROM variants v JOIN products p ON p.id = v.product_id
-                 WHERE v.active = 1 AND p.active = 1 AND {SHOWN}),
-             hay AS MATERIALIZED (SELECT vid, {SEARCH_SPACED} AS t FROM said)
-             {VARIANT_SELECT} WHERE v.id IN (SELECT vid FROM hay WHERE 1"
-        );
-        let mut likes = Vec::new();
-        for w in &words {
-            let w = w.replace('\\', "\\\\").replace('%', "\\%");
-            likes.push(if w.chars().count() <= 2 { format!("% {w}%") } else { format!("%{w}%") });
-            sql.push_str(&format!(" AND t LIKE ?{} ESCAPE '\\'", likes.len()));
-        }
+        let (hits, likes) = search_hits(text);
+        let mut sql = format!("{hits} {VARIANT_SELECT} WHERE v.id IN (SELECT vid FROM hits");
         sql.push_str(&format!(") ORDER BY p.name, v.size, v.color LIMIT {}", limit.clamp(1, 1000)));
         let mut st = self.conn().prepare(&sql)?;
         let rows = st.query_map(rusqlite::params_from_iter(likes.iter()), map_variant)?;

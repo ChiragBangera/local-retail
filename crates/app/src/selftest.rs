@@ -712,14 +712,14 @@ fn upi_qr(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String
     );
     let invoice = c.store.borrow().upi_waiting().ok().and_then(|w| w.first().map(|w| w.invoice_id)).unwrap_or(0);
     let number = c.store.borrow().invoice(invoice).map(|i| i.number).unwrap_or_default();
-    let data = crate::print::invoice_data(c, invoice, "58", false);
+    let data = crate::print::invoice_data(&c.store.borrow(), invoice, "58", false);
     check(
         data.as_ref().is_ok_and(|d| d.upi.as_ref().is_some_and(|q| q.caption == format!("Scan to pay {} by UPI", rest.format_inr()) && q.note == format!("Bill {number}") && q.link.is_empty())
             && d.payments.iter().any(|p| p == &format!("To pay by UPI {}", rest.format_inr()))),
         "the receipt has one QR for the UPI part, with the bill number",
         f,
     );
-    check(crate::print::invoice_data(c, invoice, "80", true).is_ok_and(|d| d.upi.is_some_and(|q| q.link.starts_with("upi://pay?pa=selftest@sbi"))), "the shared PDF also has the tappable UPI link", f);
+    check(crate::print::invoice_data(&c.store.borrow(), invoice, "80", true).is_ok_and(|d| d.upi.is_some_and(|q| q.link.starts_with("upi://pay?pa=selftest@sbi"))), "the shared PDF also has the tappable UPI link", f);
     go(c, "money");
     let a = ui.global::<crate::Admin>();
     check(!number.is_empty() && a.get_cl_waiting().contains(&number), "the day's closing names the bill still waiting for UPI", f);
@@ -754,7 +754,7 @@ fn upi_qr(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String
     if let Some(cust) = customer {
         let st = crate::people::statement_data(c, "customer", cust.id);
         check(st.upi.as_ref().is_some_and(|q| q.caption == "Scan to pay ₹100.00 by UPI" && q.note.starts_with("Statement ")), "the customer's statement has one QR for what they owe", f);
-        check(crate::print::invoice_data(c, invoice, "58", false).is_ok_and(|d| d.upi.is_some_and(|q| q.caption.contains("₹100.00"))), "a reprint of the bill asks only for what is still owed", f);
+        check(crate::print::invoice_data(&c.store.borrow(), invoice, "58", false).is_ok_and(|d| d.upi.is_some_and(|q| q.caption.contains("₹100.00"))), "a reprint of the bill asks only for what is still owed", f);
     }
 
     // Another printed with a QR, then paid in cash instead.
@@ -788,7 +788,7 @@ fn upi_qr(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String
         let says = slint::Model::iter(&p.get_bd_pays()).any(|l| l.starts_with("Paid by UPI to SBI"));
         check(says && slint::Model::row_count(&p.get_bd_upi_parts()) == 1, "a bill paid by UPI says where it went and offers UPI money did not come", f);
         // A copy prints the bill as it was paid: its UPI QR, boxed as paid, never a link.
-        let paid_qr = |shared: bool| crate::print::invoice_data(c, paid.id, "80", shared).ok().and_then(|d| d.payments.iter().any(|l| l.starts_with("Paid by UPI")).then_some(d.upi).flatten());
+        let paid_qr = |shared: bool| crate::print::invoice_data(&c.store.borrow(), paid.id, "80", shared).ok().and_then(|d| d.payments.iter().any(|l| l.starts_with("Paid by UPI")).then_some(d.upi).flatten());
         check(
             paid_qr(false).is_some_and(|q| q.caption == format!("Paid {} by UPI", total.format_inr()) && q.mark.starts_with("PAID")) && paid_qr(true).is_some_and(|q| q.link.is_empty()),
             "a copy of a paid UPI bill says Paid by UPI and prints its QR marked paid",
@@ -809,7 +809,7 @@ fn upi_qr(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String
             "UPI that did not come leaves the bank book and waits again",
             f,
         );
-        let to_pay = crate::print::invoice_data(c, paid.id, "80", false).ok().and_then(|d| d.upi);
+        let to_pay = crate::print::invoice_data(&c.store.borrow(), paid.id, "80", false).ok().and_then(|d| d.upi);
         check(to_pay.as_ref().is_some_and(|q| q.caption == format!("Scan to pay {} by UPI", total.format_inr()) && q.mark.is_empty()), "its copy now prints the QR for it", f);
         if let Some(w) = wait {
             u.invoke_print_again(w as i32);
@@ -1450,6 +1450,29 @@ fn run(c: &Shared) -> Vec<String> {
     check(!ticket.held && receipt.total == saved.total && receipt.lines.len() == 1 && receipt.lines[0].qty == "2"
         && receipt.lines[0].amount == "₹1,708.20" && receipt.summary.contains(&("Cash".into(), "₹1,708.00".into())),
         "Today opens the posted bill with its exact line and payment", &mut f);
+    {
+        use retail_link::books::{Days, Facet, Found, Pick, Question};
+        let ask = |q| crate::counter::books::answer(&c.store.borrow(), q).ok();
+        let today = Question::Bills { days: Days::Today, search: String::new(), older: None };
+        let Some(Found::Bills(page)) = ask(today) else { panic!("the phone's bills") };
+        let row = page.bills.iter().find(|r| r.number == ticket.title).unwrap();
+        let opened = crate::counter::today::read(&c.store.borrow(), Some(&row.key)).unwrap();
+        check(row.day == "Today" && row.total == saved.total && page.count >= 1 && opened.share
+            && opened.bill.is_some_and(|b| b.total == saved.total), "the phone lists the bill and opens it by its number", &mut f);
+        let Some(Found::Share(sent)) = ask(Question::Share { key: row.key.clone() }) else { panic!("the bill's PDF") };
+        check(sent.pdf.starts_with(b"%PDF") && sent.file.ends_with(".pdf") && !sent.file.contains('/') && sent.words.contains(&row.number),
+            "the phone gets the bill's PDF to send", &mut f);
+        check(ask(Question::Share { key: "bill/none".into() }) == Some(Found::Nothing), "a bill that is not there has no PDF", &mut f);
+        let info = c.store.borrow().product_summary(m.product_id).unwrap().unwrap();
+        let Some(Found::Choices(items)) = ask(Question::Choices { by: Facet::Item, pick: Pick::default() }) else { panic!("the shop's items") };
+        check(items.choices.iter().any(|(n, _)| *n == info.item) && items.names[1] == c.store.borrow().box_names().item, "the phone offers the shop's items", &mut f);
+        let pick = Pick { item: info.item.clone(), ..Default::default() };
+        let Some(Found::Products(list)) = ask(Question::Products { pick, skip: 0 }) else { panic!("the products") };
+        let found = list.products.iter().find(|p| p.key == info.id.to_string()).unwrap();
+        let Some(Found::Product(sheet)) = ask(Question::Product { key: found.key.clone() }) else { panic!("the product") };
+        check(sheet.row == *found && sheet.sizes.iter().any(|z| z.size == m.size && z.stock == "3 pieces"),
+            "a product on the phone shows its sizes and what is left now", &mut f);
+    }
     check(c.store.borrow().variant(m.variant_id).map(|v| v.on_hand).ok() == Some(Qty::units(3)), "stock went down by 2", &mut f);
     b.invoke_new_bill();
 
@@ -1546,7 +1569,7 @@ fn run(c: &Shared) -> Vec<String> {
             &mut f,
         );
         let inv_id = c.store.borrow().tailoring_order(o.id).ok().and_then(|d| d.invoice_id).unwrap_or(0);
-        let printed = crate::print::invoice_data(c, inv_id, "80", false);
+        let printed = crate::print::invoice_data(&c.store.borrow(), inv_id, "80", false);
         check(
             printed.as_ref().is_ok_and(|d| d.shop_name == "Demo Tailors" && d.shop_gstin.is_empty() && d.title == "Bill" && d.tax_rows.is_empty() && d.stitching.as_ref().is_some_and(|s| s.money.total == "₹600" && s.money.left.is_empty() && s.money.paid.len() == 2)),
             "the stitching bill prints as Demo Tailors, with its order, every payment, and no GST",
@@ -3173,7 +3196,20 @@ fn keyboard_moves(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Ve
     go_to("bill-finish");
     key(Key::Return);
     check(asked && b.get_finished(), &format!("Enter on Cash received, and Enter again, finishes the bill once Walk-in is ticked; before, it asks who the bill is for ({asked})"), f);
-    b.invoke_new_bill();
+    // On a saved bill Enter prints the receipt, and Enter again starts the next bill. Held
+    // down it repeats, and a repeat does neither.
+    let held = |k: Key| {
+        ui.window().dispatch_event(WindowEvent::KeyPressRepeated { text: k.into() });
+        settle();
+    };
+    held(Key::Return);
+    let kept = b.get_finished() && !b.get_done_printed();
+    key(Key::Return);
+    let printed = b.get_finished() && b.get_done_printed();
+    held(Key::Return);
+    let stayed = b.get_finished();
+    key(Key::Return);
+    check(kept && printed && stayed && !b.get_finished(), &format!("Enter prints the saved bill once, then starts the next; held down it does neither ({kept}, {printed}, {stayed})"), f);
     check(!b.get_walk_in(), "a new bill starts with nobody chosen", f);
 
     // The customer leads the bill (the user, 2026-12-01): F4 goes to the customer's mobile; a
@@ -3592,7 +3628,7 @@ fn exchange_and_edit(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut
         "the edited bill keeps its number and the old version is kept apart",
         f,
     );
-    let printed = now.and_then(|n| crate::print::invoice_data(c, n.id, "80", false).ok());
+    let printed = now.and_then(|n| crate::print::invoice_data(&c.store.borrow(), n.id, "80", false).ok());
     check(printed.is_some_and(|d| d.payments.iter().any(|p| p.starts_with("Paid before this bill was changed"))), "the edited bill prints what was paid before", f);
     b.invoke_new_bill();
 
@@ -4393,7 +4429,7 @@ fn no_returns(c: &Shared, f: &mut Vec<String>) {
         b.invoke_new_bill();
         let inv = c.store.borrow().invoices("", None, None, 1).unwrap_or_default().into_iter().next();
         if let Some(inv) = inv {
-            let d = crate::print::invoice_data(c, inv.id, "80", false).unwrap_or_default();
+            let d = crate::print::invoice_data(&c.store.borrow(), inv.id, "80", false).unwrap_or_default();
             check(d.policy.starts_with("Exchange by ") && !d.policy.contains("Return"), "a bill sold with no returns prints only its exchange date", f);
             // One GST rate: the totals name it, so the receipt has no separate rate line.
             check(d.tax_rows.len() == 1 && d.totals.iter().any(|(l, _)| l.starts_with("CGST ") && l.ends_with('%')), "a one-rate bill names its GST rate in the totals", f);

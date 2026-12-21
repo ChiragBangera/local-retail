@@ -8,6 +8,7 @@ pub mod adjust;
 pub mod backup;
 pub mod bank;
 pub mod bill_files;
+pub mod browse;
 pub mod budget;
 pub mod campaigns;
 pub mod cancel;

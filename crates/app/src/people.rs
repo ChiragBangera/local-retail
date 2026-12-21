@@ -171,7 +171,7 @@ fn show_bill_lines(ctx: &Shared, p: &People, doc: &retail_store::sales::InvoiceD
     p.set_bd_sums(fmt::model(sums));
     let mut pays: Vec<String> = Vec::new();
     if !doc.advance_applied.is_zero() {
-        pays.extend(crate::print::credit_lines(ctx, doc.id, doc.advance_applied));
+        pays.extend(crate::print::credit_lines(&ctx.store.borrow(), doc.id, doc.advance_applied));
     }
     for part in &doc.parts {
         let line = crate::print::paid_line(part, doc.date);
@@ -211,7 +211,7 @@ fn show_bill_picture(ctx: &Shared) {
     let p = ui.global::<People>();
     let id = p.get_bd_id() as i64;
     let width = ctx.store.borrow().setting("printer.thermal_width").ok().flatten().unwrap_or_else(|| "80".into());
-    let Ok(data) = crate::print::invoice_data(ctx, id, &width, false) else { return };
+    let Ok(data) = crate::print::invoice_data(&ctx.store.borrow(), id, &width, false) else { return };
     let Ok(r) = crate::print::renderer().lock() else { return };
     let Ok(pages) = r.pictures(retail_docs::PrintDoc::Receipt(&data), 8.0) else { return };
     let Some((w, h, rgba)) = pages.into_iter().next() else { return };
@@ -642,7 +642,7 @@ pub fn statement_data(ctx: &Shared, party: &str, id: i64) -> retail_docs::Statem
             "Returns refunded in money and stitching advances are not listed because they do not change what is owed.".into()
         },
         // A customer's statement carries one QR for everything owed now (UPI QR PRD §7).
-        upi: if vendor { None } else { crate::print::upi_qr(ctx, None, st.closing, &format!("Statement {}", display_date(t)), &format!("ST{}", retail_store::clock::fmt_date(t).replace('-', "")), true) },
+        upi: if vendor { None } else { crate::print::upi_qr(&ctx.store.borrow(), None, st.closing, &format!("Statement {}", display_date(t)), &format!("ST{}", retail_store::clock::fmt_date(t).replace('-', "")), true) },
     }
 }
 

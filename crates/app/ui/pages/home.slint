@@ -28,6 +28,7 @@ component CommandTile inherits Rectangle {
         focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
+                if (e.repeat) { return accept; }
                 root.clicked();
                 return accept;
             }

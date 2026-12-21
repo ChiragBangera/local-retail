@@ -1,5 +1,6 @@
 //! An owner has one paired phone. Only the PIN-confirmed peer may come back.
 //! Each listener has its own key and lifetime, including while it is starting.
+pub(crate) mod books;
 pub(crate) mod today;
 
 use std::sync::Arc;
@@ -161,6 +162,8 @@ fn enable_owner(c: &Shared, session: &Session) {
             let _ = reply.send(message);
         });
     });
+    let (grant, data) = (phone.clone(), path.clone());
+    shop.on_look(move |q| grant.read_snapshot(&data, |s| books::answer(s, q)).ok());
     shop.on_today(move |key| phone.read_snapshot(&path, |s| today::read_phone(s, &phone, key.as_deref())).ok());
 }
 

@@ -139,6 +139,7 @@ component PlaceRow inherits Rectangle {
     fs := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == Key.Return) {
+                if (e.repeat) { return accept; }
                 root.clicked();
                 return accept;
             }

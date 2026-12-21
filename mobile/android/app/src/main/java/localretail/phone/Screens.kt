@@ -1,5 +1,8 @@
 package localretail.phone
 
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.core.view.WindowCompat
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -18,7 +21,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -35,8 +37,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
@@ -45,19 +49,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -76,8 +84,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -129,7 +137,7 @@ fun OwnerApp(model: LinkModel) {
                 }
                 Step.Counter -> {
                     BackHandler(onBack = model::startOver)
-                    if (state.step == Step.Counter) CounterScreen(state, onAlerts = model::setAlerts, onUnlock = model::unlocked, onLeave = model::startOver, readToday = model::today, respond = model::review)
+                    if (state.step == Step.Counter) CounterScreen(model, state, onLeave = model::startOver)
                 }
                 Step.Connected -> ConnectedScreen(state, onPing = model::pingNow, onLeave = model::startOver)
                 Step.Lost -> {
@@ -165,19 +173,19 @@ private fun SavedScreen(notice: String, removing: Boolean, lastContact: Long, on
     var confirm by remember { mutableStateOf(false) }
     FullPage(
         top = {
-            IconTile(R.drawable.ic_monitor_smartphone, colours.accentSoft, colours.accent)
+            Picture(R.drawable.ic_monitor_smartphone)
             Spacer(Modifier.height(24.dp))
-            Title("Live bills")
+            Title("Your shop")
             Spacer(Modifier.height(12.dp))
             if (lastContact > 0) {
                 val context = LocalContext.current
                 val flags = DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH
                 val time = DateUtils.formatDateTime(context, lastContact, flags)
-                Text("Last connected · $time", style = MaterialTheme.typography.bodyMedium, color = colours.textSecondary, textAlign = TextAlign.Center)
+                Text("Last connected · $time", style = MaterialTheme.typography.bodyMedium, color = colours.onHeroMuted, textAlign = TextAlign.Center)
             }
             if (notice.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
-                Text(notice, color = colours.textSecondary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Text(notice, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         },
     ) {
@@ -208,9 +216,9 @@ private fun StartScreen(onEnter: () -> Unit, onScan: () -> Unit, onCode: (String
     val scope = rememberCoroutineScope()
     FullPage(
         top = {
-            IconTile(R.drawable.ic_monitor_smartphone, colours.accentSoft, colours.accent)
+            Picture(R.drawable.ic_monitor_smartphone)
             Spacer(Modifier.height(24.dp))
-            Text("Local Retail", style = MaterialTheme.typography.titleMedium, color = colours.accent)
+            Text("Local Retail", style = MaterialTheme.typography.titleMedium, color = colours.onHeroMuted)
             Spacer(Modifier.height(8.dp))
             Title("Connect to your shop")
         },
@@ -295,22 +303,52 @@ private fun ShopCodeDialog(badCode: Boolean, onEdit: () -> Unit, onDismiss: () -
 }
 
 /**
- * A page with its picture and title in the middle and its buttons at the bottom, in reach of
+ * A page with its picture and title on the panel at the top and its buttons below, in reach of
  * the thumb; it scrolls when the phone's text is large.
  */
 @Composable
 private fun FullPage(top: @Composable () -> Unit, bottom: @Composable () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
+    WhiteStatusIcons()
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val height = maxHeight
-        Column(
-            Modifier.verticalScroll(rememberScrollState()).heightIn(min = height).padding(horizontal = 28.dp, vertical = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Spacer(Modifier.height(8.dp))
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(vertical = 32.dp)) { top() }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { bottom() }
+        Column(Modifier.verticalScroll(rememberScrollState()).heightIn(min = height), verticalArrangement = Arrangement.SpaceBetween) {
+            CompositionLocalProvider(LocalContentColor provides colours.onColour) {
+                Column(
+                    Modifier.fillMaxWidth().background(colours.hero, RoundedCornerShape(bottomStart = 40.dp, bottomEnd = 40.dp))
+                        .statusBarsPadding().heightIn(min = height * 0.56f).padding(horizontal = 28.dp, vertical = 40.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) { top() }
+            }
+            Column(
+                Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) { bottom() }
         }
+    }
+}
+
+/** The clock and signal in white while the panel is behind them, in light mode too. */
+@Composable
+private fun WhiteStatusIcons() {
+    val activity = LocalActivity.current ?: return
+    val light = !isSystemInDarkTheme()
+    DisposableEffect(activity, light) {
+        val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        bars.isAppearanceLightStatusBars = false
+        onDispose { bars.isAppearanceLightStatusBars = light }
+    }
+}
+
+/** The page's picture, with rings around it that say it is about a link. */
+@Composable
+private fun Picture(icon: Int) {
+    val soft = colours.heroSoft
+    Box(Modifier.size(216.dp).drawBehind {
+        drawCircle(soft.copy(alpha = 0.28f))
+        drawCircle(soft.copy(alpha = 0.55f), radius = size.minDimension * 0.36f)
+    }, contentAlignment = Alignment.Center) {
+        IconTile(icon, colours.onColour, colours.hero, size = 92.dp)
     }
 }
 
@@ -400,7 +438,7 @@ private fun ConnectedScreen(state: LinkState, onPing: () -> Unit, onLeave: () ->
 @Composable
 private fun SpeedCard(state: LinkState, onPing: () -> Unit) {
     val last = state.times.lastOrNull()
-    Column(Modifier.fillMaxWidth().background(colours.surface, MaterialTheme.shapes.large).border(1.dp, colours.border, MaterialTheme.shapes.large).padding(20.dp)) {
+    Column(Modifier.fillMaxWidth().background(colours.surface, MaterialTheme.shapes.large).padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             PathChip(state.path)
             Spacer(Modifier.weight(1f))
@@ -544,8 +582,8 @@ private fun RowScope.Answer(icon: Int, word: String, color: Color, enabled: Bool
 private fun LostScreen(ended: Ended, reusable: Boolean, onTryAgain: () -> Unit, onNewCode: () -> Unit) {
     FullPage(
         top = {
-            IconTile(R.drawable.ic_unplug, colours.dangerSoft, colours.danger)
-            Spacer(Modifier.height(40.dp))
+            Picture(R.drawable.ic_unplug)
+            Spacer(Modifier.height(24.dp))
             Title(
                 when (ended) {
                     Ended.Closed -> "Disconnected"

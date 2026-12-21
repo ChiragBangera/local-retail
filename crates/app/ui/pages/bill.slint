@@ -48,6 +48,8 @@ export global Bill {
     in-out property <int> result-index: 0;
     in property <int> flash-index: -1;
     in property <int> focus-tick;
+    // The saved bill was printed: Enter prints it first, then starts the next bill.
+    in-out property <bool> done-printed;
     in property <string> item-count;
     in property <string> gross;
     in property <string> discount;
@@ -471,7 +473,8 @@ export component BillPage inherits Rectangle {
                 return accept;
             }
             if (e.text == Key.Return && Bill.finished) {
-                Bill.new-bill();
+                if (e.repeat) { return accept; }
+                if (Bill.done-printed) { Bill.new-bill(); } else { Bill.print("thermal"); }
                 return accept;
             }
             return reject;
@@ -958,6 +961,10 @@ export component BillPage inherits Rectangle {
                 }
 
                 if Bill.finished: VerticalLayout {
+                    property <bool> printed: Bill.done-printed;
+                    changed printed => {
+                        if (self.printed) { next.focus(); }
+                    }
                     padding: Theme.s5;
                     spacing: Theme.s4;
                     alignment: start;
@@ -979,30 +986,31 @@ export component BillPage inherits Rectangle {
                             Button { text: "Money received"; kind: "primary"; horizontal-stretch: 1; clicked => { Upi.received(Bill.done-wait-id); } }
                         }
                         Divider { }
-                        Button { text: "Print receipt (thermal)"; has-icon: true; icon: Icons.printer; large: true; clicked => { Bill.print("thermal"); } }
+                        Button { text: "Print receipt (thermal)"; has-icon: true; icon: Icons.printer; large: true; shortcut: Bill.done-printed ? "" : "Enter"; clicked => { Bill.print("thermal"); } init => { if (!Bill.done-printed) { self.focus(); } } }
                         Button { text: "Print A4 bill"; has-icon: true; icon: Icons.file; clicked => { Bill.print("a4"); } }
                         Button { text: "Save PDF to share"; has-icon: true; icon: Icons.message; clicked => { Bill.share(); } }
                     }
                     Rectangle { height: Theme.s4; }
-                    Button {
+                    next := Button {
                         text: "Start next bill";
-                        shortcut: "Enter";
+                        shortcut: Bill.done-printed ? "Enter" : "";
                         kind: "primary";
                         large: true;
                         has-icon: true;
                         icon: Icons.plus;
                         clicked => { Bill.new-bill(); }
-                        init => { self.focus(); }
+                        init => { if (Bill.done-printed) { self.focus(); } }
                     }
                 }
             }
         }
     }
 
-    // Refocus the scanner after every change so the next scan always lands in it.
+    // Refocus the scanner after every change so the next scan always lands in it; not on a
+    // saved bill, whose own buttons have the keyboard while the scan box is off.
     property <int> tick: Bill.focus-tick;
     changed tick => {
-        scan.focus();
+        if (!Bill.finished) { scan.focus(); }
     }
 
     if Bill.customer-open: Dialog {

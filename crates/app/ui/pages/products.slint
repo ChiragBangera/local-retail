@@ -591,7 +591,7 @@ export component ProductsPage inherits Rectangle {
                                 alignment: center;
                                 horizontal-stretch: 1;
                                 Td { text: r.name; font-weight: 600; }
-                                Text { text: r.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                                if r.detail != "": Text { text: r.detail; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
                             }
                             Td { text: r.kind; width: 170px; }
                             Td { text: r.variants; width: 110px; horizontal-alignment: right; }

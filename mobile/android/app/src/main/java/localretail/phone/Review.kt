@@ -1,7 +1,6 @@
 package localretail.phone
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -56,6 +54,9 @@ import localretail.core.CounterLine
 import localretail.phone.ui.ActionButton
 import localretail.phone.ui.ActionIcon
 import localretail.phone.ui.Figures
+import localretail.phone.ui.Hero
+import localretail.phone.ui.Piece
+import localretail.phone.ui.StatusLabel
 import localretail.phone.ui.colours
 
 sealed interface ReviewAction {
@@ -111,23 +112,16 @@ internal fun ReviewScreen(
             Text(listOf(bill.cashier, bill.customer).filter(String::isNotBlank).joinToString(" · "),
                 style = type.bodyMedium, color = c.textSecondary)
             Spacer(Modifier.height(16.dp))
-            Column(
-                Modifier.fillMaxWidth().background(c.accentSoft, MaterialTheme.shapes.large).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+            Hero {
                 Text(bill.total, style = type.displaySmall.merge(Figures),
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                AmountRow("Bill margin", bill.margin.ifBlank { "—" })
-                for (alert in request.alerts) {
-                    Text(alert, style = type.labelLarge, color = c.warning,
-                        modifier = Modifier.background(c.warningSoft, MaterialTheme.shapes.small).padding(horizontal = 8.dp, vertical = 4.dp))
-                }
+                Text("Margin ${bill.margin.ifBlank { "—" }}", style = type.bodyLarge.merge(Figures), color = c.onHeroMuted)
+                for (alert in request.alerts) StatusLabel(R.drawable.ic_circle_alert, alert, c.warningSoft, c.warning)
             }
-            Text("Items · ${bill.items}", style = type.titleMedium,
-                modifier = Modifier.padding(vertical = 12.dp).semantics { heading() })
+            Heading(if (bill.items == "1") "1 item" else "${bill.items} items")
         }
         itemsIndexed(bill.lines) { i, line ->
-            Column(Modifier.fillMaxWidth().background(c.surface)) {
+            Piece(i == 0, i == bill.lines.lastIndex) {
                 BillLine(line, margins = true)
                 if (i in request.discounts.indices) {
                     val manual = request.discounts[i]
@@ -138,23 +132,18 @@ internal fun ReviewScreen(
                     }
                     ActionButton(
                         { edit = i }, c.accentSoft, c.accent,
-                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp).fillMaxWidth(),
+                        Modifier.padding(top = 12.dp).fillMaxWidth(),
                         height = 48.dp, enabled = !busy,
                     ) { Text(label, style = type.labelLarge, textAlign = TextAlign.Center) }
                 }
             }
-            if (i < bill.lines.lastIndex) HorizontalDivider(color = c.border)
         }
         item {
-            Column(Modifier.padding(top = 12.dp).fillMaxWidth().background(c.surface).padding(16.dp)) {
-                for (row in bill.summary) {
-                    if (row.label == "Total") HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.border)
-                    AmountRow(row.label, row.amount)
-                }
-            }
+            Spacer(Modifier.height(16.dp))
+            Piece(first = true, last = true) { Amounts(bill) }
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ActionButton({ decision = false }, c.dangerSoft, c.danger, Modifier.weight(1f), enabled = !busy) { Text("Reject") }
-                ActionButton({ decision = true }, c.success, c.surface, Modifier.weight(1f), enabled = !busy) { Text("Approve") }
+                ActionButton({ decision = true }, c.send, c.onColour, Modifier.weight(1f), enabled = !busy) { Text("Approve") }
             }
         }
     }
@@ -175,11 +164,11 @@ internal fun ReviewScreen(
             }
             OutlinedTextField(
                 value = reason, onValueChange = { if (it.length <= 80) reason = it },
-                label = { Text("Reason") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium, label = { Text("Reason") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
             )
             ActionButton(
                 { submit(ReviewAction.Decide(approve, reason.trim())) },
-                if (approve) c.success else c.danger, c.surface, Modifier.fillMaxWidth(),
+                if (approve) c.send else c.danger, if (approve) c.onColour else c.onDanger, Modifier.fillMaxWidth(),
                 enabled = !busy && reason.isNotBlank(), height = 56.dp,
             ) { Text(if (busy) "Sending…" else verb) }
         }
@@ -233,7 +222,7 @@ private fun DiscountEditor(line: CounterLine, initial: String, busy: Boolean, pr
     }
     OutlinedTextField(
         value = amount, onValueChange = { if (it.length <= 12) amount = it },
-        label = { Text(if (percent) "Discount %" else "₹ off this line") },
+        shape = MaterialTheme.shapes.medium, label = { Text(if (percent) "Discount %" else "₹ off this line") },
         singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = Modifier.fillMaxWidth(),
     )

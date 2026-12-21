@@ -850,6 +850,7 @@ fn finalize(ctx: &Shared, st: &State, stock_override: Option<OwnerOverride>, wit
             }
             let printed = with_qr.then_some(sale.invoice_id);
             st.borrow_mut().last_sale = Some(sale);
+            b.set_done_printed(with_qr);
             b.set_finished(true);
             reset(ctx, st);
             crate::home::refresh_badges(ctx);
@@ -1394,6 +1395,7 @@ pub fn wire(ctx: &Shared) -> State {
         let sale = s.borrow().last_sale.clone();
         if let Some(sale) = sale {
             crate::print::print_invoice(&c, sale.invoice_id, &kind);
+            c.ui().global::<Bill>().set_done_printed(true);
         }
     });
 

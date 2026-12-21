@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import androidx.core.content.edit
 import android.os.Build
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.LocalTime
@@ -19,7 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import localretail.core.CounterBill
-import localretail.core.DayBills
 import localretail.core.Path
 import localretail.core.PhoneException
 import localretail.core.Question
@@ -33,6 +33,14 @@ enum class Step { Saved, Start, Scan, Connecting, Connected, Counter, Lost }
 
 /** Why the link ended, said in a word or two on the screen. */
 enum class Ended { Closed, NotFound, CodeRefused }
+
+/** What the shop PC answered. */
+sealed interface Answer<out T> {
+    data class Here<T>(val value: T) : Answer<T>
+    /** It is not there any more. */
+    data object Gone : Answer<Nothing>
+    data object Failed : Answer<Nothing>
+}
 
 /** Something that happened, newest first: shown as an icon, a word, and the time. */
 data class Done(val id: Long, val time: String, val kind: Kind, val title: String = "", val detail: String = "") {
@@ -50,6 +58,8 @@ data class LinkState(
     val notice: String = "",
     val alerts: AlertMode = AlertMode.Off,
     val supportsPush: Boolean = false,
+    /** The shop PC can look up older bills and products. */
+    val supportsBooks: Boolean = false,
     val registering: Boolean = false,
     val alertsBlocked: Boolean = false,
     val lastContact: Long = 0,
@@ -94,6 +104,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
     fun visible(value: Boolean) {
         visible = value
         if (value) {
+            viewModelScope.launch(Dispatchers.IO) { BillFile.clear(appContext.cacheDir) }
             alerts.pending(false)
             if (pairing.saved && PushInbox.enabled(appContext) && alerts.available()) {
                 AlertService.start(appContext)
@@ -263,7 +274,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         val check = l.checkNumber()
         if (check != null) {
             lastCode = null
-            _state.value = LinkState(step = Step.Counter, check = check, returning = code == null, demo = l.isDemo(), path = l.path(), supportsPush = l.supportsPush())
+            _state.value = LinkState(step = Step.Counter, check = check, returning = code == null, demo = l.isDemo(), path = l.path(), supportsPush = l.supportsPush(), supportsBooks = l.supportsBooks())
             work = work + viewModelScope.launch { pingEvery(l) }
             return
         }
@@ -279,22 +290,36 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         work = work + viewModelScope.launch { follow(l) }
     }
 
-    // Receipt data belongs to the visible screen only. A late reply cannot cross
-    // a disconnect, a screen lock or a change of shop.
-    suspend fun today(key: String?): DayBills? {
-        val current = link ?: return null
+    /**
+     * Asks the shop PC, which reads its own data each time. A late reply cannot cross a
+     * disconnect, a screen lock or a change of shop.
+     */
+    suspend fun <T : Any> ask(read: suspend ShopLink.() -> T): Answer<T> {
+        val current = link ?: return Answer.Failed
         fun available() = link === current && following && _state.value.bill?.let { it.state != "Locked" } == true
-        if (!available()) return null
+        if (!available()) return Answer.Failed
         return try {
-            val result = withContext(Dispatchers.Default) { current.today(key) }
-            result.takeIf { available() }
+            val result = withContext(Dispatchers.Default) { current.read() }
+            if (available()) Answer.Here(result) else Answer.Failed
         } catch (e: CancellationException) {
             throw e
-        } catch (_: PhoneException) {
-            null
+        } catch (e: PhoneException) {
+            if (e.message == "Not found") Answer.Gone else Answer.Failed
         } catch (_: IllegalStateException) {
             // The native handle can be disposed while a cancelled request is starting.
-            null
+            Answer.Failed
+        }
+    }
+
+    /** When the app itself opened WhatsApp, so coming straight back finds the bill still open. */
+    var sentAt = 0L
+        private set
+
+    fun sending() {
+        sentAt = SystemClock.elapsedRealtime()
+        viewModelScope.launch {
+            delay(BillFile.KEPT_MS)
+            withContext(Dispatchers.IO) { BillFile.clear(appContext.cacheDir) }
         }
     }
 

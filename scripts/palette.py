@@ -106,12 +106,26 @@ PHONE_DARK = {
 # The phone's light colours are the PC's; these three have no name of their own there.
 PHONE_LIGHT_SAME = {"surface-raised": "surface", "on-accent": "surface", "on-danger": "surface"}
 
+# Soft tiles and their letters or icons, to tell brands and items apart at a glance. They carry no
+# meaning of their own; success, warning and danger do.
+PHONE_TILES = {
+    "light": {name: v for tile, h in (("violet", 300), ("teal", 195), ("rose", 355), ("amber", 75))
+              for name, v in ((tile, (0.44, 0.11, h)), (tile + "-soft", (0.94, 0.035, h)))},
+    "dark": {name: v for tile, h in (("violet", 300), ("teal", 195), ("rose", 355), ("amber", 75))
+             for name, v in ((tile, (0.84, 0.09, h)), (tile + "-soft", (0.32, 0.055, h)))},
+}
+
 # The same in light and dark: the round Approve and Refuse buttons, clear green and red with a
 # white tick or cross (an icon, so 3:1).
 PHONE_BOTH = {
     "approve": (0.6, 0.15, 150),
     "refuse": (0.58, 0.19, 27),
     "on-colour": (1.0, 0.0, H),
+    # The panel with the screen's main figure, and a chip or button on it.
+    "hero": (0.43, 0.165, 266),
+    "hero-soft": (0.515, 0.155, 266),
+    "on-hero-muted": (0.91, 0.035, 266),
+    "send": (0.5, 0.115, 155),
 }
 
 PHONE_PAIRS = [
@@ -126,6 +140,9 @@ PHONE_PAIRS = [
     ("danger", "surface", 4.5), ("danger", "danger-soft", 4.5), ("on-danger", "danger", 4.5),
     ("info", "surface", 4.5), ("info", "info-soft", 4.5),
     ("on-colour", "approve", 3.0), ("on-colour", "refuse", 3.0),
+    ("on-colour", "hero", 4.5), ("on-colour", "hero-soft", 4.5), ("on-hero-muted", "hero", 4.5),
+    ("on-colour", "send", 4.5), ("text-secondary", "surface-sunken", 4.5),
+    ("violet", "violet-soft", 4.5), ("teal", "teal-soft", 4.5), ("rose", "rose-soft", 4.5), ("amber", "amber-soft", 4.5),
 ]
 
 
@@ -190,8 +207,9 @@ def main():
 def check_phone(pc_hexes):
     """The phone's light and dark colours: contrast, and Palette.kt carrying them."""
     both = {name: "#%02X%02X%02X" % oklch_to_srgb(*v) for name, v in PHONE_BOTH.items()}
-    dark = {name: "#%02X%02X%02X" % oklch_to_srgb(*v) for name, v in PHONE_DARK.items()} | both
+    dark = {name: "#%02X%02X%02X" % oklch_to_srgb(*v) for name, v in (PHONE_DARK | PHONE_TILES["dark"]).items()} | both
     light = {name: pc_hexes[PHONE_LIGHT_SAME.get(name, name)] for name in PHONE_DARK} | both
+    light |= {name: "#%02X%02X%02X" % oklch_to_srgb(*v) for name, v in PHONE_TILES["light"].items()}
     problems = 0
     print("\nphone, dark:")
     for name, h in dark.items():

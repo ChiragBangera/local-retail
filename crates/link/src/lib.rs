@@ -8,6 +8,7 @@
 //! The diagnostic link and the paired counter use separate listeners. Only the latter
 //! admits one phone per listener, first by check number and grant, then by its pinned key.
 
+pub mod books;
 #[cfg(feature = "push")]
 pub mod push;
 
@@ -36,6 +37,8 @@ const INVITE_PREFIX: &str = "LR1.";
 const MAX_MESSAGE: usize = 64 * 1024;
 const CONNECT_TIME: Duration = Duration::from_secs(30);
 const REPLY_TIME: Duration = Duration::from_secs(15);
+/// A lookup can wait for a bill's PDF, whose first one after the PC starts reads its fonts.
+const LOOK_TIME: Duration = Duration::from_secs(45);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LinkError {
@@ -276,13 +279,14 @@ enum Request {
     Alerts { subscription: Option<Subscription> },
     Today { key: Option<String> },
     Review { version: String, action: ReviewAction },
+    Look { question: books::Question },
 }
 
 /// The PC's reply to a request.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Reply {
-    Welcome { shop: String, #[serde(default)] counter: bool, #[serde(default)] demo: bool, #[serde(default)] push: bool },
+    Welcome { shop: String, #[serde(default)] counter: bool, #[serde(default)] demo: bool, #[serde(default)] push: bool, #[serde(default)] books: bool },
     Refused { why: String },
     Pong { n: u32 },
 }
@@ -447,8 +451,12 @@ pub struct Today {
     pub older: Option<String>,
     #[serde(default)]
     pub reason: String,
+    /// The bill can be sent to its customer.
+    #[serde(default)]
+    pub share: bool,
 }
 
+type BooksReader = Arc<dyn Fn(books::Question) -> Option<books::Found> + Send + Sync>;
 type TodayReader = Arc<dyn Fn(Option<String>) -> Option<Today> + Send + Sync>;
 
 const MAX_BILL: usize = 4 * 1024 * 1024;
@@ -475,6 +483,7 @@ struct Counter {
     claimed: AtomicBool,
     active: Mutex<Option<Connection>>,
     reader: OnceLock<TodayReader>,
+    books: OnceLock<BooksReader>,
     reviews: AtomicBool,
     handler: OnceLock<ReviewHandler>,
     subscribe: OnceLock<SubscriptionHandler>,
@@ -581,7 +590,7 @@ impl Shop {
         if let Some(keys) = saved {
             let _ = paired.set(keys.phone);
         }
-        let counter = Counter { demo, paired, reviews: AtomicBool::new(false), handler: OnceLock::new(), subscribe: OnceLock::new(), reader: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
+        let counter = Counter { demo, paired, reviews: AtomicBool::new(false), handler: OnceLock::new(), subscribe: OnceLock::new(), reader: OnceLock::new(), books: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
         Self::listen(shop, net, endpoint, Some(counter))
     }
 
@@ -592,7 +601,8 @@ impl Shop {
         }
     }
 
-    async fn today(&self, conn: &Connection, key: Option<String>) -> Option<Today> {
+    /// The paired phone asks and the counter is not locked: checked before and after reading.
+    async fn read<T: Send + 'static>(&self, conn: &Connection, read: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
         let counter = self.counter.as_ref()?;
         let allowed = || {
             self.allowed(conn) && counter.paired.get() == Some(conn.remote_id().as_bytes())
@@ -600,9 +610,25 @@ impl Shop {
                 && conn.close_reason().is_none()
         };
         if !allowed() { return None; }
-        let read = counter.reader.get()?.clone();
-        let result = tokio::task::spawn_blocking(move || read(key)).await.ok()??;
+        let result = tokio::task::spawn_blocking(read).await.ok()??;
         allowed().then_some(result)
+    }
+
+    async fn today(&self, conn: &Connection, key: Option<String>) -> Option<Today> {
+        let read = self.counter.as_ref()?.reader.get()?.clone();
+        self.read(conn, move || read(key)).await
+    }
+
+    /// Answers the phone's lookups; runs off the caller's thread, like [`Shop::on_today`].
+    pub fn on_look(&self, read: impl Fn(books::Question) -> Option<books::Found> + Send + Sync + 'static) {
+        if let Some(counter) = &self.counter {
+            let _ = counter.books.set(Arc::new(read));
+        }
+    }
+
+    async fn look(&self, conn: &Connection, question: books::Question) -> Option<books::Found> {
+        let read = self.counter.as_ref()?.books.get()?.clone();
+        self.read(conn, move || read(question)).await
     }
 
     pub fn on_review(&self, handler: impl Fn(String, ReviewAction, tokio::sync::oneshot::Sender<String>) + Send + Sync + 'static) {
@@ -757,6 +783,7 @@ impl Shop {
             counter: self.counter.is_some(),
             demo: self.counter.as_ref().is_some_and(|c| c.demo),
             push: self.counter.is_some() && self.net == Net::Internet && cfg!(feature = "push"),
+            books: self.counter.is_some(),
         };
         if send(&mut send_s, &welcome).await.is_err() {
             if self.counter.is_some() && !resume { let _ = tx.send(Event::Gone { phone }); }
@@ -804,6 +831,10 @@ impl Shop {
                 }
                 Ok(Request::Today { key }) => {
                     let reply = self.today(&conn, key).await;
+                    let _ = send(&mut send_s, &reply).await;
+                }
+                Ok(Request::Look { question }) => {
+                    let reply = self.look(&conn, question).await;
                     let _ = send(&mut send_s, &reply).await;
                 }
                 _ => {}
@@ -874,6 +905,8 @@ pub struct Phone {
     saved_addr: EndpointAddr,
     pub demo: bool,
     pub push: bool,
+    /// The shop PC can look up older bills and products (not before 1.0.26).
+    pub books: bool,
     n: AtomicU32,
 }
 
@@ -917,10 +950,10 @@ impl Phone {
         let (mut send_s, mut recv_s) = conn.open_bi().await.map_err(lost)?;
         send(&mut send_s, &Request::Hello { code: invite.code.clone(), phone: phone.to_string(), counter: true, remember: true, reviews: true }).await?;
         match receive(&mut recv_s, REPLY_TIME).await? {
-            Reply::Welcome { shop, counter, demo, push } => {
+            Reply::Welcome { shop, counter, demo, push, books } => {
                 if resume && !counter { return Err(lost("wrong counter")); }
                 let check = counter.then(|| check_number(conn.remote_id(), endpoint.id()));
-                Ok(Phone { endpoint, conn, shop, check, demo, push, saved_addr: invite.addr.clone(), n: AtomicU32::new(0) })
+                Ok(Phone { endpoint, conn, shop, check, demo, push, books, saved_addr: invite.addr.clone(), n: AtomicU32::new(0) })
             }
             Reply::Refused { why } => Err(LinkError::Refused(why)),
             Reply::Pong { .. } => Err(lost("an unexpected reply")),
@@ -959,6 +992,15 @@ impl Phone {
         send(&mut out, &Request::Today { key }).await?;
         let bytes = tokio::time::timeout(REPLY_TIME, input.read_to_end(MAX_BILL)).await.map_err(lost)?.map_err(lost)?;
         serde_json::from_slice::<Option<Today>>(&bytes).map_err(lost)?.ok_or_else(|| lost("bills unavailable"))
+    }
+
+    /// Looks something up in the shop. `None` when it could not be read, the counter is locked,
+    /// or the phone was removed meanwhile.
+    pub async fn look(&self, question: books::Question) -> Result<Option<books::Found>, LinkError> {
+        let (mut out, mut input) = self.conn.open_bi().await.map_err(lost)?;
+        send(&mut out, &Request::Look { question }).await?;
+        let bytes = tokio::time::timeout(LOOK_TIME, input.read_to_end(MAX_BILL)).await.map_err(lost)?.map_err(lost)?;
+        serde_json::from_slice(&bytes).map_err(lost)
     }
 
     pub async fn next_bill(&self) -> Result<LiveBill, LinkError> {
@@ -1067,6 +1109,34 @@ mod tests {
         shop.close().await;
         assert!(tokio::time::timeout(Duration::from_secs(3), phone.next_bill()).await.unwrap().is_err());
         phone.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lookups_answer_only_the_paired_phone_at_an_open_counter() {
+        use crate::books::{Days, Found, Question, SharedBill};
+        let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
+        let phone = Phone::connect(&shop.invite().await, "Reader", Net::LocalOnly).await.unwrap();
+        let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
+        assert!(phone.books);
+        let pdf: Vec<u8> = (0..200_000u32).map(|n| n as u8).collect();
+        let bill = SharedBill { file: "B1.pdf".into(), words: "Bill B1".into(), phone: "919800000000".into(), pdf };
+        let answer = Found::Share(bill);
+        let sent = answer.clone();
+        shop.on_look(move |q| match q {
+            Question::Share { key } if key == "bill/B1" => Some(sent.clone()),
+            _ => Some(Found::Nothing),
+        });
+        let share = || Question::Share { key: "bill/B1".into() };
+        assert_eq!(phone.look(share()).await.unwrap(), None, "not before the PC has let the phone in");
+        shop.remember(key);
+        shop.publish(LiveBill { state: "Ready".into(), ..Default::default() });
+        assert_eq!(phone.look(share()).await.unwrap(), Some(answer), "a PDF arrives whole");
+        let range = Days::Range { from: "2026-12-01".into(), to: "2026-12-20".into() };
+        assert_eq!(phone.look(Question::Bills { days: range, search: String::new(), older: None }).await.unwrap(), Some(Found::Nothing));
+        shop.publish(LiveBill { state: "Locked".into(), ..Default::default() });
+        assert_eq!(phone.look(share()).await.unwrap(), None, "a locked counter shows nothing");
+        phone.close().await;
+        shop.close().await;
     }
 
     #[tokio::test]

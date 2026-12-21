@@ -244,6 +244,8 @@ pub struct InvoiceSummary {
     pub paid_by: Vec<PaymentMode>,
     /// Part of it was printed with a UPI QR and is still waiting.
     pub upi_waiting: bool,
+    /// When it was made, `HH:MM`.
+    pub time: String,
 }
 
 /// One payment taken on a bill.
@@ -581,7 +583,7 @@ impl Store {
     /// A customer's shop bills, newest first, with what came back from each (finalized and
     /// cancelled alike; the screen shows the finalized).
     pub fn customer_invoices(&self, customer_id: i64) -> StoreResult<Vec<InvoiceSummary>> {
-        invoice_rows(self.conn(), "", None, None, 200, None, false, Some(customer_id))
+        invoice_rows(self.conn(), "", None, None, 200, None, false, Some(customer_id), None)
     }
 
     /// What came back on credit notes (returns and exchanges) on shop bills between two
@@ -601,7 +603,7 @@ impl Store {
     }
 
     pub fn invoices_by(&self, search: &str, from: Option<Date>, to: Option<Date>, limit: i64, cashier: Option<i64>) -> StoreResult<Vec<InvoiceSummary>> {
-        invoice_rows(self.conn(), search, from, to, limit, cashier, false, None)
+        invoice_rows(self.conn(), search, from, to, limit, cashier, false, None, None)
     }
 }
 
@@ -637,18 +639,23 @@ pub(crate) fn full_return_event(r: &str, ri: &str) -> String {
     )
 }
 
+/// What a bill search looks for: a scanned bill barcode (`26270001`) finds its bill, and the
+/// text as typed is still matched, as ten digits can also be a customer's mobile.
+pub(crate) fn bill_search(search: &str) -> (String, String) {
+    let typed = format!("%{}%", search.trim().to_lowercase());
+    let like = match retail_domain::numbering::bill_number_end(search) {
+        // The number is followed by a space in the text searched.
+        Some(end) => format!("%{} %", end.to_lowercase()),
+        None => typed.clone(),
+    };
+    (like, typed)
+}
+
 /// Shop bills, or only stitching bills when `stitching` (they are listed in Tailoring alone).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn invoice_rows(conn: &Connection, search: &str, from: Option<Date>, to: Option<Date>, limit: i64, cashier: Option<i64>, stitching: bool, customer: Option<i64>) -> StoreResult<Vec<InvoiceSummary>> {
+pub(crate) fn invoice_rows(conn: &Connection, search: &str, from: Option<Date>, to: Option<Date>, limit: i64, cashier: Option<i64>, stitching: bool, customer: Option<i64>, before: Option<i64>) -> StoreResult<Vec<InvoiceSummary>> {
     {
-        // A scanned bill barcode (`26270001`) finds its bill; the text as typed is still
-        // matched, as ten digits can also be a customer's mobile.
-        let typed = format!("%{}%", search.trim().to_lowercase());
-        let like = match retail_domain::numbering::bill_number_end(search) {
-            // The number is followed by a space in the text searched.
-            Some(end) => format!("%{} %", end.to_lowercase()),
-            None => typed.clone(),
-        };
+        let (like, typed) = bill_search(search);
         let mut st = conn.prepare(&format!(
             "SELECT i.id, i.number, i.date, i.customer_name, i.total, MAX(i.due - {off}, 0), i.status, (SELECT COALESCE(SUM(l.qty), 0) FROM sales_lines l WHERE l.invoice_id = i.id),
                     EXISTS(SELECT 1 FROM sales_returns r WHERE r.invoice_id = i.id AND r.undone_at IS NULL),
@@ -657,17 +664,18 @@ pub(crate) fn invoice_rows(conn: &Connection, search: &str, from: Option<Date>, 
                     (SELECT COALESCE(SUM(r.total), 0) FROM sales_returns r WHERE r.invoice_id = i.id),
                     (WITH RECURSIVE v(id) AS (SELECT i.id UNION ALL SELECT s.edit_of FROM sales_invoices s JOIN v ON s.id = v.id WHERE s.edit_of IS NOT NULL)
                      SELECT COALESCE(GROUP_CONCAT(DISTINCT p.mode), '') FROM payments p WHERE p.doc_type = 'sale' AND p.direction = 'in' AND p.doc_id IN (SELECT id FROM v)),
-                    EXISTS(SELECT 1 FROM upi_waits w WHERE w.invoice_id = i.id AND w.status = 'waiting')
+                    EXISTS(SELECT 1 FROM upi_waits w WHERE w.invoice_id = i.id AND w.status = 'waiting'),
+                    substr(i.created_at, 12, 5)
              FROM sales_invoices i
              WHERE i.edited_into IS NULL AND (i.tailoring_order_id IS NOT NULL) = ?7 AND (lower(i.number || ' ' || i.customer_name || ' ' || i.customer_phone) LIKE ?1
                     OR lower(i.number || ' ' || i.customer_name || ' ' || i.customer_phone) LIKE ?6)
                AND (?2 IS NULL OR i.date >= ?2) AND (?3 IS NULL OR i.date <= ?3)
-               AND (?5 IS NULL OR i.cashier_id = ?5) AND (?8 IS NULL OR i.customer_id = ?8)
+               AND (?5 IS NULL OR i.cashier_id = ?5) AND (?8 IS NULL OR i.customer_id = ?8) AND (?9 IS NULL OR i.id < ?9)
              ORDER BY i.id DESC LIMIT ?4",
             full = returned_in_full("i"),
             off = dues_off_by_returns("i")
         ))?;
-        let rows = st.query_map(params![like, from.map(fmt_date), to.map(fmt_date), limit, cashier, typed, stitching, customer], |r| {
+        let rows = st.query_map(params![like, from.map(fmt_date), to.map(fmt_date), limit, cashier, typed, stitching, customer, before], |r| {
             Ok(InvoiceSummary {
                 id: r.get(0)?,
                 number: r.get(1)?,
@@ -687,6 +695,7 @@ pub(crate) fn invoice_rows(conn: &Connection, search: &str, from: Option<Date>, 
                     [PaymentMode::Cash, PaymentMode::Upi, PaymentMode::Card, PaymentMode::Bank].into_iter().filter(|m| had(*m)).collect()
                 },
                 upi_waiting: r.get(13)?,
+                time: r.get(14)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

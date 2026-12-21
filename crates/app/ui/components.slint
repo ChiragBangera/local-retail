@@ -115,7 +115,9 @@ export component Button inherits Rectangle {
         // Enter's move (Nav.next) stops only at a main button, blue or red.
         focus-on-tab-navigation: !Nav.entering || root.enter-stop;
         key-pressed(e) => {
+            // Held down, a key works once: no stack of receipts, no bill finished and passed by.
             if (e.text == Key.Return || e.text == " ") {
+                if (e.repeat) { return accept; }
                 root.clicked();
                 return accept;
             }
@@ -195,6 +197,7 @@ export component IconButton inherits Rectangle {
         focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
+                if (e.repeat) { return accept; }
                 root.clicked();
                 return accept;
             }
@@ -1418,6 +1421,7 @@ export component CheckChip inherits Rectangle {
         focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == " " || e.text == Key.Return) {
+                if (e.repeat) { return accept; }
                 root.flip();
                 return accept;
             }
@@ -1813,6 +1817,7 @@ export component KpiBand inherits Rectangle {
                         focus-on-tab-navigation: !Nav.entering;
                         key-pressed(e) => {
                             if (e.text == Key.Return || e.text == " ") {
+                                if (e.repeat) { return accept; }
                                 root.act(i);
                                 return accept;
                             }
@@ -1921,6 +1926,7 @@ export component RowButton inherits Rectangle {
         focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
+                if (e.repeat) { return accept; }
                 root.clicked();
                 return accept;
             }
@@ -1938,12 +1944,15 @@ export component NavItem inherits Rectangle {
     in property <bool> active;
     in property <string> badge;
     in property <bool> compact: false;
-    callback reveal(length, length);
     // In the dark sidebar; Settings' own list of sections is on the light page.
     in property <bool> on-dark: false;
     callback clicked();
     height: Theme.nav-row-height;
     border-radius: Theme.radius;
+    // The page that is open shows in the menu, however it was opened.
+    changed active => {
+        if (root.active) { root.ensure-visible(ScrollBehavior.instant); }
+    }
     background: root.on-dark ? (root.active ? Theme.nav-active : t.has-hover ? Theme.nav-hover : transparent) : (root.active ? Theme.accent-soft : t.has-hover ? Theme.surface-hover : transparent);
     animate background { duration: Theme.t-fast; easing: ease-out; }
     accessible-role: button;
@@ -1953,12 +1962,13 @@ export component NavItem inherits Rectangle {
     forward-focus: fs;
     fs := FocusScope {
         changed has-focus => {
-            if (self.has-focus) { root.reveal(root.y, root.height); }
+            if (self.has-focus) { root.ensure-visible(ScrollBehavior.instant); }
         }
         // Passed over by Enter's move (Nav.next).
         focus-on-tab-navigation: !Nav.entering;
         key-pressed(e) => {
             if (e.text == Key.Return || e.text == " ") {
+                if (e.repeat) { return accept; }
                 root.clicked();
                 return accept;
             }
@@ -2189,6 +2199,7 @@ export component PinPad inherits Rectangle {
                 return accept;
             }
             if (e.text == Key.Return && root.pin.character-count >= 4) {
+                if (e.repeat) { return accept; }
                 root.submit(root.pin);
                 return accept;
             }

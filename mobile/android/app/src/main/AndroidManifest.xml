@@ -13,6 +13,12 @@
 
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- To see whether WhatsApp is on the phone, for sending a bill. -->
+    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+    </queries>
+
     <!-- No Android backup: the phone will hold the shop's link keys, which stay on this phone. -->
     <application
         android:allowBackup="false"
@@ -23,6 +29,15 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.Owner">
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_files" />
+        </provider>
         <service
             android:name=".AlertService"
             android:exported="false"
@@ -39,6 +54,7 @@
             android:foregroundServiceType="connectedDevice"
             android:stopWithTask="true" />
         <activity
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|fontScale|density"
             android:name=".MainActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">

@@ -33,18 +33,30 @@ after discounts and tax, stock cost and the configured allowance. A missing
 cost or service leaves the bill margin blank (—). Held bills are counted
 separately and do not contribute to the current sale.
 
-Tap **Today** and select a row to open an itemised receipt. Held shows all
-open shop bills, including earlier holds. Completed shows the latest versions
-of today's finalized shop bills by the PC's local date, excluding cancellations.
-The phone reads each receipt on demand. Viewing a hold uses the till's current
-preview and leaves the cart in place. A completed receipt uses the saved prices
-and payments. Back returns to the list, then to the live counter.
+## Bills
 
-**Today → Approvals** lists your phone decisions across dates, newest first,
-30 at a time. Tap Approved or Declined to see the bill and reason as recorded
-at the time. The invoice number appears once the cashier uses the approval
-to complete the sale. History is read-only. It starts when the PC is updated
-and is available on a connected, paired phone with the updated app.
+**Bills** opens on today, held bills first. Choose **7 days**, **Dates**, **All** or
+search by bill number or customer to load others, 40 at a time. The phone reads each
+list and receipt on demand and does not keep them. Viewing a hold uses the till's
+current preview and leaves the cart in place. A completed receipt uses the saved prices
+and payments. Tailoring bills are not listed.
+
+**WhatsApp** on a finished bill has the PC make the PDF and opens WhatsApp with it
+attached, on the customer's chat when the bill has a mobile number. Press send there.
+WhatsApp may ask you to pick the chat. The phone's copy is deleted afterwards. Without
+WhatsApp, Android's share sheet opens.
+
+**Approvals**, beside the title of Bills, lists your phone decisions across dates, newest
+first. Tap one to see the bill and reason as recorded at the time. The invoice number
+appears once the cashier uses the approval to complete the sale. History is read-only.
+
+## Products
+
+Pick an item or a brand, then narrow by the other one or by sub-item, or search by name,
+size, colour or code. Prices and pieces left are read from the PC each time.
+
+Bills of other days, WhatsApp and products need the shop PC to have a version that
+answers them. Until it is updated the phone shows today's bills.
 
 Locking the till hides the bills until sign-in.
 
@@ -58,7 +70,7 @@ With it off, the PC accepts local network connections only.
 
 The PC must be on, online and running Local Retail. Open the phone app over Wi-Fi or
 mobile data, tap **Reconnect** and unlock. When the till is signed in, the
-same live bill, Today and discount reviews are available.
+same live bill, bills, products and discount reviews are available.
 
 With remote access on, the counter and phone try direct routes and can
 use iroh's public relays by default. The PC publishes its relay location under the
@@ -165,7 +177,7 @@ data. The demo skips the device credential prompt and resets on desktop exit.
   They are excluded from shop backups.
 
 The phone keeps a single encrypted reconnect record in Android's no-backup
-folder using Android Keystore. It keeps no bills on disk. Reconnection can
+folder using Android Keystore. It keeps no bills on disk, except a PDF while it is being sent. Reconnection can
 still use the saved local IP address and UDP port when internet is down.
 
 To verify the public relay separately, run

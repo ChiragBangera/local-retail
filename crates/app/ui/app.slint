@@ -103,45 +103,38 @@ component Shell inherits Rectangle {
                 nav := VerticalLayout {
                     spacing: 0px;
                     alignment: start;
-                    NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.house; text: "Home"; active: App.page == "home"; clicked => { App.navigate("home"); } }
+                    NavItem { on-dark: true; icon: Icons.house; text: "Home"; active: App.page == "home"; clicked => { App.navigate("home"); } }
                     NavGroup { text: "SELL"; }
-                    if !App.is-accountant: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.receipt; text: "New bill"; active: App.page == "bill"; clicked => { App.navigate("bill"); } }
-                    NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.file; text: "Bills"; active: App.page == "bills"; clicked => { App.navigate("bills"); } }
-                    if !App.is-accountant: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.rotate; text: "Returns & exchanges"; active: App.page == "returns"; clicked => { App.navigate("returns"); } }
-                    if !App.is-accountant && App.can-stitch: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); }
+                    if !App.is-accountant: NavItem { on-dark: true; icon: Icons.receipt; text: "New bill"; active: App.page == "bill"; clicked => { App.navigate("bill"); } }
+                    NavItem { on-dark: true; icon: Icons.file; text: "Bills"; active: App.page == "bills"; clicked => { App.navigate("bills"); } }
+                    if !App.is-accountant: NavItem { on-dark: true; icon: Icons.rotate; text: "Returns & exchanges"; active: App.page == "returns"; clicked => { App.navigate("returns"); } }
+                    if !App.is-accountant && App.can-stitch: NavItem { on-dark: true;
                         icon: Icons.scissors;
                         text: "Tailoring";
                         active: App.page == "tailoring" || App.page == "tailoring-new" || App.page == "tailoring-detail";
                         badge: App.tailoring-attention > 0 ? "\{App.tailoring-attention}" : "";
                         clicked => { App.navigate("tailoring"); }
                     }
-                    if App.is-owner: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.tag; text: "Offers"; active: App.page == "offers"; clicked => { App.navigate("offers"); } }
+                    if App.is-owner: NavItem { on-dark: true; icon: Icons.tag; text: "Offers"; active: App.page == "offers"; clicked => { App.navigate("offers"); } }
                     if App.is-owner: NavGroup { text: "STOCK"; }
-                    if App.is-owner: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.package; text: "Products"; active: App.page == "products" || App.page == "product-new" || App.page == "product-detail"; clicked => { App.navigate("products"); } }
-                    if App.is-owner: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); }
+                    if App.is-owner: NavItem { on-dark: true; icon: Icons.package; text: "Products"; active: App.page == "products" || App.page == "product-new" || App.page == "product-detail"; clicked => { App.navigate("products"); } }
+                    if App.is-owner: NavItem { on-dark: true;
                         icon: Icons.truck;
                         text: "Add stock";
                         active: App.page == "stock" || App.page == "stock-new" || App.page == "stock-return" || App.page == "reorder";
                         badge: App.drafts-attention > 0 ? "\{App.drafts-attention}" : "";
                         clicked => { App.navigate("stock"); }
                     }
-                    if App.is-owner: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.clipboard-check; text: "Stock count"; active: App.page == "stock-count"; clicked => { App.navigate("stock-count"); } }
-                    if App.is-owner: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.gift; text: "Own use & gifts"; active: App.page == "own-use"; clicked => { App.navigate("own-use"); } }
+                    if App.is-owner: NavItem { on-dark: true; icon: Icons.clipboard-check; text: "Stock count"; active: App.page == "stock-count"; clicked => { App.navigate("stock-count"); } }
+                    if App.is-owner: NavItem { on-dark: true; icon: Icons.gift; text: "Own use & gifts"; active: App.page == "own-use"; clicked => { App.navigate("own-use"); } }
                     if !App.is-employee: NavGroup { text: "PEOPLE & MONEY"; }
-                    if !App.is-employee: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.users; text: "Customers"; active: App.page == "customers" || App.page == "customer-detail"; clicked => { App.navigate("customers"); } }
-                    if !App.is-employee: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.bag; text: "Vendors"; active: App.page == "vendors"; clicked => { App.navigate("vendors"); } }
-                    if App.is-owner: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.wallet; text: "Money"; active: App.page == "money"; clicked => { App.navigate("money"); } }
-                    if !App.is-employee: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.chart; text: "Reports"; active: App.page == "reports"; clicked => { App.navigate("reports"); } }
+                    if !App.is-employee: NavItem { on-dark: true; icon: Icons.users; text: "Customers"; active: App.page == "customers" || App.page == "customer-detail"; clicked => { App.navigate("customers"); } }
+                    if !App.is-employee: NavItem { on-dark: true; icon: Icons.bag; text: "Vendors"; active: App.page == "vendors"; clicked => { App.navigate("vendors"); } }
+                    if App.is-owner: NavItem { on-dark: true; icon: Icons.wallet; text: "Money"; active: App.page == "money"; clicked => { App.navigate("money"); } }
+                    if !App.is-employee: NavItem { on-dark: true; icon: Icons.chart; text: "Reports"; active: App.page == "reports"; clicked => { App.navigate("reports"); } }
                     // Labels for anything outside the shop's stock (PRD §7.3b), for whoever may print tags.
                     if !App.is-accountant && App.can-print-tags: NavGroup { text: "TOOLS"; }
-                    if !App.is-accountant && App.can-print-tags: NavItem { on-dark: true; reveal(y, h) => { menu.show-row(y, h); } icon: Icons.qr; text: "Barcode generator"; active: App.page == "barcodes"; clicked => { App.navigate("barcodes"); } }
-                }
-            }
-            function show-row(top: length, h: length) {
-                if (top + viewport.content-y < 0px) {
-                    viewport.content-y = -top;
-                } else if (top + h + viewport.content-y > viewport.height) {
-                    viewport.content-y = viewport.height - top - h;
+                    if !App.is-accountant && App.can-print-tags: NavItem { on-dark: true; icon: Icons.qr; text: "Barcode generator"; active: App.page == "barcodes"; clicked => { App.navigate("barcodes"); } }
                 }
             }
             if menu.overflowed: Rectangle {
