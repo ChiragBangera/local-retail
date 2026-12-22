@@ -8,7 +8,7 @@ given to Kotlin through UniFFI by `crates/phone`.
 ## Install
 
 In **Settings → Phones**, scan the Android download code with the phone's
-camera. **Download app** opens the same [signed APK on GitHub](https://github.com/ChiragBangera/local-retail/releases/download/android-v1.0.0/local-retail-owner.apk).
+camera. **Download app** opens the same [signed APK on GitHub](https://github.com/ChiragBangera/local-retail/releases/download/android-v1.1.0/local-retail-owner.apk).
 Use Android 8 or later on a 64-bit ARM phone. The download code is public
 and contains no shop information. **Link phone** creates a separate,
 temporary pairing code to scan inside Local Retail.
@@ -55,8 +55,8 @@ appears once the cashier uses the approval to complete the sale. History is read
 Pick an item or a brand, then narrow by the other one or by sub-item, or search by name,
 size, colour or code. Prices and pieces left are read from the PC each time.
 
-Bills of other days, WhatsApp and products need the shop PC to have a version that
-answers them. Until it is updated the phone shows today's bills.
+Bills of other days, WhatsApp and products need Local Retail 1.0.26 or later on the shop
+PC. Until it is updated the phone shows today's bills.
 
 Locking the till hides the bills until sign-in.
 
@@ -222,16 +222,15 @@ Increase `versionCode` and `versionName` in `app/build.gradle.kts`. Update
 `OWNER_APK` in `crates/app/src/counter.rs` and both README links to the
 new `android-v<version>` tag. Keep the asset name `local-retail-owner.apk`.
 
-Run `./gradlew assembleRelease lintRelease testDebugUnitTest`. Sign the
-unsigned release APK with the existing Android release key using
-`apksigner`, then verify the signature, package ID, version and ARM64 ABI.
-Keep the signing key and passwords outside the repository. Test installation
-and an upgrade from the previous signed build before publishing.
+Run `./gradlew assembleRelease lintRelease testDebugUnitTest`. Test installation
+and an upgrade from the previous version before publishing.
 
-Attach the APK and its SHA-256 checksum to the Android tag on GitHub
-Releases. Use `gh release create --latest=false` so the desktop updater
-continues to find `latest.json`. Verify the downloaded file against the
-local signed APK and check that the desktop feed still resolves.
+Commit and push, write the release message in a file, then run
+`scripts/publish-phone.sh <version> <message file>` in a terminal. It shows the
+message, asks for the password of the Android key, signs the app, checks the key,
+package ID and version, and attaches the APK and its SHA-256 checksum to the
+Android tag on GitHub Releases, without taking "latest" from the desktop updater.
+Keep the signing key and passwords outside the repository.
 
 ## Connection test only
 

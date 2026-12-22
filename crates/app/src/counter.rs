@@ -15,7 +15,7 @@ use tokio::sync::{oneshot, watch};
 use crate::{App, Bill, PhoneRow, Phones, Shared, ctx};
 
 // Pin the compatible APK. GitHub's latest release is the desktop updater feed.
-const OWNER_APK: &str = "https://github.com/ChiragBangera/local-retail/releases/download/android-v1.0.0/local-retail-owner.apk";
+const OWNER_APK: &str = "https://github.com/ChiragBangera/local-retail/releases/download/android-v1.1.0/local-retail-owner.apk";
 
 pub struct Session {
     id: u64,

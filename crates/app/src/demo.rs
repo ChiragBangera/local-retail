@@ -2045,7 +2045,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             st.invoke_edit_line(1, "tag".into(), "2".into());
             st.invoke_edit_line(1, "qty".into(), "3".into());
             st.invoke_edit_line(1, "rate".into(), "260".into());
-            st.invoke_open_pieces(0);
+            st.invoke_open_tags(0);
             for code in ["8901000000101", "8901000000202", "8901000000202"] {
                 st.invoke_pc_scan(code.into());
             }
@@ -3278,7 +3278,8 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                         st.invoke_edit_line(i, "tag".into(), tag.into());
                     }
                     if tag == "1" {
-                        st.invoke_edit_line(i, "one".into(), "8901000004417".into());
+                        st.invoke_open_tags(i);
+                        st.invoke_pc_done("8901000004417".into());
                     }
                 }
             }
@@ -3402,7 +3403,8 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             }
             st.invoke_edit_line(0, "tag".into(), "0".into());
             st.invoke_edit_line(1, "tag".into(), "1".into());
-            st.invoke_edit_line(1, "one".into(), "https://qr.example.in/kurti/8901000000606?size=L".into());
+            st.invoke_open_tags(1);
+            st.invoke_pc_done("https://qr.example.in/kurti/8901000000606?size=L".into());
             st.invoke_review();
         }
         ("stock-new", "files") | ("stock-new", "fileerror") => {

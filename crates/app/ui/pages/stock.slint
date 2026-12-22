@@ -82,7 +82,9 @@ export struct StockLine {
     tag: int,
     // Their one barcode or QR code, why it cannot go here, and whether the line still needs a
     // choice or a code.
+    // `one-short` is it for the line's box: a long one by its end, where codes differ.
     one: string,
+    one-short: string,
     problem: string,
     wanted: bool,
     // Codes scanned of the pieces, "3 of 5".
@@ -214,15 +216,21 @@ export global Stock {
     // A vendor bill left unsaved (it could not be saved as a draft yet), to carry on with.
     in property <string> unsaved;
     callback continue-bill();
-    // The Barcodes window: each piece's brand barcode on a line (PRD §7.3a).
+    // The Tags window of a line (the user, 2026-12-22): how its pieces are tagged, their one
+    // code, or each piece's code (PRD §7.3a). Done keeps what is typed and goes to the next line.
     in-out property <bool> pc-open;
     in property <int> pc-line;
+    in-out property <int> pc-tag;
+    in-out property <string> pc-one;
     in property <string> pc-title;
     in property <[string]> pc-slots;
     in property <string> pc-count;
     in property <string> pc-note;
     in property <string> pc-error;
-    callback open-pieces(int);
+    callback open-tags(int);
+    callback pc-choose(int);
+    callback pc-done(string);
+    callback pc-close();
     callback pc-scan(string);
     callback pc-edit(int, string);
     callback pc-clear(int);
@@ -577,8 +585,8 @@ global VbCol {
     out property <length> item-min: 200px * Theme.scale;
 }
 
-// The line whose box has the keyboard: the whole line comes into view, with the row under it
-// (their code, a note), not only the box.
+// The line whose box has the keyboard: the whole line comes into view, with the note under it,
+// not only the box.
 global VbFocus {
     in-out property <int> line: -1;
     // The box (its Nav name) that has the keyboard, and whether one of the lines' boxes has it:
@@ -623,17 +631,24 @@ component LineBox inherits TextBox {
 // box in the line's row says the choice in words, or "Choose tag" in amber while none is
 // chosen; ← → change it as on the three buttons it replaces, and a click opens the three.
 // A table of three-button rows was as tall again and as busy as the boxes (2026-12-13).
+// Their code is scanned in the Tags window and then stands here in the box, so a choice never
+// moves the lines (the user, 2026-12-22: a box under each line was "very ugly and unusable").
 component TagChoice inherits Rectangle {
-    in property <int> line-index;
-    in property <int> current: -1;
+    in property <StockLine> line;
+    property <int> line-index: root.line.index;
+    property <int> current: root.line.tag;
+    // Nothing chosen, their code not scanned, or a code that is on another item.
+    property <bool> wanted: root.line.wanted || root.line.problem != "";
+    property <string> shown: root.current < 0 ? (fs.has-focus ? "Choose: ← →" : "Choose tag")
+        : root.current == 1 ? (root.line.one == "" ? "Scan code" : root.line.one-short)
+        : root.current == 2 ? root.line.slots
+        : root.options[0];
     in property <string> item;
     in property <string> nav-name;
     in property <string> nav-next;
     in property <string> nav-up;
     in property <string> nav-down;
     callback changed(int);
-    // A choice clicked in its list (not the arrows): their code then takes the keyboard.
-    callback clicked-option(int);
     property <[string]> options: ["Our tag", "One code for all", "Code on each piece"];
     property <int> nav-tick: Nav.tick;
     changed nav-tick => {
@@ -649,17 +664,32 @@ component TagChoice inherits Rectangle {
             root.changed(root.current + by);
         }
     }
+    // Their code opens the window it is scanned in; otherwise the three choices drop down.
+    function open() {
+        if (root.current > 0) {
+            Stock.open-tags(root.line-index);
+        } else {
+            popup.show();
+        }
+    }
+    function choose(i: int) {
+        root.changed(i);
+        popup.close();
+        if (i > 0) {
+            Stock.open-tags(root.line-index);
+        }
+    }
     height: VbCol.box;
     border-radius: Theme.radius;
     border-width: fs.has-focus ? 2px : Theme.border-width;
-    border-color: fs.has-focus ? Theme.focus : root.current < 0 ? Theme.warning : Theme.border-strong;
-    background: root.current < 0 ? Theme.warning-soft : touch.has-hover ? Theme.surface-hover : Theme.surface;
+    border-color: fs.has-focus ? Theme.focus : root.wanted ? Theme.warning : Theme.border-strong;
+    background: root.wanted ? Theme.warning-soft : touch.has-hover ? Theme.surface-hover : Theme.surface;
     animate background, border-color { duration: Theme.t-fast; easing: ease-out; }
     accessible-role: combobox;
     accessible-label: "How " + root.item + " is tagged";
-    accessible-value: root.current < 0 ? "Not chosen" : root.options[root.current];
+    accessible-value: root.current < 0 ? "Not chosen" : root.options[root.current] + (root.current == 1 ? ", " + root.line.one : root.current == 2 ? ", " + root.line.slots + " scanned" : "");
     accessible-description: "Left and right arrows choose";
-    accessible-action-default => { popup.show(); }
+    accessible-action-default => { root.open(); }
     accessible-action-increment => { root.step(1); }
     accessible-action-decrement => { root.step(-1); }
     forward-focus: fs;
@@ -668,8 +698,17 @@ component TagChoice inherits Rectangle {
             if (e.modifiers.shift || e.modifiers.control || e.modifiers.alt || e.modifiers.meta) {
                 return reject;
             }
+            // Enter goes on, by way of the window while their code is still to scan.
             if (e.text == Key.Return) {
-                Nav.move-on(root.nav-next);
+                if (root.current > 0 && root.wanted) {
+                    root.open();
+                } else {
+                    Nav.move-on(root.nav-next);
+                }
+                return accept;
+            }
+            if (e.text == " ") {
+                root.open();
                 return accept;
             }
             if (e.text == Key.UpArrow && root.nav-up != "") {
@@ -695,24 +734,25 @@ component TagChoice inherits Rectangle {
         mouse-cursor: pointer;
         clicked => {
             fs.focus();
-            popup.show();
+            root.open();
         }
     }
     HorizontalLayout {
         padding-left: Theme.s2;
         padding-right: Theme.s1;
         spacing: Theme.s1;
-        if root.current < 0: VerticalLayout { alignment: center; Icon { source: Icons.alert; colorize: Theme.warning; width: 16px * Theme.scale; height: 16px * Theme.scale; } }
+        if root.wanted: VerticalLayout { alignment: center; Icon { source: Icons.alert; colorize: Theme.warning; width: 16px * Theme.scale; height: 16px * Theme.scale; } }
         Text {
-            text: root.current < 0 ? (fs.has-focus ? "Choose: ← →" : "Choose tag") : root.options[root.current];
-            font-size: Theme.fs-table;
-            font-weight: root.current < 0 ? 600 : 400;
-            color: root.current < 0 ? Theme.warning : Theme.text-primary;
+            text: root.shown;
+            // Small enough for a 13-digit code to be read whole.
+            font-size: root.current == 1 && !root.wanted ? Theme.fs-small : Theme.fs-table;
+            font-weight: root.wanted ? 600 : 400;
+            color: root.wanted ? Theme.warning : Theme.text-primary;
             vertical-alignment: center;
             horizontal-stretch: 1;
             overflow: elide;
         }
-        VerticalLayout { alignment: center; Icon { source: Icons.chevron-down; colorize: Theme.text-secondary; width: 16px * Theme.scale; height: 16px * Theme.scale; } }
+        VerticalLayout { alignment: center; Icon { source: root.current > 0 ? Icons.scan : Icons.chevron-down; colorize: Theme.text-secondary; width: 16px * Theme.scale; height: 16px * Theme.scale; } }
     }
     popup := PopupWindow {
         x: 0;
@@ -736,19 +776,8 @@ component TagChoice inherits Rectangle {
                     accessible-role: button;
                     accessible-label: o;
                     accessible-checked: i == root.current;
-                    accessible-action-default => {
-                        root.changed(i);
-                        root.clicked-option(i);
-                        popup.close();
-                    }
-                    ot := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.changed(i);
-                            root.clicked-option(i);
-                            popup.close();
-                        }
-                    }
+                    accessible-action-default => { root.choose(i); }
+                    ot := TouchArea { mouse-cursor: pointer; clicked => { root.choose(i); } }
                     HorizontalLayout {
                         padding-left: Theme.s2;
                         padding-right: Theme.s2;
@@ -806,30 +835,8 @@ component RowLabel inherits Text {
     vertical-alignment: center;
 }
 
-// Their one barcode or QR code for all the line's pieces (One code for all), scanned in.
-component CodeBox inherits TextBox {
-    in property <StockLine> line;
-    in property <int> count;
-    in property <string> after;
-    in property <string> who;
-    width: 280px * Theme.scale;
-    height: VbCol.box;
-    font-size: Theme.fs-table;
-    text: root.line.one;
-    placeholder-text: "Scan their barcode or QR code";
-    a11y-label: "Their barcode or QR code on " + root.who;
-    nav-name: "vb-code-" + root.line.index;
-    nav-next: root.after;
-    proper: false;
-    nav-up: "vb-tag-" + root.line.index;
-    nav-down: root.line.index == root.count - 1 ? "" : "vb-tag-" + (root.line.index + 1);
-    edited(t) => { Stock.edit-line(root.line.index, "one", t); }
-    changed has-focus => { VbFocus.moved(self.line.index, self.nav-name, self.has-focus); }
-}
-
 // One line of the vendor bill: a row of 40 px, with a slim row under it only when the line
-// has more to ask or say (their code to scan, a new price's effect); and, under an item's last
-// size, all its sizes added up, the money under Line total.
+// has more to say (a new price's effect, a code on another item); and, under an item's last size, all its sizes added up, the money under Line total.
 component VbLine inherits Rectangle {
     in property <StockLine> line;
     in property <int> count;
@@ -837,11 +844,8 @@ component VbLine inherits Rectangle {
     in property <bool> show-cost;
     in property <bool> show-margin;
     property <string> who: root.line.name + ", " + root.line.detail;
-    property <string> after-tag: root.line.tag > 0 ? "vb-code-" + root.line.index : root.line.index == root.count - 1 ? "vb-search" : "vb-qty-" + (root.line.index + 1);
-    property <string> after-code: root.line.index == root.count - 1 ? "vb-search" : "vb-qty-" + (root.line.index + 1);
-    // What the tags still need, said beside their code.
-    property <string> status: root.line.problem != "" ? root.line.problem : root.line.tag == 1 && root.line.wanted ? "Needed before it goes into stock" : "";
-    property <bool> more: root.line.tag > 0 || root.line.price-note != "" || root.status != "";
+    property <string> after-tag: root.line.index == root.count - 1 ? "vb-search" : "vb-qty-" + (root.line.index + 1);
+    property <bool> more: root.line.price-note != "" || root.line.problem != "";
     accessible-role: list-item;
     accessible-label: "Line " + (root.line.index + 1) + ": " + root.who;
     property <int> focused: VbFocus.line;
@@ -928,15 +932,13 @@ component VbLine inherits Rectangle {
             if root.wide && root.show-margin: MarginCell { line: root.line; width: VbCol.margin; }
             if root.wide: TagChoice {
                 width: VbCol.tag;
-                line-index: root.line.index;
-                current: root.line.tag;
+                line: root.line;
                 item: root.who;
                 nav-name: "vb-tag-" + root.line.index;
                 nav-next: root.after-tag;
                 nav-up: root.line.index == 0 ? "vb-search" : "vb-tag-" + (root.line.index - 1);
                 nav-down: root.line.index == root.count - 1 ? "" : "vb-tag-" + (root.line.index + 1);
                 changed(i) => { Stock.edit-line(root.line.index, "tag", i); }
-                clicked-option(i) => { Stock.edit-line(root.line.index, "tag-click", i); }
             }
             Td { text: root.line.total; width: VbCol.total; horizontal-alignment: right; font-weight: 600; }
             IconButton { icon: Icons.x; label: "Remove line " + (root.line.index + 1) + ", " + root.who; size: VbCol.box; clicked => { Stock.remove-line(root.line.index); } }
@@ -963,29 +965,24 @@ component VbLine inherits Rectangle {
             RowLabel { text: "Tags"; }
             TagChoice {
                 width: VbCol.tag;
-                line-index: root.line.index;
-                current: root.line.tag;
+                line: root.line;
                 item: root.who;
                 nav-name: "vb-tag-" + root.line.index;
                 nav-next: root.after-tag;
                 nav-up: root.line.index == 0 ? "vb-search" : "vb-tag-" + (root.line.index - 1);
                 nav-down: root.line.index == root.count - 1 ? "" : "vb-tag-" + (root.line.index + 1);
                 changed(i) => { Stock.edit-line(root.line.index, "tag", i); }
-                clicked-option(i) => { Stock.edit-line(root.line.index, "tag-click", i); }
             }
             Rectangle { horizontal-stretch: 1; }
         }
 
-        // Their code, what the line still needs, and what its new price does. In a wide table their
-        // code stands under the tags; in a narrow one, first under the item.
+        // What its new price does, and why their code cannot go on it.
         if root.more: HorizontalLayout {
-            height: root.line.tag > 0 ? VbCol.box + Theme.s1 : 22px * Theme.scale;
+            height: 22px * Theme.scale;
             padding-left: VbCol.pad-left + VbCol.no + VbCol.gap;
             padding-right: VbCol.pad-right;
             padding-bottom: Theme.s1;
             spacing: Theme.s3;
-            if !root.wide && root.line.tag == 1: CodeBox { line: root.line; count: root.count; after: root.after-code; who: root.who; }
-            if !root.wide && root.line.tag == 2: Button { compact: true; text: "Scan each piece · " + root.line.slots; nav-name: "vb-code-" + root.line.index; clicked => { Stock.open-pieces(root.line.index); } }
             Text {
                 text: root.line.price-note;
                 horizontal-stretch: 1;
@@ -995,21 +992,17 @@ component VbLine inherits Rectangle {
                 font-weight: 600;
                 color: Theme.info;
             }
-            if root.status != "": HorizontalLayout {
+            if root.line.problem != "": HorizontalLayout {
                 spacing: Theme.s1;
-                VerticalLayout { alignment: center; Icon { source: Icons.alert; colorize: root.line.problem != "" ? Theme.danger : Theme.warning; width: 16px * Theme.scale; height: 16px * Theme.scale; } }
+                VerticalLayout { alignment: center; Icon { source: Icons.alert; colorize: Theme.danger; width: 16px * Theme.scale; height: 16px * Theme.scale; } }
                 Text {
-                    text: root.status;
+                    text: root.line.problem;
                     vertical-alignment: center;
                     font-size: Theme.fs-small;
                     font-weight: 600;
-                    color: root.line.problem != "" ? Theme.danger : Theme.warning;
+                    color: Theme.danger;
                 }
             }
-            if root.wide && root.line.tag == 1: CodeBox { line: root.line; count: root.count; after: root.after-code; who: root.who; }
-            if root.wide && root.line.tag == 2: Button { compact: true; text: "Scan each piece · " + root.line.slots; nav-name: "vb-code-" + root.line.index; clicked => { Stock.open-pieces(root.line.index); } }
-            // Their code stands under the tags column.
-            if root.wide && root.line.tag > 0: Rectangle { width: VbCol.total + VbCol.remove + VbCol.gap; }
         }
 
         // An item's sizes stay together; under the last, all of them, with the money under Line
@@ -1417,23 +1410,47 @@ export component StockEditPage inherits Rectangle {
     }
 
     if Stock.pc-open: Dialog {
-        title: "Codes on the pieces";
+        title: "Tags";
         dialog-width: 520px;
-        close => { Stock.pc-open = false; }
+        close => { Stock.pc-close(); }
         Text { text: Stock.pc-title; font-weight: 600; font-size: Theme.fs-body; color: Theme.text-primary; wrap: word-wrap; }
-        Muted { text: "Scan each piece's barcode or QR code; it goes in the next empty slot. Pieces of the same colour may have the same code. Every code is kept on this size, and stock is counted on the size."; wrap: word-wrap; }
-        Field {
-            label: "Scan the next piece";
+        Segmented {
+            label: "How these pieces are tagged";
+            show-label: false;
+            options: ["Our tag", "One code for all", "Code on each piece"];
+            current <=> Stock.pc-tag;
+            changed(i) => { Stock.pc-choose(i); }
+            // Our tag has nothing to scan: a click on it is all.
+            clicked-option(i) => { if (i == 0) { Stock.pc-done(""); } }
+        }
+        if Stock.pc-tag == 0: Muted { text: "Tags to print wait on Add stock."; wrap: word-wrap; }
+        if Stock.pc-tag == 1: Field {
+            label: "Barcode or QR code on the pieces";
+            placeholder: "Scan or type it";
+            text <=> Stock.pc-one;
+            proper: false;
+            enter-stays: true;
+            init => { self.focus-input(); }
+            accepted(t) => { Stock.pc-done(t); }
+        }
+        if Stock.pc-tag == 2: piece := Field {
+            label: "Scan the next piece · " + Stock.pc-count;
             placeholder: "Scan a barcode or QR code";
             proper: false;
             enter-stays: true;
             init => { self.focus-input(); }
-            accepted(t) => { Stock.pc-scan(t); self.text = ""; }
+            accepted(t) => {
+                if (t == "") {
+                    Stock.pc-done("");
+                } else {
+                    Stock.pc-scan(t);
+                    self.text = "";
+                }
+            }
         }
         if Stock.pc-error != "": Banner { kind: "danger"; text: Stock.pc-error; }
         if Stock.pc-error == "" && Stock.pc-note != "": Banner { kind: "success"; text: Stock.pc-note; }
-        Text { text: Stock.pc-count + " scanned"; font-size: Theme.fs-small; color: Theme.text-secondary; }
-        ScrollView {
+        if Stock.pc-tag == 2: ScrollView {
             vertical-stretch: 1;
             min-height: min(Stock.pc-slots.length * 44px, 132px);
             preferred-height: min(Stock.pc-slots.length * 44px, 300px);
@@ -1451,7 +1468,7 @@ export component StockEditPage inherits Rectangle {
         }
         HorizontalLayout {
             alignment: end;
-            Button { text: "Done"; kind: "primary"; clicked => { Stock.pc-open = false; } }
+            Button { text: "Done"; kind: "primary"; clicked => { Stock.pc-done(Stock.pc-tag == 1 ? Stock.pc-one : ""); } }
         }
     }
 

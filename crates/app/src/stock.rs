@@ -700,6 +700,13 @@ fn size_and_more(detail: &str) -> (String, String) {
     }
 }
 
+/// A code as it stands in the line's box: a barcode whole, a long QR code by its end, where
+/// codes differ.
+fn code_end(code: &str) -> String {
+    let n = code.chars().count();
+    if n <= 14 { code.to_string() } else { format!("…{}", code.chars().skip(n - 12).collect::<String>()) }
+}
+
 fn line_row(ctx: &Shared, i: usize, l: &Line, total: Option<Paise>, keep: Keep) -> StockLine {
     let (margin, below) = margin_text(ctx, l, keep);
     let (our_cost, our_cost_short) = our_cost_texts(ctx, l, keep);
@@ -725,6 +732,7 @@ fn line_row(ctx: &Shared, i: usize, l: &Line, total: Option<Paise>, keep: Keep) 
         below,
         tag: l.tagging.index(),
         one: l.one.clone().into(),
+        one_short: code_end(&l.one).into(),
         problem: barcode_problem(ctx, l).into(),
         wanted: l.tag_wanted(i + 1).is_some(),
         slots: l.slots_text().into(),
@@ -782,6 +790,7 @@ fn recompute(ctx: &Shared, ed: &Ed, rebuild: bool) {
                     row.slots = l.slots_text().into();
                     row.tag = l.tagging.index();
                     row.one = l.one.clone().into();
+                    row.one_short = code_end(&l.one).into();
                     row.problem = problem.into();
                     row.wanted = wanted;
                     row.price_note = note.into();
@@ -1078,6 +1087,32 @@ fn trimmed_codes(codes: &[String]) -> Vec<String> {
     v
 }
 
+/// Gives the keyboard to a box of the bill once the window over it is gone.
+fn go_to_box(ctx: &Shared, name: String) {
+    let c = ctx.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(60), move || c.ui().global::<crate::Nav>().invoke_go(name.into()));
+}
+
+/// Keeps the one code on all of a line's pieces, or none for an empty box. Says why when the
+/// code cannot go there.
+fn set_one_code(ctx: &Shared, l: &mut Line, code: &str) -> Result<(), String> {
+    let code = tidy_scan(code);
+    check_code(ctx, l, &code)?;
+    l.one = code;
+    Ok(())
+}
+
+/// Why a code cannot go on a line's pieces: too long, or on another item already.
+fn check_code(ctx: &Shared, l: &Line, code: &str) -> Result<(), String> {
+    if code.len() > MAX_CODE {
+        return Err("That code is too long to keep".into());
+    }
+    match ctx.store.borrow().find_by_code(code).ok().flatten() {
+        Some(v) if !code.is_empty() && v.variant_id != l.variant_id => Err(format!("Barcode {code} is already on {}, not this item", v.display_name())),
+        _ => Ok(()),
+    }
+}
+
 /// Puts a scanned code in a line's next empty slot; with every slot full, it is one more
 /// piece (PRD §7.3a). Says what happened, or why the code cannot go there.
 fn fill_slot(ctx: &Shared, l: &mut Line, code: &str) -> Result<String, String> {
@@ -1085,15 +1120,7 @@ fn fill_slot(ctx: &Shared, l: &mut Line, code: &str) -> Result<String, String> {
     if code.is_empty() {
         return Err(String::new());
     }
-    if code.len() > MAX_CODE {
-        return Err("That code is too long to keep".into());
-    }
-    let owner = ctx.store.borrow().find_by_code(code).ok().flatten();
-    if let Some(v) = owner
-        && v.variant_id != l.variant_id
-    {
-        return Err(format!("Barcode {code} is already on {}, not this item", v.display_name()));
-    }
+    check_code(ctx, l, code)?;
     let pieces = l.pieces();
     // Empty slots past the quantity (it was lowered) go first.
     l.codes = trimmed_codes(&l.codes);
@@ -1117,7 +1144,7 @@ fn fill_slot(ctx: &Shared, l: &mut Line, code: &str) -> Result<String, String> {
     Ok(String::new())
 }
 
-/// Shows the barcode slots of line `i` in the Barcodes window.
+/// Shows line `i` in the Tags window, with its barcode slots.
 fn show_slots(ctx: &Shared, ed: &Ed, i: usize) {
     let ui = ctx.ui();
     let s = ui.global::<Stock>();
@@ -1428,8 +1455,7 @@ pub fn wire(ctx: &Shared) {
                     "discount" => l.discount = value.to_string(),
                     "sell" => l.sell = value.to_string(),
                     "code" => l.code = value.to_string(),
-                    "tag" | "tag-click" => l.tagging = Tagging::from_index(&value),
-                    "one" => l.one = value.trim().to_string(),
+                    "tag" => l.tagging = Tagging::from_index(&value),
                     _ => {
                         l.gst = value.to_string();
                         l.gst_typed = true;
@@ -1438,21 +1464,62 @@ pub fn wire(ctx: &Shared) {
             }
         }
         recompute(&c, &e, false);
-        // Their code clicked: the keyboard goes to the scan box, to scan it straight away.
-        if field == "tag-click" && Tagging::from_index(&value).theirs() {
-            let c2 = c.clone();
-            slint::Timer::single_shot(std::time::Duration::from_millis(60), move || c2.ui().global::<crate::Nav>().invoke_go(format!("vb-code-{i}").into()));
-        }
     });
 
     let (c, e) = (ctx.clone(), ed.clone());
-    s.on_open_pieces(move |i| {
+    s.on_open_tags(move |i| {
         let ui = c.ui();
         let s = ui.global::<Stock>();
+        let Some((tag, one)) = e.borrow().lines.get(i as usize).map(|l| (l.tagging.index(), l.one.clone())) else { return };
         s.set_pc_error("".into());
         s.set_pc_note("".into());
+        s.set_pc_tag(tag);
+        s.set_pc_one(one.into());
         show_slots(&c, &e, i as usize);
         s.set_pc_open(true);
+    });
+    let (c, e) = (ctx.clone(), ed.clone());
+    s.on_pc_choose(move |tag| {
+        let ui = c.ui();
+        let s = ui.global::<Stock>();
+        let i = s.get_pc_line() as usize;
+        if let Some(l) = e.borrow_mut().lines.get_mut(i) {
+            l.tagging = Tagging::from_index(&tag.to_string());
+        }
+        s.set_pc_error("".into());
+        s.set_pc_note("".into());
+        s.set_pc_tag(tag);
+        show_slots(&c, &e, i);
+        recompute(&c, &e, false);
+    });
+    let (c, e) = (ctx.clone(), ed.clone());
+    s.on_pc_done(move |code| {
+        let ui = c.ui();
+        let s = ui.global::<Stock>();
+        let i = s.get_pc_line() as usize;
+        let count = {
+            let mut ed = e.borrow_mut();
+            let count = ed.lines.len();
+            let Some(l) = ed.lines.get_mut(i) else { return };
+            if l.tagging == Tagging::OneCode
+                && let Err(problem) = set_one_code(&c, l, &code)
+            {
+                s.set_pc_error(problem.into());
+                return;
+            }
+            count
+        };
+        recompute(&c, &e, false);
+        s.set_pc_open(false);
+        // On to the next line, or back to the search after the last.
+        go_to_box(&c, if i + 1 < count { format!("vb-qty-{}", i + 1) } else { "vb-search".into() });
+    });
+    let c = ctx.clone();
+    s.on_pc_close(move || {
+        let ui = c.ui();
+        let s = ui.global::<Stock>();
+        s.set_pc_open(false);
+        go_to_box(&c, format!("vb-tag-{}", s.get_pc_line()));
     });
     let (c, e) = (ctx.clone(), ed.clone());
     s.on_pc_scan(move |code| {

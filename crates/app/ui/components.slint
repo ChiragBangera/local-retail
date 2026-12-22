@@ -331,9 +331,8 @@ export component TextBox inherits Rectangle {
     min-height: 30px;
     border-radius: Theme.radius;
     background: root.enabled && !root.read-only ? Theme.surface : Theme.surface-sunken;
-    border-width: edit.has-focus ? 2px : 1px;
-    border-color: edit.has-focus ? Theme.accent : Theme.border-strong;
-    animate border-color { duration: Theme.t-fast; }
+    // The built-in box is never under 32 px: in a shorter one it is cut at the edge.
+    clip: true;
     HorizontalLayout {
         padding: 1px;
         edit := LineEdit {
@@ -380,6 +379,14 @@ export component TextBox inherits Rectangle {
                 return reject;
             }
         }
+    }
+    // The frame is drawn over the built-in box, whose own background covered its bottom edge in
+    // a vendor bill's rows (the user's photo, 2026-12-22).
+    Rectangle {
+        border-radius: root.border-radius;
+        border-width: edit.has-focus ? 2px : 1px;
+        border-color: edit.has-focus ? Theme.accent : Theme.border-strong;
+        animate border-color { duration: Theme.t-fast; }
     }
 }
 

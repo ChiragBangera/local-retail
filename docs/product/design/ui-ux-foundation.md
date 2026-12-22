@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.33 |
+| Version | 0.34 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -644,7 +644,11 @@ Rules:
   that says the choice in words, changed with ← → as on the buttons and listed on a
   click, with nothing chosen shown in amber with the warning icon (the vendor bill's
   tags, 2026-12-13: three buttons on each line made it twice as tall and as busy as
-  the boxes).
+  the boxes). What such a choice still needs (their code) is asked in a small window
+  and then stands in the box itself: choosing never adds a box under the line or
+  moves the lines (2026-12-22).
+- A box's frame is drawn over what it holds, so all four edges show at every
+  screen size (2026-12-22).
 - Select menus handle larger option sets.
 - Numeric values use direct input; steppers support repeated small changes.
 - More/overflow contains low-frequency related commands, never the only path to
@@ -1317,6 +1321,7 @@ phone's copy of the PDF is deleted afterwards. Cancelled and held bills have no 
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-22 | 0.34 | The vendor bill's lines, from the user's photo of the shop's screen (the bottom edge of every box was missing, and choosing One code for all put another box under each line, "very ugly and unusable"): frames drawn over their boxes, and their code scanned in a window and shown in the Tags box (§8.1). |
 | 2026-12-22 | 0.33 | The phone app, from the user (send any bill on WhatsApp, see bills of any day and products on request, and "it should look new and modern"): one blue panel and round pieces in place of the flat bordered look (§18.2); Counter, Bills, and Products along the bottom (§18.12, §18.20); sending a bill (§18.21). On the PC the menu always shows the page that is open, a key held down presses a button once, and Enter on a saved bill prints, then starts the next (§8.6). |
 | 2026-12-20 | 0.32 | Lists and money on an order, from the user (at hand over nobody at the counter could see what was paid or left to collect; the tailoring lists repeated each other and had no dates): what is still to be collected is the largest figure on its page, its window and its printed copies, with every payment and its day (§5.5, §7.1); lists of one page never repeat each other and go by one day they show (§5.3); stitching jobs and measurements leave Settings for Tailoring (§5.7). |
 | 2026-12-19 | 0.31 | Windows on a short screen (§8.7), from the user (the buttons of Tag design were below the edge of the shop's screen): the title and the buttons always show and the middle scrolls, widths follow bigger text, and checks are made at the room a 1366 x 768 screen really leaves (§14.1), with wider and taller text than a Mac draws. |

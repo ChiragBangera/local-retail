@@ -4988,9 +4988,9 @@ fn piece_barcodes(c: &Shared, f: &mut Vec<String>) {
     s.invoke_edit_line(0, "rate".into(), "260".into());
     let slots = |s: &Stock| s.get_lines().row_data(0).map(|r| r.slots.to_string()).unwrap_or_default();
     check(slots(&s) == "0 of 5", &format!("Code on each piece gives the M line a slot a piece, none of 5 scanned ({})", slots(&s)), f);
-    check(s.get_lines().row_data(0).is_some_and(|r| r.tag == 2), "the line on screen shows that choice, with its Scan each piece button", f);
-    s.invoke_open_pieces(0);
-    check(s.get_pc_open() && s.get_pc_slots().row_count() == 5, "Barcodes opens with one slot per piece", f);
+    check(s.get_lines().row_data(0).is_some_and(|r| r.tag == 2), "the line on screen shows that choice", f);
+    s.invoke_open_tags(0);
+    check(s.get_pc_open() && s.get_pc_tag() == 2 && s.get_pc_slots().row_count() == 5, "Tags opens with one slot per piece", f);
     for code in ["8901000000101", "8901000000202", "8901000000202", "8901000000303"] {
         s.invoke_pc_scan(code.into());
     }
@@ -5074,7 +5074,21 @@ fn one_code_and_qr(c: &Shared, m: &retail_store::catalog::VariantInfo, l: &retai
     s.invoke_review();
     check(!s.get_review_open() && s.get_error().contains("scan the barcode or QR code"), &format!("their code chosen but not scanned is warned about ({})", s.get_error()), f);
     let url = "https://qr.example.in/garment/8901000000606?size=L&colour=NAVY%20BLUE&batch=2026-11";
-    s.invoke_edit_line(0, "one".into(), url.into());
+    // The Tags window (the user, 2026-12-22): a code on another item is refused there and the
+    // window stays; the right one closes it and stands on the line.
+    s.invoke_open_tags(0);
+    s.invoke_pc_done("8901000000202".into());
+    check(s.get_pc_open() && s.get_pc_error().contains("not this item") && row(&s, 0).one.is_empty(), &format!("a code on another item is refused in the Tags window ({})", s.get_pc_error()), f);
+    s.invoke_pc_done(url.into());
+    check(!s.get_pc_open() && row(&s, 0).one == url && !row(&s, 0).wanted, "Done closes it with their code on the line", f);
+    s.invoke_open_tags(0);
+    check(s.get_pc_tag() == 1 && s.get_pc_one() == url, "opened again, it holds the code to change", f);
+    s.invoke_pc_choose(0);
+    s.invoke_pc_done("".into());
+    check(!s.get_pc_open() && row(&s, 0).tag == 0, "Our tag chosen there changes the line", f);
+    s.invoke_open_tags(0);
+    s.invoke_pc_choose(1);
+    s.invoke_pc_done(url.into());
     s.invoke_review();
     s.invoke_post();
     let owner = c.store.borrow().find_by_code(url).ok().flatten().map(|v| v.variant_id);
