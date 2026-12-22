@@ -77,7 +77,7 @@ import localretail.phone.ui.colours
 private const val SENDING_MS = 5 * 60_000L
 
 @Composable
-fun CounterScreen(model: LinkModel, state: LinkState, onLeave: () -> Unit) {
+internal fun CounterScreen(model: LinkModel, state: LinkState, update: AppUpdate, onLeave: () -> Unit) {
     val activity = LocalActivity.current ?: return
     var unlocked by remember(state.check) { mutableStateOf(state.demo) }
     var home by remember(state.check, state.bill?.state == "Locked") { mutableStateOf(HomeState()) }
@@ -135,7 +135,7 @@ fun CounterScreen(model: LinkModel, state: LinkState, onLeave: () -> Unit) {
     } else if (request != null) {
         ReviewScreen(bill, request, model::review, onLeave)
     } else {
-        HomeScreen(model, state, home, model::setAlerts, onLeave)
+        HomeScreen(model, state, update, home, model::setAlerts, onLeave)
     }
 }
 
@@ -198,7 +198,7 @@ private fun AlertSwitch(state: LinkState, onAlerts: (AlertMode) -> Unit) {
 /** What the counter is doing now. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LiveCounter(bill: CounterBill, state: LinkState, onAlerts: (AlertMode) -> Unit, onLeave: () -> Unit) {
+internal fun LiveCounter(bill: CounterBill, state: LinkState, update: AppUpdate, onUpdate: () -> Unit, onAlerts: (AlertMode) -> Unit, onLeave: () -> Unit) {
     val c = colours
     val type = MaterialTheme.typography
     var details by remember(bill.state) { mutableStateOf<Detail?>(null) }
@@ -212,6 +212,7 @@ internal fun LiveCounter(bill: CounterBill, state: LinkState, onAlerts: (AlertMo
         }
         LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
             if (state.notice.isNotBlank()) item { Text(state.notice, color = c.danger, modifier = Modifier.padding(start = 4.dp, bottom = 12.dp)) }
+            if (update != AppUpdate.None) item { UpdateButton(update, Modifier.padding(bottom = 12.dp), onUpdate) }
             item {
                 val saved = bill.state == "Saved"
                 val empty = bill.lines.isEmpty()

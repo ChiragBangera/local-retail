@@ -117,6 +117,7 @@ import localretail.phone.ui.colours
 @Composable
 fun OwnerApp(model: LinkModel) {
     val state by model.state.collectAsStateWithLifecycle()
+    val update by model.update.collectAsStateWithLifecycle()
     var enteringCode by rememberSaveable(state.step) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(colours.canvas)) {
         AnimatedContent(
@@ -125,8 +126,8 @@ fun OwnerApp(model: LinkModel) {
             label = "step",
         ) { step ->
             when (step) {
-                Step.Saved -> SavedScreen(state.notice, state.removing, state.lastContact, model::reconnect, model::forget)
-                Step.Start -> StartScreen(onEnter = { enteringCode = true }, onScan = model::scan, onCode = model::useCode)
+                Step.Saved -> SavedScreen(state.notice, state.removing, state.lastContact, update, model::updateApp, model::reconnect, model::forget)
+                Step.Start -> StartScreen(update, model::updateApp, onEnter = { enteringCode = true }, onScan = model::scan, onCode = model::useCode)
                 Step.Scan -> {
                     BackHandler(onBack = model::closeScan)
                     ScanScreen(onCode = model::useCode, onClose = model::closeScan)
@@ -137,7 +138,7 @@ fun OwnerApp(model: LinkModel) {
                 }
                 Step.Counter -> {
                     BackHandler(onBack = model::startOver)
-                    if (state.step == Step.Counter) CounterScreen(model, state, onLeave = model::startOver)
+                    if (state.step == Step.Counter) CounterScreen(model, state, update, onLeave = model::startOver)
                 }
                 Step.Connected -> ConnectedScreen(state, onPing = model::pingNow, onLeave = model::startOver)
                 Step.Lost -> {
@@ -169,7 +170,7 @@ private fun Title(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SavedScreen(notice: String, removing: Boolean, lastContact: Long, onConnect: () -> Unit, onForget: () -> Unit) {
+private fun SavedScreen(notice: String, removing: Boolean, lastContact: Long, update: AppUpdate, onUpdate: () -> Unit, onConnect: () -> Unit, onForget: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
     FullPage(
         top = {
@@ -192,8 +193,10 @@ private fun SavedScreen(notice: String, removing: Boolean, lastContact: Long, on
         ActionButton(onConnect, colours.accent, colours.onAccent, Modifier.fillMaxWidth(), icon = R.drawable.ic_refresh_cw, enabled = !removing) {
             Text("Reconnect")
         }
+        UpdateButton(update, Modifier.padding(top = 12.dp), onUpdate)
         Spacer(Modifier.height(12.dp))
         TextButton(onClick = { confirm = true }, enabled = !removing) { Text("Forget PC") }
+        Version()
     }
     if (confirm) {
         AlertDialog(
@@ -211,7 +214,7 @@ private fun SavedScreen(notice: String, removing: Boolean, lastContact: Long, on
 }
 
 @Composable
-private fun StartScreen(onEnter: () -> Unit, onScan: () -> Unit, onCode: (String) -> Unit) {
+private fun StartScreen(update: AppUpdate, onUpdate: () -> Unit, onEnter: () -> Unit, onScan: () -> Unit, onCode: (String) -> Unit) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     FullPage(
@@ -239,11 +242,20 @@ private fun StartScreen(onEnter: () -> Unit, onScan: () -> Unit, onCode: (String
             modifier = Modifier.fillMaxWidth(),
             icon = R.drawable.ic_clipboard_paste,
         ) { Text("Paste code") }
+        UpdateButton(update, Modifier.padding(top = 12.dp), onUpdate)
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = onEnter, modifier = Modifier.heightIn(min = 48.dp)) {
             Text("Enter code", style = MaterialTheme.typography.labelLarge)
         }
+        Version()
     }
+}
+
+@Composable
+private fun Version() {
+    val context = LocalContext.current
+    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+    Text("Version $version", style = MaterialTheme.typography.bodySmall, color = colours.textSecondary)
 }
 
 @Composable

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the bill being sent to WhatsApp. -->
+<!-- Only the bill being sent to WhatsApp, and a new version for Android to install. -->
 <paths>
     <cache-path name="bills" path="share/" />
+    <cache-path name="update" path="update/" />
 </paths>

@@ -33,7 +33,7 @@ It is in daily use at one family shop and is open source under the GPL-3.0.
 ### Android owner app
 
 On a compatible desktop build, open **Settings → Phones**. Scan the
-download code with the phone camera or [download the signed Android APK](https://github.com/ChiragBangera/local-retail/releases/download/android-v1.1.0/local-retail-owner.apk)
+download code with the phone camera or [download the signed Android APK](https://github.com/ChiragBangera/local-retail/releases/download/android/local-retail-owner.apk)
 on a 64-bit ARM phone running Android 8 or newer. Then select **Link phone**
 on the desktop and scan the new code inside Local Retail.
 See the [phone setup guide](mobile/android/README.md) for mobile data and approval alerts.

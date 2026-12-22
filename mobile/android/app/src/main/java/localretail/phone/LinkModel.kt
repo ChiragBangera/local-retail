@@ -89,6 +89,8 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(home())
     private var following = false
     val state: StateFlow<LinkState> = _state
+    private val updates = Updates(app, viewModelScope)
+    internal val update: StateFlow<AppUpdate> = updates.state
 
     private var link: ShopLink? = null
     private var lastCode: String? = null
@@ -105,6 +107,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         visible = value
         if (value) {
             viewModelScope.launch(Dispatchers.IO) { BillFile.clear(appContext.cacheDir) }
+            updates.look()
             alerts.pending(false)
             if (pairing.saved && PushInbox.enabled(appContext) && alerts.available()) {
                 AlertService.start(appContext)
@@ -120,6 +123,8 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
             if (_state.value.alertsBlocked && alerts.available()) _state.update { it.copy(alertsBlocked = false) }
         }
     }
+
+    fun updateApp() = updates.install { visible }
 
     fun openApproval(ref: String) {
         if (!pairing.saved || _state.value.removing) return

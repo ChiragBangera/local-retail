@@ -8,8 +8,8 @@ given to Kotlin through UniFFI by `crates/phone`.
 ## Install
 
 In **Settings → Phones**, scan the Android download code with the phone's
-camera. **Download app** opens the same [signed APK on GitHub](https://github.com/ChiragBangera/local-retail/releases/download/android-v1.1.0/local-retail-owner.apk).
-Use Android 8 or later on a 64-bit ARM phone. The download code is public
+camera. **Download app** opens the same [signed APK on GitHub](https://github.com/ChiragBangera/local-retail/releases/download/android/local-retail-owner.apk).
+It is always the newest version. Use Android 8 or later on a 64-bit ARM phone. The download code is public
 and contains no shop information. **Link phone** creates a separate,
 temporary pairing code to scan inside Local Retail.
 
@@ -17,6 +17,15 @@ If you installed the earlier debug APK, keep it until you have access to the
 shop PC. The release has a different signing key. Remove the old phone link
 on the PC, uninstall the debug app, install the signed APK, then pair again
 and enable alerts. The shop's bills stay on the PC.
+
+## Updates
+
+From 1.1.2 the app looks for a newer version on GitHub when it is opened, at most once an
+hour. **Update app** then shows on the first screen and on the counter. Tap it, and confirm
+when Android asks. The first time, Android also asks to allow installs from Local Retail.
+The phone stays linked to the shop PC. The download is used only when it is exactly the
+file the release names, and Android refuses an app signed with another key. From 1.1.0 or
+earlier, install the new version over the old app by hand once.
 
 ## Live counter
 
@@ -218,9 +227,8 @@ An emulator on an Intel computer also needs `x86_64`: add the Rust target
 
 ### Publishing an Android update
 
-Increase `versionCode` and `versionName` in `app/build.gradle.kts`. Update
-`OWNER_APK` in `crates/app/src/counter.rs` and both README links to the
-new `android-v<version>` tag. Keep the asset name `local-retail-owner.apk`.
+Increase `versionCode` and `versionName` in `app/build.gradle.kts`. Keep the asset name
+`local-retail-owner.apk`: links and installed apps rely on it.
 
 Run `./gradlew assembleRelease lintRelease testDebugUnitTest`. Test installation
 and an upgrade from the previous version before publishing.
@@ -229,7 +237,9 @@ Commit and push, write the release message in a file, then run
 `scripts/publish-phone.sh <version> <message file>` in a terminal. It shows the
 message, asks for the password of the Android key, signs the app, checks the key,
 package ID and version, and attaches the APK and its SHA-256 checksum to the
-Android tag on GitHub Releases, without taking "latest" from the desktop updater.
+Android tag on GitHub Releases, without taking "latest" from the desktop updater. It then
+replaces the app and `phone-latest.txt` in the `android` release, whose address never
+changes: the PC's download code opens that app, and installed apps read that file.
 Keep the signing key and passwords outside the repository.
 
 ## Connection test only

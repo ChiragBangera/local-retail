@@ -68,7 +68,7 @@ internal class HomeState {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun HomeScreen(model: LinkModel, state: LinkState, home: HomeState, onAlerts: (AlertMode) -> Unit, onLeave: () -> Unit) {
+internal fun HomeScreen(model: LinkModel, state: LinkState, update: AppUpdate, home: HomeState, onAlerts: (AlertMode) -> Unit, onLeave: () -> Unit) {
     val bill = state.bill ?: return
     LaunchedEffect(bill.state) { if (bill.state == "Saved") home.saved++ }
     val locked = bill.state == "Locked"
@@ -81,7 +81,7 @@ internal fun HomeScreen(model: LinkModel, state: LinkState, home: HomeState, onA
                 label = "tab",
             ) { tab ->
                 when (tab) {
-                    Tab.Counter -> LiveCounter(bill, state, onAlerts, onLeave)
+                    Tab.Counter -> LiveCounter(bill, state, update, model::updateApp, onAlerts, onLeave)
                     Tab.Bills -> BillsScreen(model, state.supportsBooks, home, bill.held)
                     Tab.Products -> ProductsScreen(model, state.supportsBooks, home.products)
                 }

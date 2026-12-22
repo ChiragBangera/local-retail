@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.34 |
+| Version | 0.35 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1317,10 +1317,19 @@ phone asks which, and with neither it opens Android's own share sheet. The custo
 mobile number is never shown in the app and reaches the phone only for that tap. The
 phone's copy of the PDF is deleted afterwards. Cancelled and held bills have no button.
 
+### 18.22 Updating the phone app
+
+When there is a newer version, one soft-blue pill, "Update app", shows on the first screen
+under the main button and at the top of Counter; never on a price decision, and nothing
+when the app is up to date or there is no internet. It turns into "Downloading · 45%", then
+Android asks. If it fails it says "Update failed · Try again". The first screen has the
+app's version in small grey text at the bottom.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-23 | 0.35 | The phone app updates itself (§18.22), from the user, so that it is installed by hand only once more. |
 | 2026-12-22 | 0.34 | The vendor bill's lines, from the user's photo of the shop's screen (the bottom edge of every box was missing, and choosing One code for all put another box under each line, "very ugly and unusable"): frames drawn over their boxes, and their code scanned in a window and shown in the Tags box (§8.1). |
 | 2026-12-22 | 0.33 | The phone app, from the user (send any bill on WhatsApp, see bills of any day and products on request, and "it should look new and modern"): one blue panel and round pieces in place of the flat bordered look (§18.2); Counter, Bills, and Products along the bottom (§18.12, §18.20); sending a bill (§18.21). On the PC the menu always shows the page that is open, a key held down presses a button once, and Enter on a saved bill prints, then starts the next (§8.6). |
 | 2026-12-20 | 0.32 | Lists and money on an order, from the user (at hand over nobody at the counter could see what was paid or left to collect; the tailoring lists repeated each other and had no dates): what is still to be collected is the largest figure on its page, its window and its printed copies, with every payment and its day (§5.5, §7.1); lists of one page never repeat each other and go by one day they show (§5.3); stitching jobs and measurements leave Settings for Tailoring (§5.7). |

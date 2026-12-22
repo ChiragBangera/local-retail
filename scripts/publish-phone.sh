@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
 # Signs the owner's phone app and puts it on GitHub Releases.
 #
-#   1. Raise versionCode and versionName in mobile/android/app/build.gradle.kts, and the
-#      download links (mobile/android/README.md, "Publishing an Android update").
+#   1. Raise versionCode and versionName in mobile/android/app/build.gradle.kts.
 #   2. In mobile/android: ./gradlew assembleRelease lintRelease testDebugUnitTest
 #   3. Commit and push, write the release message in a file, then:
-#        scripts/publish-phone.sh 1.1.0 message.md
+#        scripts/publish-phone.sh 1.1.2 message.md
 #
-# It shows the message, waits for Return, and asks for the Android key's password. It never
+# It shows the message, waits for Return, and asks for the Android key's password. Then it
+# puts the app in the "android" release too, whose address never changes: phones look there
+# for updates (Update.kt) and the PC's download code opens it (OWNER_APK). It never
 # becomes the "latest" release: that one is the desktop updater's feed. When it stops, run
 # it again: a signed app is kept and a published one is only checked.
 set -euo pipefail
-notes="$(cd "$(dirname "${2:?Usage: scripts/publish-phone.sh 1.1.0 message.md}")" && pwd)/$(basename "$2")"
+notes="$(cd "$(dirname "${2:?Usage: scripts/publish-phone.sh 1.1.2 message.md}")" && pwd)/$(basename "$2")"
 version="${1#v}"
 cd "$(dirname "$0")/.."
 
 REPO=ChiragBangera/local-retail
 TAG="android-v$version"
+NEWEST=android
 KEY="${LOCAL_RETAIL_ANDROID_KEY:-$HOME/.local-retail-release/android-owner.p12}"
 ALIAS=local-retail-owner
 # Phones only take an update signed with the key of the app they already have.
@@ -92,5 +94,26 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL --retry 5 --retry-all-errors -o "$tmp/app.apk" "https://github.com/$REPO/releases/download/$TAG/local-retail-owner.apk"
 cmp "$tmp/app.apk" "$apk" || die "The phone app on GitHub differs from the one signed here."
+
+# The newest version, at an address that never changes: the app first, then the line that
+# tells phones about it.
+base="https://github.com/$REPO/releases/download/$NEWEST"
+right_version "$apk" || die "mobile/android/app/build.gradle.kts is no longer version $version. Phones were not told about it."
+sum="$(shasum -a 256 "$apk" | cut -d' ' -f1)"
+echo "LRA1 $code $version $(wc -c < "$apk" | tr -d ' ') $sum" > "$tmp/phone-latest.txt"
+if ! gh release view "$NEWEST" -R "$REPO" >/dev/null 2>&1; then
+  gh release create "$NEWEST" -R "$REPO" --target main --latest=false --title "Local Retail for Android" \
+    --notes "Always the newest phone app: \`local-retail-owner.apk\` below. Installed apps look here for updates. What is new is in each version's own release."
+fi
+offered="$(curl -fsSL "$base/phone-latest.txt" 2>/dev/null || true)"
+offered_code="$(echo "$offered" | cut -d' ' -f2)"
+[ "${offered_code:-0}" -le "$code" ] || die "Phones are already offered a newer version than $version. Nothing was changed."
+if [ "$offered" != "$(cat "$tmp/phone-latest.txt")" ]; then
+  gh release upload "$NEWEST" -R "$REPO" --clobber "$apk"
+  gh release upload "$NEWEST" -R "$REPO" --clobber "$tmp/phone-latest.txt"
+fi
+curl -fsSL --retry 5 --retry-all-errors -o "$tmp/newest.apk" "$base/local-retail-owner.apk"
+curl -fsSL --retry 5 --retry-all-errors -o "$tmp/newest.txt" "$base/phone-latest.txt"
+cmp "$tmp/newest.apk" "$apk" && cmp "$tmp/newest.txt" "$tmp/phone-latest.txt" || die "The newest app on GitHub is not the one signed here. Run this again."
 curl -fsSL --retry 5 --retry-all-errors -o "$tmp/latest.json" "https://github.com/$REPO/releases/latest/download/latest.json"
 python3 -c 'import json, sys; print("The phone app is online. The desktop feed answers:", json.load(open(sys.argv[1]))["version"])' "$tmp/latest.json"
