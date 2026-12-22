@@ -75,6 +75,7 @@ if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
       --out "$out/signing.apk" "$unsigned"
     unset pass
     "$tools/zipalign" -c -P 16 4 "$out/signing.apk" || die "The signed app is not aligned. Nothing was published."
+    right_key "$out/signing.apk" || die "That is not the key of the app phones already have. Nothing was published."
     mv "$out/signing.apk" "$apk"
   fi
   right_version "$apk" || die "$apk is not version $version. Nothing was published."
