@@ -14,10 +14,9 @@ Before planning or editing UI, read:
 
 1. `docs/product/design/ui-ux-foundation.md`
 2. `docs/product/research/ui-ux-systems-2026.md`
-3. Relevant workflow sections in `docs/private/PRD.md` (the maintainer's private
-   product docs; skip when absent)
-4. Relevant module PRDs in `docs/private/modules/` and the sample acceptance
-   scenarios in `docs/product/sample-data/`
+3. `docs/private/PRD.md` (the maintainer's private product docs; skip when absent)
+4. Relevant sections and modules in `docs/private/archive/`, for how a finished
+   feature works, and the sample acceptance scenarios in `docs/product/sample-data/`
 
 Treat the UI/UX Foundation as binding. Update it and the PRD when the product
 manager changes a design decision.

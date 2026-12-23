@@ -10,13 +10,14 @@ a real shop or person: names, phone numbers, UPI IDs, GSTINs, sales figures, or 
 a shop handles its tax. Tests, the demo, and examples use made-up shops and people.
 Public commits use the GitHub noreply email.
 
-The maintainer's product documents (the PRD, its modules, and the build status
-notes) live in `docs/private/`, a separate private git repository that this one
-ignores. When it is present:
+The maintainer's product documents live in `docs/private/`, a separate private git
+repository that this one ignores. When it is present:
 
-- The living product source is `docs/private/PRD.md`. Product decisions discussed
-  with the user must be added there or to a linked module and reflected in its
-  revision history.
+- Read `docs/private/PRD.md` first: what is left, where to continue, and the rules
+  that stand. Product decisions discussed with the user must be added there the same
+  day, with a row under its Changes.
+- Older documents are in `docs/private/archive/`, for reading only. Section numbers in
+  code comments and commits ("PRD §18.1", "module §11") mean the archived ones.
 - Commit those documents inside `docs/private` (`git -C docs/private …`), never in
   this repository, and never quote them in public code, comments, or commits
   beyond a section reference such as "PRD §18.1".
