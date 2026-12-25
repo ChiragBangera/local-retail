@@ -28,6 +28,7 @@ import { Promo, SaleRow, ClearRow, ComboPartRow, CalMonth, CalRow } from "pages/
 import { OldRecordsUi } from "pages/old.slint";
 import { BarcodesPage, Labels, PrintedLabelRow } from "pages/labels.slint";
 import { Cloud, CloudPlace } from "pages/cloud.slint";
+import { Whose, ChangeCustomerWindow } from "pages/change_customer.slint";
 
 export { App, Onboard, SignIn, SignInPerson, Home, Choice, WorkItem, Theme, Dates, Ymd, Nav, Casing, Pick, TagPrint, TagLine, TagChoice }
 export { ProblemWindow } from "pages/problem.slint";
@@ -35,6 +36,7 @@ export { Bill, BillRow, SearchRow }
 export { Products, ProductRow, VariantDraft, VariantRow, Attr, Suggestion }
 export { Stock, PurchaseRow, StockLine, BillFileRow }
 export { Tailor, OrderRow, PaidLine, JobKind, Measure, JobForm, JobView, EventRow }
+export { Whose }
 export { People, Admin, KeptFilter, ListRow, BillLineView, SumRow }
 export { Cloud, CloudPlace }
 export { Returns, ReturnLine }
@@ -346,6 +348,8 @@ export component AppWindow inherits Window {
             Button { text: "Use owner PIN"; horizontal-stretch: 1; clicked => { Bill.review("pin"); } }
         }
     }
+    // Whose bill or stitching order it is, changed; the owner's PIN comes over it.
+    if Whose.open: ChangeCustomerWindow { }
     if App.pin-open: Dialog {
         title: App.pin-title;
         dialog-width: 400px;

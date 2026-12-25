@@ -65,7 +65,7 @@ impl ActivityKind {
             ActivityKind::Approvals
         } else if matches!(a, "sale.cancel" | "tailoring.cancel") {
             ActivityKind::Cancellations
-        } else if a == "sale.finalize" || a.starts_with("bill.") || a.starts_with("tailoring.") {
+        } else if matches!(a, "sale.finalize" | "sale.customer") || a.starts_with("bill.") || a.starts_with("tailoring.") {
             ActivityKind::Bills
         } else if a.starts_with("sale.return") || a == "sale.exchange_refund" || a.starts_with("vendor_claim.") || a.starts_with("stock.held") {
             ActivityKind::Returns

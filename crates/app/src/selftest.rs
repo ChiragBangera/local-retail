@@ -1804,6 +1804,62 @@ fn run(c: &Shared) -> Vec<String> {
             "the order shows what to collect, and the advance with its day and way",
             &mut f,
         );
+        // Edit order: the customer and the advance stay; the slip and the order say what changed.
+        let app = ui.global::<App>();
+        t.invoke_edit_order();
+        let at = |i: usize| t.get_jobs().row_data(0).and_then(|j| j.measures.row_data(i)).map(|m| m.value.to_string()).unwrap_or_default();
+        t.invoke_edit_job(0, "charge".into(), "700".into());
+        let shown = app.get_page() == "tailoring-new" && t.get_editing() == format!("Edit order {}", o.number) && !t.get_edit_done() && at(0) == "34" && t.get_advance_shown() == "₹200" && t.get_left() == "₹500";
+        t.invoke_edit_job(0, "charge".into(), "100".into());
+        t.invoke_save(false);
+        let refused = t.get_error().contains("already paid") && app.get_page() == "tailoring-new";
+        t.invoke_edit_job(0, "charge".into(), "600".into());
+        t.invoke_edit_measure(0, 0, "35".into());
+        t.invoke_edit_measure(0, 2, "15".into());
+        t.invoke_edit_job(0, "instructions".into(), "Boat neck".into());
+        let waiting = waiting_to_print();
+        t.invoke_save(true);
+        let now = c.store.borrow().tailoring_order(o.id).unwrap();
+        let said = t.get_d_events().row_data(0).map(|e| e.what.to_string()).unwrap_or_default();
+        check(shown && refused, &format!("Edit order opens what was booked, and will not go below the advance ({shown}, {refused})"), &mut f);
+        check(
+            app.get_page() == "tailoring-detail" && now.jobs[0].measurements[0].1 == "35" && now.jobs[0].instructions == "Boat neck" && now.summary.left == Paise::from_rupees(400) && said.starts_with("Changed – ") && waiting_to_print() != waiting,
+            &format!("the edited order is saved and its slip printed ({said})"),
+            &mut f,
+        );
+        // Leaving it changes nothing, and New stitching order after it starts empty.
+        t.invoke_edit_order();
+        let boxes: Vec<String> = t.get_jobs().row_data(0).map(|j| j.measures.iter().map(|m| m.name.to_string()).collect()).unwrap_or_default();
+        let asked = c.store.borrow().job_types().unwrap().into_iter().find(|k| k.name == now.jobs[0].job_type).map(|k| k.fields).unwrap_or_default();
+        check(boxes == asked && at(1).is_empty() && at(2) == "15", &format!("its measurements are in the order they are taken in, the empty ones too ({boxes:?})"), &mut f);
+        t.invoke_edit_measure(0, 0, "99".into());
+        t.invoke_cancel_edit();
+        let left = app.get_page() == "tailoring-detail";
+        t.invoke_edit_order();
+        go(c, "tailoring-new");
+        check(left && t.get_editing().is_empty() && t.get_phone().is_empty() && at(0).is_empty() && c.store.borrow().tailoring_order(o.id).unwrap().jobs[0].measurements[0].1 == "35", "an edit left alone changes nothing, and a new order starts empty", &mut f);
+        t.invoke_open(o.id as i32);
+
+        // The customer's name corrected from the order, then back.
+        let w = ui.global::<crate::Whose>();
+        let called = t.get_d_customer();
+        t.invoke_change_customer();
+        let filled = w.get_open() && !w.get_walk_in() && w.get_choices().row_count() == 2 && w.get_name() == called && w.get_phone() == "9845012345" && w.get_title().contains(o.number.as_str());
+        w.set_choice(1);
+        w.set_find("9845012345".into());
+        w.invoke_find_edited("9845012345".into());
+        w.invoke_find_enter("9845012345".into());
+        w.invoke_save(false);
+        let same = w.get_open() && w.get_error().contains("already") && w.get_goes() == "The advance of ₹200 goes with it";
+        w.set_choice(0);
+        w.set_name("Lakshmi Devi".into());
+        w.invoke_save(false);
+        check(filled && same && !w.get_open() && t.get_d_customer() == "Lakshmi Devi" && t.get_d_events().row_data(0).is_some_and(|e| e.what.contains("Lakshmi Devi")), &format!("the name on an order is corrected ({filled}, {same}, {})", w.get_error()), &mut f);
+        t.invoke_change_customer();
+        w.set_name(called.clone());
+        w.invoke_save(false);
+        check(t.get_d_customer() == called && c.store.borrow().customer_by_phone("9845012345").ok().flatten().is_some_and(|x| called == x.name), "and on their own page with it", &mut f);
+
         // One step only (the user, 2026-12-01): Mark ready, and Not ready yet undoes it.
         t.invoke_set_status("ready".into());
         let ready = t.get_d_status() == "Ready";
@@ -1831,6 +1887,14 @@ fn run(c: &Shared) -> Vec<String> {
         t.invoke_save_pay();
         let done = c.store.borrow().tailoring_order(o.id).map(|d| d.summary.status).unwrap_or_default();
         check(done == "delivered" && !t.get_pay_open() && t.get_d_left() == "Paid in full" && t.get_d_paid().row_count() == 2, "order handed over, paid in full, with both payments shown", &mut f);
+
+        // Handed over, only what was measured and the notes change.
+        t.invoke_edit_order();
+        let kept = t.get_edit_done() && app.get_page() == "tailoring-new";
+        t.invoke_edit_measure(0, 0, "36".into());
+        t.invoke_save(false);
+        let now = c.store.borrow().tailoring_order(o.id).unwrap();
+        check(kept && app.get_page() == "tailoring-detail" && now.summary.status == "delivered" && now.jobs[0].measurements[0].1 == "36", &format!("a measurement is corrected after hand over ({kept}, {})", t.get_error()), &mut f);
 
         // Tailoring kept apart from the shop (Tailoring module §9).
         let bill = c.store.borrow().tailoring_order(o.id).ok().and_then(|d| d.invoice_id).and_then(|id| c.store.borrow().invoice(id).ok());
@@ -1958,6 +2022,12 @@ fn run(c: &Shared) -> Vec<String> {
         t.invoke_kw_save();
         let on_order = t.get_jobs().row_data(0).is_some_and(|j| j.measures.row_count() > 1 && j.type_index == names.len() as i32 - 1);
         check(open && like && on_order, &format!("a job missing from the list is added from the order ({open}, {like}, {on_order})"), &mut f);
+        // An order booked for it, to change once the job is off the list.
+        t.set_phone("9845012345".into());
+        t.invoke_phone_changed("9845012345".into());
+        t.invoke_edit_measure(0, 0, "28".into());
+        t.invoke_save(false);
+        let frock = t.get_d_id();
         // Taken off again, so the rest of the self-test starts from the usual list.
         go(c, "tailoring");
         t.set_view(2);
@@ -1968,6 +2038,23 @@ fn run(c: &Shared) -> Vec<String> {
             t.invoke_kw_remove();
         }
         check(t.get_kinds().row_count() == before, "a job can be taken off the list", &mut f);
+        t.invoke_open(frock);
+        t.invoke_edit_order();
+        let job = t.get_jobs().row_data(0);
+        let chosen = job.as_ref().and_then(|j| t.get_job_types().row_data(j.type_index as usize)).unwrap_or_default();
+        t.invoke_save(false);
+        let steps = t.get_d_events().row_count();
+        t.invoke_edit_order();
+        t.invoke_edit_job(0, "pieces".into(), "2".into());
+        t.invoke_save(false);
+        let now = c.store.borrow().tailoring_order(frock as i64).unwrap();
+        check(
+            chosen == "Frock" && job.is_some_and(|j| !j.listed) && steps == 1 && now.jobs[0].job_type == "Frock" && now.jobs[0].pieces == 2 && now.jobs[0].measurements[0].1 == "28",
+            &format!("an order keeps a job that is off the list, and saving no change says nothing ({chosen}, {steps}, {})", t.get_error()),
+            &mut f,
+        );
+        t.set_cancel_reason("Selftest".into());
+        t.invoke_cancel_order();
     }
 
     eprintln!("selftest: return");
@@ -3564,6 +3651,47 @@ fn keyboard_moves(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Ve
         }
     }
     check(!p.get_collect_open() && p.get_bd_settled() == "Paid in full", &format!("Enter from the amount saves the payment ({}, {})", p.get_collect_open(), p.get_bd_left()), f);
+    // Change customer by keyboard alone: Esc closes only it; Enter goes from the name to the
+    // mobile to Save and print again; a new mobile asks for the name, one a customer has is them.
+    let w = ui.global::<crate::Whose>();
+    let whose = || c.store.borrow().invoice(id).map(|d| (d.customer_name, d.customer_phone)).unwrap_or_default();
+    let unused = |from: i32| (from..from + 100).map(|i| format!("98765003{i:02}")).find(|p| c.store.borrow().customer_by_phone(p).ok().flatten().is_none()).unwrap_or_default();
+    let open = || {
+        p.invoke_bd_change_customer();
+        settle();
+    };
+    let enter_until_saved = || {
+        for _ in 0..3 {
+            if w.get_open() {
+                key(Key::Return);
+            }
+        }
+    };
+    open();
+    key(Key::Escape);
+    check(!w.get_open() && p.get_bd_open(), "Esc closes Change customer and leaves the bill open", f);
+    let (fixed, new) = (unused(0), unused(50));
+    open();
+    typ("selftest paying");
+    key(Key::Return);
+    typ(&fixed);
+    let waiting = waiting_to_print();
+    enter_until_saved();
+    check(!w.get_open() && whose() == ("Selftest Paying".to_string(), fixed.clone()) && waiting_to_print() != waiting, &format!("Enter goes from the name to the mobile, then saves and prints ({:?}, {})", whose(), w.get_error()), f);
+    open();
+    w.set_choice(1);
+    settle();
+    typ(&new);
+    key(Key::Return);
+    typ("selftest right");
+    enter_until_saved();
+    check(!w.get_open() && whose() == ("Selftest Right".to_string(), new.clone()), &format!("a new mobile, Enter, their name, and Enter saves ({:?}, {})", whose(), w.get_error()), f);
+    open();
+    w.set_choice(1);
+    settle();
+    typ(&fixed);
+    enter_until_saved();
+    check(!w.get_open() && whose().0 == "Selftest Paying", &format!("a customer's whole mobile and Enter gives it to them ({:?}, {})", whose(), w.get_error()), f);
     p.set_bd_open(false);
     go(c, "bill");
     settle();
@@ -3984,9 +4112,12 @@ fn exchange_and_edit(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut
         "the edited bill keeps its number and the old version is kept apart",
         f,
     );
-    let printed = now.and_then(|n| crate::print::invoice_data(&c.store.borrow(), n.id, "80", false).ok());
+    let printed = now.as_ref().and_then(|n| crate::print::invoice_data(&c.store.borrow(), n.id, "80", false).ok());
     check(printed.is_some_and(|d| d.payments.iter().any(|p| p.starts_with("Paid earlier by Cash"))), "the edited bill prints what was paid before", f);
     b.invoke_new_bill();
+    if let Some(n) = now {
+        change_customer_checks(c, n.id, f);
+    }
 
     // Returns & exchanges lists what was done before, and a row opens the bill it came from;
     // that bill shows Edit bill greyed out with one reason (the user, 2026-11-27).
@@ -5050,6 +5181,48 @@ fn credit_limits(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec
     a.invoke_save_usual_limit();
     let left = c.store.borrow().customer_credit_limit(asha.id).unwrap_or_default();
     check(left.own.is_none() && left.usual.is_none() && a.get_s_message().starts_with("Saved. No usual limit"), "emptying both limits leaves dues unlimited again", f);
+}
+
+/// Change customer in a bill's window: a walk-in's bill given to someone new, corrected, and
+/// made a walk-in's again. The bill window and what prints follow.
+fn change_customer_checks(c: &Shared, bill: i64, f: &mut Vec<String>) {
+    let ui = c.ui();
+    let p = ui.global::<crate::People>();
+    let w = ui.global::<crate::Whose>();
+    go(c, "bills");
+    let prints = || crate::print::invoice_data(&c.store.borrow(), bill, "80", false).map(|d| d.customer_name).unwrap_or_default();
+    p.invoke_open_bill(bill as i32);
+    p.invoke_bd_change_customer();
+    check(p.get_bd_can_rename() && w.get_open() && w.get_walk_in() && w.get_choice() == 1, "a walk-in's bill asks whose it was", f);
+    w.invoke_save(false);
+    check(w.get_open() && w.get_error().starts_with("Choose the customer"), "nobody chosen is refused", f);
+    w.set_find("Lakshmi".into());
+    w.invoke_find_edited("Lakshmi".into());
+    let found = w.get_matches().row_count() > 0 && !w.get_ask_name();
+    w.set_find("9876500011".into());
+    w.invoke_find_edited("9876500011".into());
+    check(found && w.get_ask_name(), "a name finds customers, and a new mobile asks for theirs", f);
+    w.set_new_name("Selftest Nila".into());
+    let waiting = waiting_to_print();
+    w.invoke_save(true);
+    check(
+        !w.get_open() && prints() == "Selftest Nila" && p.get_bd_open() && p.get_bd_info().contains("Selftest Nila") && p.get_bd_history().row_data(0).is_some_and(|h| h.contains("Selftest Nila")) && waiting_to_print() != waiting,
+        &format!("the bill is theirs, says so, and prints again ({})", w.get_error()),
+        f,
+    );
+    p.invoke_bd_change_customer();
+    let three = !w.get_walk_in() && w.get_choices().row_count() == 3 && w.get_choice() == 0;
+    w.set_phone("9845012345".into());
+    w.invoke_save(false);
+    let theirs = w.get_open() && w.get_error().contains("That number is");
+    w.set_phone("9876500012".into());
+    w.invoke_save(false);
+    check(three && theirs && c.store.borrow().customer_by_phone("9876500012").ok().flatten().is_some_and(|x| x.name == "Selftest Nila"), &format!("a wrong mobile is corrected, unless it is someone else's ({three}, {theirs})"), f);
+    p.invoke_bd_change_customer();
+    w.set_choice(2);
+    w.invoke_save(false);
+    check(!w.get_open() && prints() == "Walk-in customer" && c.store.borrow().books_balance().unwrap_or(false), "and it can be nobody's by name", f);
+    p.set_bd_open(false);
 }
 
 /// Vendor bill photos and PDFs (PRD §9.3): attached while the bill is entered and kept when
@@ -6641,8 +6814,10 @@ fn auto_lock(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
     check(!crate::lock::check(c, Duration::from_secs(9 * 60)), "nine minutes without use: still open", f);
     app.set_pin_open(true);
     ui.global::<People>().set_collect_open(true);
+    ui.global::<crate::Whose>().set_open(true);
     check(crate::lock::check(c, Duration::from_secs(10 * 60)), "ten minutes without use: the app locks itself", f);
     check(!ui.global::<People>().get_collect_open(), "no money can be collected from the sign-in screen", f);
+    check(!ui.global::<crate::Whose>().get_open(), "nor a customer changed or looked up there", f);
     let held = c.store.borrow().held_bills().unwrap_or_default();
     check(
         app.get_page() == "signin" && c.user().is_none() && !app.get_pin_open() && lines(c) == 0 && held.first().is_some_and(|h| h.by == "Kiran" && h.at_lock),
@@ -6717,6 +6892,28 @@ fn allowances(c: &Shared, f: &mut Vec<String>) {
     b.invoke_unknown_new_product();
     check(unknown && app.get_pin_open() && app.get_page() == "bill", "a barcode the shop does not know asks the owner before a product is added", f);
     app.invoke_pin_cancelled();
+    // Changing whose bill it is needs the owner's PIN, over the window; going back keeps it.
+    let bill = c.store.borrow().invoices("", None, None, 20).unwrap_or_default().into_iter().find(|i| i.status == "final" && !i.number.starts_with("TL/"));
+    if let Some(bill) = bill {
+        let p = ui.global::<crate::People>();
+        let w = ui.global::<crate::Whose>();
+        let who = || c.store.borrow().invoice(bill.id).map(|d| d.customer_name).unwrap_or_default();
+        go(c, "bills");
+        p.invoke_open_bill(bill.id as i32);
+        p.invoke_bd_change_customer();
+        w.set_choice(1);
+        w.set_find("9876500013".into());
+        w.invoke_find_edited("9876500013".into());
+        w.set_new_name("Selftest Kavita".into());
+        w.invoke_save(false);
+        let asked = app.get_pin_open() && w.get_open() && who() != "Selftest Kavita";
+        app.invoke_pin_cancelled();
+        let kept = w.get_open() && who() != "Selftest Kavita";
+        w.invoke_save(false);
+        app.invoke_pin_submitted("4826".into());
+        check(asked && kept && !app.get_pin_open() && !w.get_open() && who() == "Selftest Kavita", &format!("staff change a bill's customer with the owner's PIN ({asked}, {kept}, {})", w.get_error()), f);
+        p.set_bd_open(false);
+    }
 
     app.invoke_sign_out();
     sign_in_as(c, "Owner", "4826");

@@ -6,10 +6,11 @@ use std::rc::Rc;
 
 use retail_domain::Paise;
 use retail_domain::accounting::PaymentMode;
+use retail_store::change_customer::Doc;
 use retail_store::clock::{display_date, parse_date, today};
 use retail_store::parties::normalize_phone;
 use retail_store::sales::{CartCustomer, new_client_key};
-use retail_store::tailoring::{JobField, JobInput, JobType, OrderList, OrderSummary, TailoringOrderInput, order_status_label, parse_optional_date, same_name, status_label};
+use retail_store::tailoring::{JobField, JobInput, JobType, OrderChange, OrderDetail, OrderList, OrderSummary, TailoringOrderInput, order_status_label, parse_optional_date, same_name, status_label};
 use slint::{ComponentHandle, SharedString, VecModel};
 use time::{Date, Duration, Month, macros::date};
 
@@ -40,6 +41,8 @@ const PAY_TAILOR: i32 = 3;
 #[derive(Default)]
 struct State {
     new: NewOrder,
+    /// The order the form opens to change next, when it is not for a new one.
+    edit: Option<i64>,
     kind: KindForm,
     /// The order on its page.
     order: i64,
@@ -57,6 +60,8 @@ type St = Rc<RefCell<State>>;
 
 #[derive(Clone, Default)]
 struct JobData {
+    /// Its id when it is on the order being edited already.
+    id: Option<i64>,
     /// The owner's job ([`JobType::id`]).
     kind: i64,
     description: String,
@@ -83,6 +88,11 @@ impl JobData {
 #[derive(Default)]
 struct NewOrder {
     kinds: Vec<JobType>,
+    /// The jobs on the order being edited that the owner has since renamed or taken off the
+    /// list: they stay as they were booked. Their ids are below zero.
+    unlisted: Vec<JobType>,
+    /// The order being edited, and what is paid on it.
+    editing: Option<(i64, Paise)>,
     jobs: Vec<JobData>,
     customer_id: Option<i64>,
     model: Rc<VecModel<JobForm>>,
@@ -537,6 +547,8 @@ fn push_jobs(ctx: &Shared, st: &St) {
                 instructions: j.instructions.clone().into(),
                 measures: fmt::model(j.measures.iter().map(|(n, v)| Measure { name: n.clone().into(), value: v.clone().into() }).collect()),
                 note: j.note.clone().into(),
+                listed: j.kind > 0,
+                title: job_title(j.pieces().unwrap_or(1), n.kinds.iter().find(|k| k.id == j.kind).map_or("", |k| k.name.as_str()), &j.description).into(),
             })
             .collect::<Vec<_>>(),
     );
@@ -544,12 +556,15 @@ fn push_jobs(ctx: &Shared, st: &St) {
     show_sum(ctx, n);
 }
 
-/// What the new order comes to, what is paid now, and what is left to collect.
+/// What the order comes to, what is paid on it, and what is left to collect.
 fn show_sum(ctx: &Shared, n: &NewOrder) {
     let ui = ctx.ui();
     let t = ui.global::<Tailor>();
     let total: Paise = n.jobs.iter().filter_map(|j| Paise::parse(&j.charge).ok().map(|c| Paise(c.0 * j.pieces().unwrap_or(1)))).sum();
-    let advance = Paise::parse(&t.get_advance()).unwrap_or(Paise::ZERO).max(Paise::ZERO);
+    let advance = match n.editing {
+        Some((_, paid)) => paid,
+        None => Paise::parse(&t.get_advance()).unwrap_or(Paise::ZERO).max(Paise::ZERO),
+    };
     t.set_total(fmt::money_short(total));
     t.set_advance_shown(fmt::money_short(advance));
     t.set_left(fmt::money_short((total - advance).max(Paise::ZERO)));
@@ -557,7 +572,8 @@ fn show_sum(ctx: &Shared, n: &NewOrder) {
 
 /// The owner's jobs to choose from, then "Add a job…" for the owner.
 fn load_kinds(ctx: &Shared, st: &St) {
-    let kinds = ctx.store.borrow().job_types().unwrap_or_default();
+    let mut kinds = ctx.store.borrow().job_types().unwrap_or_default();
+    kinds.extend(st.borrow().new.unlisted.iter().cloned());
     let mut names: Vec<String> = kinds.iter().map(|k| k.name.clone()).collect();
     if ctx.is_owner() {
         names.push("Add a job…".into());
@@ -592,6 +608,11 @@ fn blank_job(ctx: &Shared, n: &NewOrder, kind: i64) -> JobData {
 
 fn start_new(ctx: &Shared, st: &St) {
     fill_upi(ctx);
+    {
+        let n = &mut st.borrow_mut().new;
+        n.editing = None;
+        n.unlisted.clear();
+    }
     load_kinds(ctx, st);
     {
         let n = &mut st.borrow_mut().new;
@@ -604,11 +625,87 @@ fn start_new(ctx: &Shared, st: &St) {
     for set in [Tailor::set_phone, Tailor::set_name, Tailor::set_found, Tailor::set_trial, Tailor::set_advance, Tailor::set_notes, Tailor::set_error] {
         set(&t, "".into());
     }
+    t.set_editing("".into());
+    t.set_edit_done(false);
     t.set_due(display_date(today() + Duration::days(7)).into());
     t.set_own_use(false);
     t.set_advance_mode(0);
     t.set_kw_open(false);
     push_jobs(ctx, st);
+}
+
+/// A job in one line: "2 Blouse – from the indigo saree's blouse piece".
+fn job_title(pieces: i64, job: &str, description: &str) -> String {
+    let name = retail_store::tailoring::pieces_label(pieces, job);
+    if description.is_empty() { name } else { format!("{name} – {description}") }
+}
+
+/// The form filled with an order to change it.
+fn start_edit(ctx: &Shared, st: &St, id: i64) {
+    let o = match ctx.store.borrow().tailoring_order(id) {
+        Ok(o) => o,
+        Err(e) => return ctx.error(&e),
+    };
+    let s = &o.summary;
+    let listed = ctx.store.borrow().job_types().unwrap_or_default();
+    {
+        let n = &mut st.borrow_mut().new;
+        n.editing = Some((id, s.advance));
+        n.customer_id = o.customer_id;
+        n.unlisted.clear();
+        n.jobs = o
+            .jobs
+            .iter()
+            .map(|j| {
+                let known = listed.iter().chain(&n.unlisted).find(|k| k.name == j.job_type).cloned();
+                let kind = known.unwrap_or_else(|| {
+                    let k = JobType { id: -(n.unlisted.len() as i64) - 1, name: j.job_type.clone(), fields: Vec::new(), default_charge: Paise::ZERO };
+                    n.unlisted.push(k.clone());
+                    k
+                });
+                // What the owner measures, in the usual order, then what only this order has.
+                let mut taken = j.measurements.clone();
+                let mut measures: Vec<(String, String)> = kind
+                    .fields
+                    .iter()
+                    .map(|f| taken.iter().position(|(name, _)| same_name(name, f)).map(|i| taken.remove(i)).unwrap_or_else(|| (f.clone(), String::new())))
+                    .collect();
+                measures.append(&mut taken);
+                JobData {
+                    id: Some(j.id),
+                    kind: kind.id,
+                    description: j.description.clone(),
+                    fabric: j.fabric_source.clone(),
+                    charge: plain(j.charge),
+                    pieces: j.pieces.to_string(),
+                    instructions: j.instructions.clone(),
+                    measures,
+                    note: String::new(),
+                }
+            })
+            .collect();
+    }
+    load_kinds(ctx, st);
+    let ui = ctx.ui();
+    let t = ui.global::<Tailor>();
+    let done = s.status == "delivered";
+    t.set_editing(format!("{} {}", if done { "Edit measurements" } else { "Edit order" }, s.number).into());
+    t.set_edit_who([s.customer_name.as_str(), s.customer_phone.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ").into());
+    t.set_edit_done(done);
+    t.set_own_use(s.own_use);
+    t.set_trial(if s.trial_on.is_empty() { "".into() } else { fmt::date_text(&s.trial_on).into() });
+    t.set_due(fmt::date_text(&s.due_on).into());
+    t.set_notes(o.notes.clone().into());
+    t.set_error("".into());
+    t.set_kw_open(false);
+    push_jobs(ctx, st);
+    // The first measurement has the keyboard once the form is on screen.
+    let w = Rc::downgrade(ctx);
+    slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
+        if let Some(c) = w.upgrade() {
+            c.ui().global::<crate::Nav>().invoke_go("job-measure".into());
+        }
+    });
 }
 
 /// Opens the window for one of the owner's jobs, or for a new one.
@@ -675,7 +772,7 @@ fn save_kind(ctx: &Shared, st: &St) {
             if id.is_none() {
                 let mut j = blank_job(ctx, n, kind);
                 if let Some(old) = n.jobs.get_mut(job) {
-                    (j.description, j.fabric, j.pieces, j.instructions) = (old.description.clone(), old.fabric.clone(), old.pieces.clone(), old.instructions.clone());
+                    keep_typed(&mut j, old);
                     *old = j;
                 }
             } else {
@@ -687,6 +784,12 @@ fn save_kind(ctx: &Shared, st: &St) {
                         if let Some((_, v)) = j.measures.iter().find(|(n, _)| same_name(n, name) || same_name(n, &was)) {
                             *value = v.clone();
                         }
+                    }
+                    // An order's own measurements stay on it, whatever is measured from now on.
+                    if n.editing.is_some() {
+                        let gone = |name: &str| !fields.iter().any(|f| same_name(&f.was, name)) && !measures.iter().any(|(m, _)| same_name(m, name));
+                        let own: Vec<_> = j.measures.iter().filter(|(name, v)| !v.trim().is_empty() && gone(name)).cloned().collect();
+                        measures.extend(own);
                     }
                     j.measures = measures;
                     if before.is_some_and(|b| j.charge.trim() == plain(b)) {
@@ -703,6 +806,18 @@ fn save_kind(ctx: &Shared, st: &St) {
     ctx.toast("Saved. New orders use it from now on", "success");
 }
 
+/// What was typed for a job stays when it becomes another kind of job.
+fn keep_typed(now: &mut JobData, old: &JobData) {
+    now.id = old.id;
+    (now.description, now.fabric, now.pieces, now.instructions) = (old.description.clone(), old.fabric.clone(), old.pieces.clone(), old.instructions.clone());
+}
+
+/// The customer's mobile as it is saved now, for an order booked before it was corrected.
+fn phone_now(store: &retail_store::Store, o: &OrderDetail) -> String {
+    let saved = o.customer_id.and_then(|id| store.customer(id).ok()).map(|c| c.phone).filter(|p| !p.is_empty());
+    saved.unwrap_or_else(|| o.summary.customer_phone.clone())
+}
+
 /// Fills an order's page and opens it.
 fn open_order(ctx: &Shared, st: &St, id: i64) {
     fill_upi(ctx);
@@ -716,13 +831,19 @@ fn open_order(ctx: &Shared, st: &St, id: i64) {
         st.order = id;
         match ui.global::<App>().get_page().as_str() {
             "tailoring-detail" => {}
+            // Back from changing it.
+            "tailoring-new" if st.new.editing.is_some() => {}
             "customer-detail" => st.from_customer = o.customer_id,
             _ => st.from_customer = None,
         }
     }
     let open = s.is_open();
     t.set_d_customer(s.customer_name.clone().into());
-    t.set_d_phone(s.customer_phone.clone().into());
+    t.set_d_id(id as i32);
+    t.set_d_phone(phone_now(&store, &o).into());
+    // Own use is the owner's alone to change, and is for nobody else.
+    t.set_d_can_edit(s.status != "cancelled" && (!s.own_use || ctx.is_owner()));
+    t.set_d_can_rename(store.customer_change_check(Doc::Order(id)).is_ok_and(|k| k.blocked.is_none()));
     t.set_d_status(order_status_label(&s.status).into());
     t.set_d_status_code(s.status.clone().into());
     t.set_d_status_kind(status_kind(&s.status).into());
@@ -784,10 +905,7 @@ fn open_order(ctx: &Shared, st: &St, id: i64) {
         o.jobs
             .iter()
             .map(|j| JobView {
-                title: {
-                    let name = retail_store::tailoring::pieces_label(j.pieces, &j.job_type);
-                    if j.description.is_empty() { name.into() } else { format!("{name} – {}", j.description).into() }
-                },
+                title: job_title(j.pieces, &j.job_type, &j.description).into(),
                 fabric: if j.fabric_source == "shop" { "Cloth bought in our shop".into() } else { "Customer's own cloth".into() },
                 charge: if s.own_use {
                     "".into()
@@ -947,7 +1065,13 @@ pub fn wire(ctx: &Shared) {
     let s = st.clone();
     ctx.on_page("tailoring", move |c| opened(c, &s));
     let s = st.clone();
-    ctx.on_page("tailoring-new", move |c| start_new(c, &s));
+    ctx.on_page("tailoring-new", move |c| {
+        let edit = s.borrow_mut().edit.take();
+        match edit {
+            Some(id) => start_edit(c, &s, id),
+            None => start_new(c, &s),
+        }
+    });
     let ui = ctx.ui();
     let t = ui.global::<Tailor>();
     wire_lists(ctx, &st, &t);
@@ -1225,7 +1349,7 @@ fn wire_new(ctx: &Shared, st: &St, t: &Tailor) {
                 let n = &mut s.borrow_mut().new;
                 let mut fresh = blank_job(&c, n, kind);
                 if let Some(old) = n.jobs.get_mut(job as usize) {
-                    (fresh.description, fresh.fabric, fresh.pieces, fresh.instructions) = (old.description.clone(), old.fabric.clone(), old.pieces.clone(), old.instructions.clone());
+                    keep_typed(&mut fresh, old);
                     *old = fresh;
                 }
             }
@@ -1306,6 +1430,10 @@ fn wire_new(ctx: &Shared, st: &St, t: &Tailor) {
     t.on_save(move |print| {
         let ui = c.ui();
         let t = ui.global::<Tailor>();
+        let editing = s.borrow().new.editing;
+        if let Some((id, _)) = editing {
+            return save_edit(&c, &s, id, print);
+        }
         let input = match new_order(&c, &t, &s.borrow().new) {
             Ok(i) => i,
             Err(e) => return t.set_error(e.into()),
@@ -1328,21 +1456,8 @@ fn wire_new(ctx: &Shared, st: &St, t: &Tailor) {
 /// The order as it was typed, or what is wrong with it.
 fn new_order(ctx: &Shared, t: &Tailor, n: &NewOrder) -> Result<TailoringOrderInput, String> {
     let own_use = t.get_own_use();
-    let due_on = parse_optional_date(&t.get_due()).map_err(|e| e.to_string())?;
-    let trial_on = parse_optional_date(&t.get_trial()).map_err(|e| e.to_string())?;
-    let mut jobs = Vec::new();
-    for (i, j) in n.jobs.iter().enumerate() {
-        let charge = if own_use || j.charge.trim().is_empty() { Paise::ZERO } else { Paise::parse(&j.charge).map_err(|e| format!("Job {}: charge – {e}", i + 1))? };
-        jobs.push(JobInput {
-            pieces: j.pieces().ok_or_else(|| format!("Job {}: pieces must be a whole number from 1 to 99", i + 1))?,
-            job_type: n.kinds.iter().find(|k| k.id == j.kind).map(|k| k.name.clone()).unwrap_or_default(),
-            description: j.description.clone(),
-            fabric_source: if j.fabric.is_empty() { "customer".into() } else { j.fabric.clone() },
-            measurements: j.measures.clone(),
-            instructions: j.instructions.clone(),
-            charge,
-        });
-    }
+    let (due_on, trial_on) = typed_dates(t)?;
+    let jobs = typed_jobs(n, own_use)?;
     let typed = t.get_advance();
     let advance = if own_use || typed.trim().is_empty() { Paise::ZERO } else { Paise::parse(&typed).map_err(|e| format!("Advance – {e}"))? };
     let mode = MODES[t.get_advance_mode().clamp(0, 2) as usize];
@@ -1356,6 +1471,57 @@ fn new_order(ctx: &Shared, t: &Tailor, n: &NewOrder) -> Result<TailoringOrderInp
         advance: if advance.0 > 0 { vec![(mode, advance)] } else { vec![] },
         upi_id: if mode == PaymentMode::Upi { chosen_upi(ctx, t.get_upi_index()) } else { None },
     })
+}
+
+/// Ready by, and the trial.
+fn typed_dates(t: &Tailor) -> Result<(Option<Date>, Option<Date>), String> {
+    let day = |text: SharedString| parse_optional_date(&text).map_err(|e| e.to_string());
+    Ok((day(t.get_due())?, day(t.get_trial())?))
+}
+
+fn typed_jobs(n: &NewOrder, own_use: bool) -> Result<Vec<JobInput>, String> {
+    let mut jobs = Vec::new();
+    for (i, j) in n.jobs.iter().enumerate() {
+        let charge = if own_use || j.charge.trim().is_empty() { Paise::ZERO } else { Paise::parse(&j.charge).map_err(|e| format!("Job {}: charge – {e}", i + 1))? };
+        jobs.push(JobInput {
+            pieces: j.pieces().ok_or_else(|| format!("Job {}: pieces must be a whole number from 1 to 99", i + 1))?,
+            job_type: n.kinds.iter().find(|k| k.id == j.kind).map(|k| k.name.clone()).unwrap_or_default(),
+            description: j.description.clone(),
+            fabric_source: if j.fabric.is_empty() { "customer".into() } else { j.fabric.clone() },
+            measurements: j.measures.clone(),
+            instructions: j.instructions.clone(),
+            charge,
+        });
+    }
+    Ok(jobs)
+}
+
+/// Saves the order being edited and goes back to its page.
+fn save_edit(ctx: &Shared, st: &St, id: i64, print: bool) {
+    let ui = ctx.ui();
+    let t = ui.global::<Tailor>();
+    let change = (|| {
+        let (due_on, trial_on) = typed_dates(&t)?;
+        let n = &st.borrow().new;
+        let jobs = typed_jobs(n, t.get_own_use())?;
+        Ok::<_, String>(OrderChange { due_on, trial_on, notes: t.get_notes().to_string(), jobs: n.jobs.iter().map(|j| j.id).zip(jobs).collect() })
+    })();
+    let change = match change {
+        Ok(x) => x,
+        Err(e) => return t.set_error(e.into()),
+    };
+    let user = ctx.actor();
+    let saved = ctx.store.borrow_mut().update_tailoring_order(&user, id, &change);
+    match saved {
+        Ok(()) => {
+            ctx.toast("Order saved", "success");
+            open_order(ctx, st, id);
+            if print {
+                crate::print::print_slip(ctx, id);
+            }
+        }
+        Err(e) => t.set_error(e.to_string().into()),
+    }
 }
 
 /// An order's page.
@@ -1375,6 +1541,19 @@ fn wire_order(ctx: &Shared, st: &St, t: &Tailor) {
     });
 
     let (c, s) = (ctx.clone(), st.clone());
+    t.on_edit_order(move || {
+        {
+            let mut s = s.borrow_mut();
+            s.edit = Some(s.order);
+        }
+        go(&c, "tailoring-new");
+    });
+    let (c, s) = (ctx.clone(), st.clone());
+    t.on_cancel_edit(move || {
+        let id = s.borrow().order;
+        open_order(&c, &s, id);
+    });
+    let (c, s) = (ctx.clone(), st.clone());
     t.on_print_slip(move || crate::print::print_slip(&c, s.borrow().order));
     let c = ctx.clone();
     t.on_print_bill(move || crate::print::print_invoice(&c, c.ui().global::<Tailor>().get_d_bill() as i64, "thermal"));
@@ -1385,6 +1564,7 @@ fn wire_order(ctx: &Shared, st: &St, t: &Tailor) {
     t.on_message_customer(move || {
         let Ok(o) = c.store.borrow().tailoring_order(s.borrow().order) else { return };
         let shop = c.store.borrow().company().map(|x| x.name).unwrap_or_default();
+        let phone = phone_now(&c.store.borrow(), &o);
         let o = &o.summary;
         let left = o.left.format_inr();
         let text = match o.status.as_str() {
@@ -1393,7 +1573,7 @@ fn wire_order(ctx: &Shared, st: &St, t: &Tailor) {
             "delivered" if o.left.0 > 0 => format!("Namaste {}, {left} is left to pay at {shop} for your stitching order {}.", o.customer_name, o.number),
             _ => format!("Namaste {}, this is {shop} about your stitching order {}.", o.customer_name, o.number),
         };
-        let url = format!("https://wa.me/91{}?text={}", normalize_phone(&o.customer_phone), url_encode(&text));
+        let url = format!("https://wa.me/91{}?text={}", normalize_phone(&phone), url_encode(&text));
         match paths::open_external(&url) {
             Ok(()) => c.toast("Opening WhatsApp with the message ready. Check it and press send.", "success"),
             Err(e) => c.toast(format!("Could not open WhatsApp: {e}"), "danger"),

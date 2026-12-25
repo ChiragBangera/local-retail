@@ -424,8 +424,8 @@ impl Store {
         Ok(out.into_iter().map(|(_, _, e)| e).collect())
     }
 
-    /// Moves everything of `other` (bills, dues, payments, old dues, stitching orders,
-    /// measurements, reminders) to `keep`, fills `keep`'s empty details from it, and removes
+    /// Moves everything of `other` (bills, dues, payments, old dues, exchange
+    /// credit, stitching orders, measurements, reminders) to `keep`, fills `keep`'s empty details from it, and removes
     /// `other`. Owner only, and recorded.
     pub fn merge_customers(&mut self, owner: &User, keep: i64, other: i64) -> StoreResult<()> {
         require_owner(owner)?;
@@ -443,6 +443,7 @@ impl Store {
             tx.execute("UPDATE tailoring_orders SET customer_id = ?1 WHERE customer_id = ?2", params![keep, other])?;
             tx.execute("UPDATE customer_measurements SET customer_id = ?1 WHERE customer_id = ?2", params![keep, other])?;
             tx.execute("UPDATE payments SET party_id = ?1 WHERE party_type = 'customer' AND party_id = ?2", params![keep, other])?;
+            tx.execute("UPDATE store_credits SET customer_id = ?1 WHERE customer_id = ?2", params![keep, other])?;
             tx.execute("UPDATE opening_balances SET party_id = ?1 WHERE party_type = 'customer' AND party_id = ?2", params![keep, other])?;
             tx.execute("UPDATE reminders SET customer_id = ?1 WHERE customer_id = ?2", params![keep, other])?;
             tx.execute("INSERT OR IGNORE INTO offer_list_customers(list_id, customer_id) SELECT list_id, ?1 FROM offer_list_customers WHERE customer_id = ?2", params![keep, other])?;
@@ -485,6 +486,7 @@ impl Store {
                 ],
             )?;
             tx.execute("DELETE FROM customers WHERE id = ?1", [other])?;
+            crate::parties::name_open_orders(tx, keep)?;
             audit(tx, Some(owner.id), "customer.merge", "customer", Some(keep), &format!("{} {} merged into {} {}", b.name, b.phone, a.name, a.phone))
         })
     }
@@ -508,6 +510,7 @@ impl Store {
             let has_records: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sales_invoices WHERE customer_id = ?1) OR EXISTS(SELECT 1 FROM tailoring_orders WHERE customer_id = ?1)
                     OR EXISTS(SELECT 1 FROM payments WHERE party_type = 'customer' AND party_id = ?1)
+                    OR EXISTS(SELECT 1 FROM store_credits WHERE customer_id = ?1)
                     OR EXISTS(SELECT 1 FROM opening_balances WHERE party_type = 'customer' AND party_id = ?1)",
                 [id],
                 |r| r.get(0),

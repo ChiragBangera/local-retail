@@ -131,6 +131,23 @@ pub(crate) fn tidy_names(conn: &Connection) -> StoreResult<()> {
     Ok(())
 }
 
+/// Writes a customer's name and mobile, and puts them on their open stitching orders too, so
+/// a slip and a message use what is right now. Finished bills keep what they were printed with.
+pub(crate) fn rename_customer(tx: &Connection, id: i64, name: &str, phone: &str) -> StoreResult<()> {
+    tx.execute("UPDATE customers SET name = ?1, phone = ?2 WHERE id = ?3", params![name, (!phone.is_empty()).then_some(phone), id])?;
+    name_open_orders(tx, id)
+}
+
+/// A customer's open stitching orders carry their name and mobile as saved now.
+pub(crate) fn name_open_orders(tx: &Connection, id: i64) -> StoreResult<()> {
+    tx.execute(
+        "UPDATE tailoring_orders SET customer_name = c.name, customer_phone = COALESCE(c.phone, '') FROM customers c
+         WHERE c.id = ?1 AND customer_id = c.id AND status NOT IN ('delivered', 'cancelled')",
+        [id],
+    )?;
+    Ok(())
+}
+
 pub(crate) const CUSTOMER_DUES: &str = "(COALESCE((SELECT SUM(due) FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'final' AND i.tailoring_book = 0), 0)
   + COALESCE((SELECT SUM(amount) FROM opening_balances o WHERE o.party_type = 'customer' AND o.party_id = c.id), 0)
   - COALESCE((SELECT SUM(amount) FROM payments p WHERE p.party_type = 'customer' AND p.party_id = c.id AND p.doc_type = 'due_receipt'), 0))";
@@ -184,9 +201,10 @@ impl Store {
             let cid = match id {
                 Some(cid) => {
                     tx.execute(
-                        "UPDATE customers SET name = ?1, phone = ?2, state_code = ?3, gstin = ?4, address = ?5, notes = ?6 WHERE id = ?7",
-                        params![name, phone_opt, state, gstin, c.address.trim(), c.notes.trim(), cid],
+                        "UPDATE customers SET state_code = ?1, gstin = ?2, address = ?3, notes = ?4 WHERE id = ?5",
+                        params![state, gstin, c.address.trim(), c.notes.trim(), cid],
                     )?;
+                    rename_customer(tx, cid, &name, &phone)?;
                     cid
                 }
                 None => {
@@ -253,7 +271,7 @@ impl Store {
     pub fn customer_measurements(&self, customer_id: i64) -> StoreResult<Vec<(String, String, Vec<(String, String)>)>> {
         let mut st = self.conn().prepare(
             "SELECT m.job_type, m.taken_on, m.measurements FROM customer_measurements m
-             WHERE m.customer_id = ?1 AND m.id = (SELECT MAX(id) FROM customer_measurements x WHERE x.customer_id = m.customer_id AND x.job_type = m.job_type)
+             WHERE m.customer_id = ?1 AND m.id = (SELECT x.id FROM customer_measurements x WHERE x.customer_id = m.customer_id AND lower(x.job_type) = lower(m.job_type) ORDER BY x.taken_on DESC, x.id DESC LIMIT 1)
              ORDER BY m.job_type",
         )?;
         let raw: Vec<(String, String, String)> = st.query_map([customer_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;

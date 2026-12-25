@@ -333,6 +333,15 @@ Use for one product, vendor, customer, sale, purchase, return, or journal.
   one window everywhere (`CollectWindow`). The bill's copies print the box a stitching
   slip has: total, each payment with its day, and LEFT TO PAY or PAID IN FULL (NOTHING
   LEFT when goods brought back cleared it). Bills paid at once look and print as before.
+- **Change customer** stands beside the name on a bill and on a stitching order, and stays
+  when the bill itself can no longer be edited. One window everywhere
+  (`ChangeCustomerWindow`): Correct the name or mobile, It was someone else, or Walk-in
+  customer. It says in one line what goes with the change ("₹500 left to pay goes with
+  it"), needs the owner or their PIN, and offers to print again. When money stops it, it
+  says which and what to do first.
+- **Edit order** opens the order in the form it was booked with, filled in, until it is
+  handed over; after that the button is Edit measurements, and what can no longer change is
+  shown as words, not greyed boxes. The customer and the money have their own buttons.
 - Related sections use tabs or anchored headings based on depth.
 - Actions live in one consistent header/command location.
 - Audit, accounting, and technical details use progressive disclosure.
@@ -1378,6 +1387,7 @@ once a day for each customer.
 | Date | Version | Change |
 | --- | --- | --- |
 | 2026-12-25 | 0.39 | Dues on the phone, from the user ("track how much is left to come from a customer, which customer … always there in the mobile one", with a WhatsApp message straight to them): a fourth place along the bottom (§18.12), who owes with the longest unpaid first, each unpaid bill, and a reminder on WhatsApp that is recorded only when the owner says it went (§18.23). |
+| 2026-12-25 | 0.38 | Whose it is, and what was ordered, from the user (a bill or an order in the wrong name could not be put right): Change customer beside the name on bills and stitching orders, one window for both; Edit order in the booking form until it is handed over, then its measurements and notes only (§5.5). |
 | 2026-12-25 | 0.37 | Price tags, from the user (they came out faint): a Darkness choice in Settings → Printers, tried by the test sticker before it is saved, heavier small words on tags, and no second print by itself of anything that may be partly on paper (§6.3). |
 | 2026-12-25 | 0.36 | Bills paid in part, from the user: a Part paid tick on New bill in place of "Split / later", what is left in a strip under To pay, and Finish asking who pays the rest (§6.2); the bill window shows Paid and Left to pay and collects the rest on that bill, with one Collect window for the whole app and the money box on its copies (§5.5). |
 | 2026-12-23 | 0.35 | The phone app updates itself (§18.22), from the user, so that it is installed by hand only once more. |
