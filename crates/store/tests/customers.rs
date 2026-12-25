@@ -9,6 +9,7 @@ use retail_store::clock::{fmt_date, today};
 use retail_store::customers::CustomerDetails;
 use retail_store::parties::VendorInput;
 use retail_store::purchase::{PurchaseDraft, PurchaseLineDraft};
+use retail_store::returns::{Destination, ReturnRequest, Settlement};
 use retail_store::sales::{Cart, CartCustomer, CartDiscount, CartLine, Checkout, new_client_key};
 use retail_store::setup::{CompanySetup, User};
 use retail_store::tailoring::{JobInput, TailoringOrderInput};
@@ -301,6 +302,22 @@ fn stitching_birthdays_and_offers() {
 fn merging_two_records_keeps_the_dues_total() {
     let Shop { mut s, owner, cashier, kurti_m, trouser, .. } = shop();
     let (_, t1) = bill(&mut s, &cashier, customer("Asha Rao", "9876543210"), &[(kurti_m, 1)], Some(rs(500)));
+    // Something she paid for in full comes back for an exchange, and the credit still waits.
+    let (paid, t2) = bill(&mut s, &cashier, customer("Asha R", "9000000001"), &[(kurti_m, 1)], None);
+    let line = s.return_info(paid).unwrap().lines[0].line_id;
+    s.post_return(
+        &owner,
+        &ReturnRequest {
+            invoice_id: paid,
+            lines: vec![(line, Qty::ONE)],
+            reason: "Size does not fit".into(),
+            destination: Destination::Available,
+            settlement: Settlement::ExchangeCredit,
+            client_key: new_client_key(),
+            late_override: None, condition: String::new(), responsibility: String::new(), claim: String::new(),
+        },
+    )
+    .unwrap();
     let (_, _) = bill(&mut s, &cashier, customer("Asha R", "9000000001"), &[(trouser, 1)], Some(rs(1_000)));
     let keep = id_of(&s, "9876543210");
     let other = id_of(&s, "9000000001");
@@ -326,6 +343,8 @@ fn merging_two_records_keeps_the_dues_total() {
     let k = s.customer(keep).unwrap();
     assert_eq!(k.dues, dues_before);
     assert_eq!(s.account_balance(acct::RECEIVABLES).unwrap(), before);
+    assert_eq!(s.open_credits(Some(keep)).unwrap().iter().map(|c| c.left()).collect::<Vec<_>>(), [t2], "the exchange credit comes along");
+    assert_eq!(s.customer_tailoring_orders(keep).unwrap()[0].customer_phone, "9876543210", "the open order has the kept mobile");
     assert_eq!(k.dues, (t1 - rs(500)) + rs(500) + rs(200) - rs(100));
     let p = s.customer_profile(keep).unwrap();
     assert_eq!((p.phone2.as_str(), p.area.as_str(), p.birthday.as_str(), p.bills, p.stitching_orders), ("9000000001", "Gokulam", "01-03", 2, 1));
@@ -335,6 +354,17 @@ fn merging_two_records_keeps_the_dues_total() {
     assert!(merged);
     assert!(s.merge_customers(&owner, keep, keep).is_err());
     healthy(&s);
+}
+
+#[test]
+fn removing_a_customer_who_only_has_a_credit() {
+    let Shop { mut s, owner, .. } = shop();
+    let id = s.save_customer(&owner, None, &retail_store::parties::CustomerInput { name: "Suma".into(), phone: "9000000003".into(), ..Default::default() }).unwrap();
+    s.conn()
+        .execute("INSERT INTO store_credits(source, source_id, number, date, amount, customer_id, status, created_at) VALUES ('no_bill', 1, 'NB/1', '2026-12-01', 50000, ?1, 'open', '2026-12-01T10:00:00')", [id])
+        .unwrap();
+    assert!(s.remove_customer(&owner, id).unwrap(), "their details are cleared; the credit note stays");
+    assert!(s.customer_profile(id).unwrap().removed);
 }
 
 #[test]

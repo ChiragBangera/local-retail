@@ -13,6 +13,7 @@ mod bill;
 mod bill_files;
 mod budget;
 mod campaigns;
+mod change_customer;
 mod cloud;
 mod combo_plan;
 mod compare;
@@ -220,6 +221,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     count::wire(&ctx);
     tailoring::wire(&ctx);
     people::wire(&ctx);
+    change_customer::wire(&ctx);
     admin::wire(&ctx);
     gst_files::wire(&ctx);
     composition::wire(&ctx);

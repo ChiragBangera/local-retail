@@ -218,6 +218,9 @@ export global People {
     in property <bool> bd-can-return;
     callback return-bill();
     in property <[string]> bd-history;
+    // Whose bill it is can be changed (Whose), though the bill itself may not be edited.
+    in property <bool> bd-can-rename;
+    callback bd-change-customer();
     callback edit-bill();
 
     // Customers
@@ -664,7 +667,12 @@ export component BillsPage inherits Rectangle {
         dialog-width: 880px;
         close => { People.bd-open = false; }
         DialogBody {
-            Muted { text: People.bd-info; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: Theme.s2;
+                Muted { text: People.bd-info; wrap: word-wrap; vertical-alignment: center; min-width: 0px; }
+                if People.bd-can-rename && !App.is-accountant: Button { text: "Change customer"; kind: "subtle"; compact: true; has-icon: true; icon: Icons.user; clicked => { People.bd-change-customer(); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
             if People.bd-cancelled != "": Banner { kind: "warning"; text: People.bd-cancelled; }
             for h in People.bd-history: Text { text: h; font-size: Theme.fs-small; color: Theme.text-secondary; wrap: word-wrap; }
             HorizontalLayout {

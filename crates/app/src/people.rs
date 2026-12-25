@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use retail_domain::Paise;
 use retail_domain::accounting::PaymentMode;
+use retail_store::change_customer::Doc;
 use retail_store::clock::today;
 use retail_store::StoreError;
 use retail_store::parties::CustomerInput;
@@ -55,7 +56,7 @@ pub(crate) fn paid_words(b: &retail_store::sales::InvoiceSummary) -> String {
     ways.join(" + ")
 }
 
-fn refresh_bills(ctx: &Shared) {
+pub(crate) fn refresh_bills(ctx: &Shared) {
     let ui = ctx.ui();
     let p = ui.global::<People>();
     // Old program's bills are offered only once the old records are in.
@@ -262,12 +263,20 @@ fn open_bill(ctx: &Shared, id: i64) {
     let returnable = doc.status == "final" && ctx.store.borrow().return_info(id).is_ok_and(|i| i.lines.iter().any(|l| !l.is_service && l.remaining().is_positive()));
     p.set_bd_can_return(returnable);
     let edit_blocked = edit.ok().and_then(|e| e.blocked).unwrap_or_default();
+    let whose = Doc::Bill(id);
+    p.set_bd_can_rename(ctx.store.borrow().customer_change_check(whose).is_ok_and(|k| k.blocked.is_none()));
     let edits = ctx.store.borrow().bill_edits(id).unwrap_or_default();
-    p.set_bd_history(fmt::strings(edits.into_iter().map(|(_, at, by, total, why)| {
+    let fixes = ctx.store.borrow().customer_changes(whose).unwrap_or_default();
+    let mut history: Vec<(String, String)> = fixes.iter().map(|f| (f.at.clone(), crate::change_customer::history_line(f))).collect();
+    history.extend(edits.into_iter().map(|(_, at, by, total, why)| {
         let when = format!("{} {}", fmt::date_text(at.get(..10).unwrap_or("")), at.get(11..16).unwrap_or(""));
         let by = if by.is_empty() { String::new() } else { format!(" by {by}") };
-        format!("Changed on {when}{by}: it was {} before. {why}", total.format_inr())
-    })));
+        let line = format!("Changed on {when}{by}: it was {} before. {why}", total.format_inr());
+        (at, line)
+    }));
+    // Newest first.
+    history.sort_by(|a, b| b.0.cmp(&a.0));
+    p.set_bd_history(fmt::strings(history.into_iter().map(|(_, line)| line)));
     p.set_bd_view(0);
     p.set_bd_cancelled(
         doc.cancelled_at

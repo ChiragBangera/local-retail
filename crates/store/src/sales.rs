@@ -344,7 +344,7 @@ pub fn new_client_key() -> String {
 
 /// A composition shop cannot supply to another state (CGST Act section 10(2)); a business
 /// customer from another state is refused with the reason (GST Composition module, G6).
-fn check_supply(company: &Company, cart: &Cart) -> StoreResult<()> {
+pub(crate) fn check_supply(company: &Company, cart: &Cart) -> StoreResult<()> {
     if company.scheme == retail_domain::gst::GstScheme::Composition && supply_for(company, cart) == SupplyKind::InterState {
         let state = cart.customer.as_ref().map(|c| state_name(&c.state_code)).unwrap_or_default();
         return crate::invalid(format!(

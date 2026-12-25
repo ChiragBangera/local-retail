@@ -732,7 +732,7 @@ fn clear_customer_box(b: &Bill, st: &State) {
 }
 
 /// How a found customer reads in the customer bar's list.
-fn customer_choice(c: &retail_store::parties::Customer) -> String {
+pub(crate) fn customer_choice(c: &retail_store::parties::Customer) -> String {
     if c.phone.is_empty() { c.name.clone() } else { format!("{} · {}", c.name, c.phone) }
 }
 
@@ -750,7 +750,7 @@ fn chosen_customer(ctx: &Shared, st: &State, value: &str) -> Option<retail_store
 }
 
 /// What is typed in the customer bar is a mobile number, or digits scanned there.
-fn all_digits(t: &str) -> bool {
+pub(crate) fn all_digits(t: &str) -> bool {
     !t.is_empty() && t.chars().all(|ch| ch.is_ascii_digit() || matches!(ch, ' ' | '+' | '-'))
 }
 

@@ -54,6 +54,10 @@ export struct JobForm {
     instructions: string,
     measures: [Measure],
     note: string,
+    // On the owner's list now: an older order can hold a job since renamed or taken off it.
+    listed: bool,
+    // The whole job in words, for an order handed over.
+    title: string,
 }
 
 export struct JobView {
@@ -154,7 +158,12 @@ export global Tailor {
     in property <[string]> upi-choices;
     in-out property <int> upi-index: 0;
 
-    // New order
+    // New order, or one being edited: "Edit order TO/2026-27/0012", else empty. Handed over
+    // (`edit-done`), only its measurements, instructions and note change.
+    in property <string> editing;
+    in property <string> edit-who;
+    in property <bool> edit-done;
+    callback cancel-edit();
     in property <[string]> job-types;
     in-out property <string> phone;
     in-out property <string> name;
@@ -185,9 +194,14 @@ export global Tailor {
     callback save(bool);
 
     // An order's page
+    in property <int> d-id;
     in property <string> d-customer;
     in property <string> d-phone;
     in property <string> d-info;
+    in property <bool> d-can-edit;
+    in property <bool> d-can-rename;
+    callback edit-order();
+    callback change-customer();
     in property <string> d-status;
     in property <string> d-status-code;
     in property <string> d-status-kind;
@@ -705,9 +719,10 @@ component JobEditor inherits Panel {
         if Tailor.jobs.length > 1: HorizontalLayout {
             spacing: Theme.s3;
             Text { text: "Job " + (index + 1); font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
-            if index > 0: Button { text: "Remove job"; kind: "subtle"; clicked => { Tailor.remove-job(index); } }
+            if (index > 0 || Tailor.editing != "") && !Tailor.edit-done: Button { text: "Remove job"; kind: "subtle"; clicked => { Tailor.remove-job(index); } }
         }
-        HorizontalLayout {
+        if Tailor.edit-done: Text { text: job.title; font-size: Theme.fs-sub; font-weight: 600; color: Theme.text-primary; wrap: word-wrap; }
+        if !Tailor.edit-done: HorizontalLayout {
             spacing: Theme.s3;
             Select {
                 label: "What to stitch";
@@ -749,7 +764,7 @@ component JobEditor inherits Panel {
                 TextBox { text: job.charge; input-type: InputType.decimal; min-height: Theme.control; edited(t) => { Tailor.edit-job(index, "charge", t); } }
             }
         }
-        Segmented {
+        if !Tailor.edit-done: Segmented {
             label: "Whose cloth?";
             options: ["Customer's own", "Bought in our shop"];
             current: job.fabric;
@@ -762,7 +777,7 @@ component JobEditor inherits Panel {
                 FieldLabel { text: "Measurements"; vertical-alignment: center; }
                 if job.note != "": Text { text: job.note; font-size: Theme.fs-small; color: Theme.success; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }
-                if App.is-owner: Button { text: job.measures.length > 0 ? "Change what you measure…" : "Add what you measure…"; kind: "subtle"; compact: true; clicked => { Tailor.change-measures(index); } }
+                if App.is-owner && job.listed && !Tailor.edit-done: Button { text: job.measures.length > 0 ? "Change what you measure…" : "Add what you measure…"; kind: "subtle"; compact: true; clicked => { Tailor.change-measures(index); } }
             }
             if job.measures.length > 0: GridLayout {
                 spacing: Theme.s2;
@@ -780,6 +795,7 @@ component JobEditor inherits Panel {
                         text: m.value;
                         min-height: 36px * Theme.scale;
                         a11y-label: m.name;
+                        nav-name: index == 0 && mi == 0 ? "job-measure" : "";
                         edited(t) => { Tailor.edit-measure(index, mi, t); }
                     }
                 }
@@ -804,6 +820,13 @@ component BarFigure inherits VerticalLayout {
 
 export component TailoringNewPage inherits Rectangle {
     background: Theme.canvas;
+    function leave() {
+        if (Tailor.editing != "") {
+            Tailor.cancel-edit();
+        } else {
+            Tailor.back();
+        }
+    }
     VerticalLayout {
         ScrollView {
             vertical-stretch: 1;
@@ -813,10 +836,12 @@ export component TailoringNewPage inherits Rectangle {
                 alignment: start;
                 HorizontalLayout {
                     spacing: Theme.s3;
-                    IconButton { icon: Icons.arrow-left; label: "Back to tailoring"; clicked => { Tailor.back(); } }
-                    PageTitle { text: "New stitching order"; vertical-alignment: center; }
+                    IconButton { icon: Icons.arrow-left; label: Tailor.editing != "" ? "Back to the order" : "Back to tailoring"; clicked => { root.leave(); } }
+                    PageTitle { text: Tailor.editing != "" ? Tailor.editing : "New stitching order"; vertical-alignment: center; }
+                    if Tailor.editing != "": Muted { text: Tailor.edit-who; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
                 }
-                Panel {
+                if Tailor.editing == "": Panel {
                     VerticalLayout {
                         padding: Theme.s4;
                         spacing: Theme.s3;
@@ -831,7 +856,7 @@ export component TailoringNewPage inherits Rectangle {
                     }
                 }
                 for job[i] in Tailor.jobs: JobEditor { job: job; index: i; }
-                HorizontalLayout {
+                if !Tailor.edit-done: HorizontalLayout {
                     alignment: start;
                     Button { text: "Add another job"; has-icon: true; icon: Icons.plus; clicked => { Tailor.add-job(); } }
                 }
@@ -839,8 +864,8 @@ export component TailoringNewPage inherits Rectangle {
                     VerticalLayout {
                         padding: Theme.s4;
                         spacing: Theme.s3;
-                        SectionTitle { text: "Dates and advance"; }
-                        FlexboxLayout {
+                        if !Tailor.edit-done: SectionTitle { text: Tailor.editing != "" ? "Dates" : "Dates and advance"; }
+                        if !Tailor.edit-done: FlexboxLayout {
                             spacing-horizontal: Theme.s3;
                             spacing-vertical: Theme.s2;
                             DateField { label: "Trial (optional)"; text <=> Tailor.trial; width: 204px * Theme.scale; }
@@ -855,7 +880,7 @@ export component TailoringNewPage inherits Rectangle {
                                 }
                             }
                         }
-                        if !Tailor.own-use: HorizontalLayout {
+                        if !Tailor.own-use && Tailor.editing == "": HorizontalLayout {
                             spacing: Theme.s3;
                             alignment: start;
                             Field { label: "Advance paid now ₹"; input-type: InputType.decimal; text <=> Tailor.advance; width: 204px * Theme.scale; edited => { Tailor.advance-edited(); } }
@@ -879,17 +904,17 @@ export component TailoringNewPage inherits Rectangle {
                 if Tailor.error != "": Banner { kind: "danger"; title: "Please check this"; text: Tailor.error; }
                 HorizontalLayout {
                     spacing: Theme.s5;
-                    if !Tailor.own-use: BarFigure { label: "Total"; value: Tailor.total; }
-                    if !Tailor.own-use: BarFigure { label: "Advance"; value: Tailor.advance-shown; }
-                    if !Tailor.own-use: BarFigure { label: "To collect"; value: Tailor.left; strong: true; }
+                    if !Tailor.own-use && !Tailor.edit-done: BarFigure { label: "Total"; value: Tailor.total; }
+                    if !Tailor.own-use && !Tailor.edit-done: BarFigure { label: "Advance"; value: Tailor.advance-shown; }
+                    if !Tailor.own-use && !Tailor.edit-done: BarFigure { label: "To collect"; value: Tailor.left; strong: true; }
                     Rectangle { horizontal-stretch: 1; }
                     VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
                             spacing: Theme.s2;
-                            Button { text: "Cancel"; kind: "subtle"; clicked => { Tailor.back(); } }
-                            Button { text: "Save"; has-icon: true; icon: Icons.save; clicked => { Tailor.save(false); } }
-                            Button { text: "Save and print slip"; kind: "primary"; has-icon: true; icon: Icons.printer; clicked => { Tailor.save(true); } }
+                            Button { text: "Cancel"; kind: "subtle"; clicked => { root.leave(); } }
+                            Button { text: "Save"; kind: Tailor.edit-done ? "primary" : "secondary"; has-icon: true; icon: Icons.save; clicked => { Tailor.save(false); } }
+                            if !Tailor.edit-done: Button { text: "Save and print slip"; kind: "primary"; has-icon: true; icon: Icons.printer; clicked => { Tailor.save(true); } }
                         }
                     }
                 }
@@ -912,7 +937,10 @@ export component TailoringDetailPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: Theme.s2;
                     IconButton { icon: Icons.arrow-left; label: "Back"; clicked => { Tailor.back(); } }
-                    PageTitle { text: Tailor.d-customer; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+                    PageTitle { text: Tailor.d-customer; vertical-alignment: center; min-width: 0px; overflow: elide; }
+                    if Tailor.d-can-rename: VerticalLayout { alignment: center; Button { text: "Change customer"; kind: "subtle"; compact: true; has-icon: true; icon: Icons.user; clicked => { Tailor.change-customer(); } } }
+                    Rectangle { horizontal-stretch: 1; }
+                    if Tailor.d-can-edit: Button { text: Tailor.d-open ? "Edit order" : "Edit measurements"; has-icon: true; icon: Icons.pencil; clicked => { Tailor.edit-order(); } }
                     if Tailor.d-open: Button { text: "Print slip"; has-icon: true; icon: Icons.printer; clicked => { Tailor.print-slip(); } }
                     if Tailor.d-bill > 0: Button { text: "Print bill"; has-icon: true; icon: Icons.printer; clicked => { Tailor.print-bill(); } }
                     if Tailor.d-bill > 0: Button { text: "A4 / PDF"; has-icon: true; icon: Icons.file; clicked => { Tailor.pdf-bill(); } }

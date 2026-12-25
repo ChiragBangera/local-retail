@@ -14,6 +14,7 @@ pub mod campaigns;
 pub mod cancel;
 pub mod cat_budget;
 pub mod catalog;
+pub mod change_customer;
 pub mod claims;
 pub mod clock;
 pub mod closing;

@@ -1372,7 +1372,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
         // Part paid: cash below the total, ticked, asking who pays the rest, split, saved, and
         // the bill open again; "qrediting" is a bill whose QR nobody has paid yet. On Bills:
         // the list, the bill with money left, Collect, and all of it paid.
-        ("bill", "partcash" | "partpaid" | "partwho" | "partsplit" | "partdone" | "partediting" | "qrediting") | ("bills", "partlist" | "part" | "collect" | "partprinted" | "partfull" | "partfullprinted") => {
+        ("bill", "partcash" | "partpaid" | "partwho" | "partsplit" | "partdone" | "partediting" | "qrediting") | ("bills", "partlist" | "part" | "collect" | "partprinted" | "partfull" | "partfullprinted" | "whose" | "whosefind" | "whoseother" | "whosenew" | "whosewalkin" | "whosestuck" | "whosepaid" | "whoseover" | "whoselong" | "whosedone") => {
             let Some(state) = ctx.bill_state.borrow().clone() else { return };
             crate::ctx::go(ctx, "bill");
             for q in ["kurti teal", "saree red"] {
@@ -1433,6 +1433,67 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 return;
             }
             p.invoke_open_bill(id);
+            // Change customer: the name corrected, someone found, chosen, or new, a bill of a
+            // walk-in, one that cannot move, one that takes them past their limit (as staff see
+            // it), a very long name, and the bill afterwards.
+            if extra.starts_with("whose") {
+                let w = ui.global::<crate::Whose>();
+                if extra == "whosewalkin" {
+                    let walk_in = ctx.store.borrow().invoices("Walk-in", None, None, 1).unwrap_or_default();
+                    if let Some(i) = walk_in.first() {
+                        p.invoke_open_bill(i.id as i32);
+                    }
+                }
+                if extra == "whosestuck" {
+                    // All but ₹100 of what she owes, paid on her account.
+                    let owes = ctx.store.borrow().customer_by_phone("9845012345").ok().flatten();
+                    if let Some(x) = owes {
+                        p.invoke_collect(x.id as i32);
+                        p.set_collect_amount(retail_domain::Paise(x.dues.0 - 100_00).to_plain().into());
+                        p.invoke_save_collect();
+                        p.invoke_open_bill(id);
+                    }
+                }
+                if extra == "whosepaid" {
+                    p.invoke_bd_collect();
+                    p.invoke_save_collect();
+                }
+                if extra == "whoseover" {
+                    let owner = ctx.actor();
+                    let _ = ctx.store.borrow_mut().set_usual_credit_limit(&owner, Some(retail_domain::Paise::from_rupees(500)));
+                    ui.global::<crate::App>().set_is_owner(false);
+                }
+                p.invoke_bd_change_customer();
+                if extra == "whoselong" {
+                    w.set_name("Lakshmi Venkataramana Subramaniam Rao Of Gokulam Third Stage Extension Behind The Temple".into());
+                    return w.invoke_save(false);
+                }
+                if extra == "whosepaid" {
+                    // Nothing left to pay: it can be nobody's by name.
+                    return w.set_choice(2);
+                }
+                if extra != "whose" {
+                    w.set_choice(1);
+                }
+                let typed = match extra {
+                    "whosefind" => "988",
+                    "whoseother" | "whoseover" | "whosedone" => "9880011223",
+                    "whosenew" => "9876500011",
+                    _ => return,
+                };
+                w.set_find(typed.into());
+                w.invoke_find_edited(typed.into());
+                if matches!(extra, "whoseother" | "whoseover") {
+                    w.invoke_find_enter(typed.into());
+                }
+                if extra == "whosenew" {
+                    w.set_new_name("Anita Kulkarni".into());
+                }
+                if extra == "whosedone" {
+                    w.invoke_save(false);
+                }
+                return;
+            }
             if extra != "part" && extra != "partprinted" {
                 p.invoke_bd_collect();
             }
@@ -2359,7 +2420,7 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             let who = match extra {
                 "pieces" => "Suresh",
                 "ready" | "done" => "Meena",
-                "delivered" | "collect" => "Priya",
+                "delivered" | "collect" | "editdone" => "Priya",
                 "late" => "Kavya",
                 _ => "Lakshmi",
             };
@@ -2382,6 +2443,15 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                         t.invoke_save_pay();
                     }
                     "collect" => t.invoke_pay(COLLECT),
+                    // Its customer or itself being changed; "editdone" once handed over.
+                    "whose" => t.invoke_change_customer(),
+                    "edit" | "editdone" => t.invoke_edit_order(),
+                    "edited" => {
+                        t.invoke_edit_order();
+                        t.invoke_edit_measure(0, 0, "35 1/2".into());
+                        t.invoke_edit_job(0, "instructions".into(), "Boat neck, hooks at the back".into());
+                        t.invoke_save(false);
+                    }
                     "advance" => {
                         t.invoke_pay(ADVANCE);
                         t.set_pay_amount("200".into());

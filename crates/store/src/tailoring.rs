@@ -29,10 +29,25 @@ pub const STATUSES: &[(&str, &str)] = &[
     ("ready", "Ready"),
     ("delivered", "Handed over"),
     ("cancelled", "Cancelled"),
+    (CHANGED, "Changed"),
 ];
+
+/// In an order's history only, never where an order is: something about it was corrected.
+pub(crate) const CHANGED: &str = "changed";
 
 pub fn status_label(s: &str) -> &'static str {
     STATUSES.iter().find(|(k, _)| *k == s).map(|(_, l)| *l).unwrap_or("Unknown")
+}
+
+/// An order as it should be after it is edited. The customer and the money taken are changed
+/// in their own ways.
+#[derive(Debug, Clone, Default)]
+pub struct OrderChange {
+    pub due_on: Option<Date>,
+    pub trial_on: Option<Date>,
+    pub notes: String,
+    /// Each job, with its id when it is on the order already; a job left out is taken off.
+    pub jobs: Vec<(Option<i64>, JobInput)>,
 }
 
 /// Where an order is, in the words of the Tailoring lists ([`OrderList`]): to stitch, ready,
@@ -86,6 +101,13 @@ impl JobInput {
     /// The charge for all the pieces.
     pub fn line_charge(&self) -> Paise {
         Paise(self.charge.0 * self.pieces())
+    }
+}
+
+impl JobInput {
+    /// What is measured, without the boxes left empty.
+    fn measured(&self) -> Vec<(String, String)> {
+        self.measurements.iter().filter(|(_, v)| !v.trim().is_empty()).cloned().collect()
     }
 }
 
@@ -245,7 +267,7 @@ fn map_summary(r: &rusqlite::Row) -> rusqlite::Result<OrderSummary> {
     })
 }
 
-fn event(conn: &Connection, order_id: i64, status: &str, note: &str, user: &User) -> StoreResult<()> {
+pub(crate) fn event(conn: &Connection, order_id: i64, status: &str, note: &str, user: &User) -> StoreResult<()> {
     conn.execute(
         "INSERT INTO tailoring_events(order_id, status, note, at, user_id) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![order_id, status, note, now_string(), user.id],
@@ -288,6 +310,118 @@ fn post_worker_costs_for(conn: &Connection, order_id: i64, own_use: bool, user: 
     Ok(())
 }
 
+/// The rules every order's jobs keep, new or edited.
+fn check_jobs<'a>(jobs: impl Iterator<Item = &'a JobInput>) -> StoreResult<()> {
+    let mut any = false;
+    for (i, j) in jobs.enumerate() {
+        any = true;
+        if j.job_type.trim().is_empty() {
+            return invalid(format!("Job {}: choose what to stitch", i + 1));
+        }
+        if j.charge.is_negative() {
+            return invalid(format!("Job {}: the charge cannot be negative", i + 1));
+        }
+        if !(0..=99).contains(&j.pieces) {
+            return invalid(format!("Job {}: pieces must be from 1 to 99", i + 1));
+        }
+        if !matches!(j.fabric_source.as_str(), "customer" | "shop") {
+            return invalid(format!("Job {}: say whose cloth it is", i + 1));
+        }
+    }
+    if any { Ok(()) } else { invalid("Add at least one stitching job") }
+}
+
+fn insert_job(conn: &Connection, order_id: i64, line_no: i64, j: &JobInput, own_use: bool) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO tailoring_jobs(order_id, line_no, job_type, description, fabric_source, measurements, instructions, charge, pieces)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![order_id, line_no, j.job_type.trim(), j.description.trim(), j.fabric_source, serde_json::to_string(&j.measured())?, j.instructions.trim(), if own_use { 0 } else { j.charge.0 }, j.pieces()],
+    )?;
+    Ok(())
+}
+
+/// Keeps what was measured with the customer, to fill in on their next order.
+fn keep_measuring(conn: &Connection, customer_id: i64, j: &JobInput, day: &str) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO customer_measurements(customer_id, job_type, measurements, taken_on) VALUES (?1, ?2, ?3, ?4)",
+        params![customer_id, j.job_type.trim(), serde_json::to_string(&j.measured())?, day],
+    )?;
+    Ok(())
+}
+
+/// The customer's saved measuring follows the job it was taken for. Where nothing is kept of
+/// it any more it is kept again, unless they were measured for the same thing since: an old
+/// order never puts an old size over a newer one.
+fn remeasure(conn: &Connection, o: &OrderDetail, was: Option<&JobDetail>, now: &JobInput) -> StoreResult<()> {
+    let Some(customer_id) = o.customer_id else { return Ok(()) };
+    let measured = now.measured();
+    let day = &o.summary.booked_on;
+    if let Some(was) = was {
+        let taken: Vec<_> = was.measurements.iter().filter(|(_, v)| !v.trim().is_empty()).cloned().collect();
+        if taken == measured && was.job_type == now.job_type.trim() {
+            return Ok(());
+        }
+        if let Some(saved) = saved_measuring(conn, o.customer_id, (o.summary.id, was.id), &was.job_type, &taken, day)? {
+            if measured.is_empty() {
+                conn.execute("DELETE FROM customer_measurements WHERE id = ?1", [saved.id])?;
+                return Ok(());
+            }
+            // Each keeps the name it is saved under now, which the owner may have changed.
+            let mut keep: Vec<(String, String)> = Vec::new();
+            for (n, v) in measured {
+                let name = taken.iter().position(|(t, _)| *t == n).map(|i| saved.taken[i].0.clone()).unwrap_or(n);
+                match keep.iter_mut().find(|(k, _)| same_name(k, &name)) {
+                    Some(k) => k.1 = v,
+                    None => keep.push((name, v)),
+                }
+            }
+            let job = if was.job_type == now.job_type.trim() { &saved.job_type } else { now.job_type.trim() };
+            conn.execute("UPDATE customer_measurements SET job_type = ?1, measurements = ?2 WHERE id = ?3", params![job, serde_json::to_string(&keep)?, saved.id])?;
+            return Ok(());
+        }
+    }
+    let since: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM customer_measurements WHERE customer_id = ?1 AND lower(job_type) = lower(?2) AND taken_on >= ?3)
+             OR EXISTS(SELECT 1 FROM tailoring_jobs j JOIN tailoring_orders o ON o.id = j.order_id
+                       WHERE o.customer_id = ?1 AND o.id > ?4 AND lower(j.job_type) = lower(?2) AND j.measurements NOT IN ('[]', '{}'))",
+        params![customer_id, now.job_type.trim(), day, o.summary.id],
+        |r| r.get(0),
+    )?;
+    if measured.is_empty() || since { Ok(()) } else { keep_measuring(conn, customer_id, now, day) }
+}
+
+/// What is different about a job, in words for the order's history.
+fn job_changes(was: &JobDetail, now: &JobInput, own_use: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let job = now.job_type.trim();
+    if was.job_type != job {
+        out.push(format!("{} → {job}", was.job_type));
+    }
+    if was.pieces != now.pieces() {
+        out.push(format!("{job} pieces {} → {}", was.pieces, now.pieces()));
+    }
+    if !own_use && was.charge != now.charge {
+        out.push(format!("{job} charge {} → {}", was.charge.format_inr(), now.charge.format_inr()));
+    }
+    for (what, before, after) in [("description", &was.description, &now.description), ("cloth", &was.fabric_source, &now.fabric_source), ("instructions", &was.instructions, &now.instructions)] {
+        if before.trim() != after.trim() {
+            out.push(format!("{job} {what} changed"));
+        }
+    }
+    let taken = now.measured();
+    let find = |list: &[(String, String)], n: &str| list.iter().find(|(x, _)| x == n).map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+    for (n, _) in &was.measurements {
+        let (before, after) = (find(&was.measurements, n), find(&taken, n));
+        if before != after {
+            out.push(if after.is_empty() { format!("{job} {n} {before} taken off") } else { format!("{job} {n} {before} → {after}") });
+        }
+    }
+    for (n, v) in taken.iter().filter(|(n, _)| !was.measurements.iter().any(|(x, _)| x == n)) {
+        out.push(format!("{job} {n} {}", v.trim()));
+    }
+    out
+}
+
 fn record_advance(conn: &Connection, order_id: i64, customer_id: Option<i64>, number: &str, payments: &[(PaymentMode, Paise)], upi_id: Option<i64>, user: &User) -> StoreResult<Paise> {
     let mut sum = Paise::ZERO;
     let memo = format!("Advance for {number}");
@@ -321,6 +455,36 @@ fn record_advance(conn: &Connection, order_id: i64, customer_id: Option<i64>, nu
         conn.execute("UPDATE tailoring_orders SET advance = advance + ?1 WHERE id = ?2", (sum.0, order_id))?;
     }
     Ok(sum)
+}
+
+/// A customer's saved measuring, under the names the owner uses now.
+pub(crate) struct Saved {
+    pub id: i64,
+    job_type: String,
+    taken: Vec<(String, String)>,
+}
+
+/// The saved measuring an order's job wrote for its customer, if it is still as it was: under
+/// the names it was booked with, or, where the owner has renamed the job or a measurement
+/// since, by its values. Of several alike taken on one day, later jobs have the later ones.
+pub(crate) fn saved_measuring(conn: &Connection, customer: Option<i64>, (order_id, job_id): (i64, i64), job_type: &str, taken: &[(String, String)], day: &str) -> StoreResult<Option<Saved>> {
+    let read = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> StoreResult<Vec<Saved>> {
+        let mut st = conn.prepare(sql)?;
+        let rows: Vec<(i64, String, String)> = st.query_map(p, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        rows.into_iter().map(|(id, job_type, json)| Ok(Saved { id, job_type, taken: serde_json::from_str(&json)? })).collect()
+    };
+    let saved = read("SELECT id, job_type, measurements FROM customer_measurements WHERE customer_id = ?1 AND taken_on = ?2 ORDER BY id DESC", params![customer, day])?;
+    let later = read(
+        "SELECT j.id, j.job_type, j.measurements FROM tailoring_jobs j JOIN tailoring_orders o ON o.id = j.order_id
+         WHERE o.customer_id = ?1 AND o.booked_on = ?2 AND (o.id, j.id) > (?3, ?4)",
+        params![customer, day, order_id, job_id],
+    )?;
+    let listed: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM job_types WHERE lower(name) = lower(?1))", [job_type], |r| r.get(0))?;
+    let as_booked = |m: &Saved| same_name(&m.job_type, job_type) && m.taken == taken;
+    let renamed = |m: &Saved| (same_name(&m.job_type, job_type) || !listed) && m.taken.iter().map(|(_, v)| v).eq(taken.iter().map(|(_, v)| v));
+    let alike: &dyn Fn(&Saved) -> bool = if saved.iter().any(as_booked) { &as_booked } else { &renamed };
+    let after = later.iter().filter(|m| alike(m)).count();
+    Ok(saved.into_iter().filter(|m| alike(m)).nth(after))
 }
 
 /// Whether two names of a job or a measurement are the same one, whatever their capitals: an
@@ -471,9 +635,7 @@ impl Store {
 
     pub fn create_tailoring_order(&mut self, user: &User, input: &TailoringOrderInput) -> StoreResult<(i64, String)> {
         crate::people::require_allowed(self.conn(), user, crate::people::Allow::Stitching)?;
-        if input.jobs.is_empty() {
-            return invalid("Add at least one stitching job");
-        }
+        check_jobs(input.jobs.iter())?;
         if input.own_use {
             require_owner(user)?;
         }
@@ -485,20 +647,6 @@ impl Store {
         if let Some(t) = input.trial_on {
             if t < day || t > due {
                 return invalid("The trial date must be between today and the promised date");
-            }
-        }
-        for (i, j) in input.jobs.iter().enumerate() {
-            if j.job_type.trim().is_empty() {
-                return invalid(format!("Job {}: choose what to stitch", i + 1));
-            }
-            if j.charge.is_negative() {
-                return invalid(format!("Job {}: the charge cannot be negative", i + 1));
-            }
-            if !(0..=99).contains(&j.pieces) {
-                return invalid(format!("Job {}: pieces must be from 1 to 99", i + 1));
-            }
-            if !matches!(j.fabric_source.as_str(), "customer" | "shop") {
-                return invalid(format!("Job {}: say whose cloth it is", i + 1));
             }
         }
         let phone = normalize_phone(&input.customer.phone);
@@ -541,25 +689,132 @@ impl Store {
             )?;
             let order_id = tx.last_insert_rowid();
             for (i, j) in input.jobs.iter().enumerate() {
-                let m = serde_json::to_string(&j.measurements.iter().filter(|(_, v)| !v.trim().is_empty()).cloned().collect::<Vec<_>>())?;
-                tx.execute(
-                    "INSERT INTO tailoring_jobs(order_id, line_no, job_type, description, fabric_source, measurements, instructions, charge, pieces)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![order_id, i as i64 + 1, j.job_type.trim(), j.description.trim(), j.fabric_source, m, j.instructions.trim(), if input.own_use { 0 } else { j.charge.0 }, j.pieces()],
-                )?;
-                if let Some(cid) = customer_id {
-                    if j.measurements.iter().any(|(_, v)| !v.trim().is_empty()) {
-                        tx.execute(
-                            "INSERT INTO customer_measurements(customer_id, job_type, measurements, taken_on) VALUES (?1, ?2, ?3, ?4)",
-                            params![cid, j.job_type.trim(), m, fmt_date(day)],
-                        )?;
-                    }
+                insert_job(tx, order_id, i as i64 + 1, j, input.own_use)?;
+                if let Some(cid) = customer_id.filter(|_| !j.measured().is_empty()) {
+                    keep_measuring(tx, cid, j, &fmt_date(day))?;
                 }
             }
             record_advance(tx, order_id, customer_id, &number, &input.advance, input.upi_id, user)?;
             event(tx, order_id, "booked", "", user)?;
             audit(tx, Some(user.id), "tailoring.create", "tailoring_order", Some(order_id), &number)?;
             Ok((order_id, number))
+        })
+    }
+
+    /// Corrects an order. Everything on it can change until it is handed over; after that its
+    /// jobs, charges and dates are on its bill, and only what was measured, the instructions
+    /// and the notes change. What was measured is corrected for the customer too.
+    pub fn update_tailoring_order(&mut self, user: &User, order_id: i64, change: &OrderChange) -> StoreResult<()> {
+        crate::people::require_allowed(self.conn(), user, crate::people::Allow::Stitching)?;
+        let o = self.tailoring_order(order_id)?;
+        let own_use = o.summary.own_use;
+        if own_use {
+            require_owner(user)?;
+        }
+        if o.summary.status == "cancelled" {
+            return invalid("This order is cancelled, so it cannot be changed");
+        }
+        check_jobs(change.jobs.iter().map(|(_, j)| j))?;
+        let mut on_order: Vec<Option<&JobDetail>> = Vec::with_capacity(change.jobs.len());
+        for (id, _) in &change.jobs {
+            let was = match id {
+                Some(id) => Some(o.jobs.iter().find(|j| j.id == *id).ok_or_else(|| StoreError::NotFound("Job".into()))?),
+                None => None,
+            };
+            if was.is_some_and(|w| on_order.iter().flatten().any(|x| x.id == w.id)) {
+                return invalid("The same job is on the order twice");
+            }
+            on_order.push(was);
+        }
+        let gone: Vec<&JobDetail> = o.jobs.iter().filter(|j| !change.jobs.iter().any(|(id, _)| *id == Some(j.id))).collect();
+        let due = change.due_on.ok_or_else(|| StoreError::Invalid("Choose the date you promised the customer".into()))?;
+        let trial = change.trial_on.map(fmt_date).unwrap_or_default();
+        let (due_changed, trial_changed) = (fmt_date(due) != o.summary.due_on, trial != o.summary.trial_on);
+
+        if o.summary.status == "delivered" {
+            let locked = !gone.is_empty()
+                || due_changed
+                || trial_changed
+                || change.jobs.iter().zip(&on_order).any(|((_, j), was)| {
+                    was.is_none_or(|w| w.job_type != j.job_type.trim() || w.pieces != j.pieces() || (!own_use && w.charge != j.charge) || w.description != j.description.trim() || w.fabric_source != j.fabric_source)
+                });
+            if locked {
+                return invalid("This order is handed over, so only its measurements, instructions and notes can change");
+            }
+        }
+        if due_changed && due < today() {
+            return invalid("The promised date is in the past");
+        }
+        if let Some(t) = change.trial_on.filter(|_| trial_changed || due_changed) {
+            if t > due || (trial_changed && t < today()) {
+                return invalid("The trial date must be between today and the promised date");
+            }
+        }
+        // The cost agreed with a cutter or tailor is for the pieces they were given.
+        let given = |j: &JobDetail| -> Option<String> {
+            let to = [(&j.cutter, j.cutter_cost), (&j.tailor, j.tailor_cost)];
+            to.into_iter().find(|(_, cost)| cost.0 > 0).map(|(who, _)| who.as_ref().map(|w| w.1.clone()).unwrap_or_else(|| "a tailor".into()))
+        };
+        if let Some((who, j)) = gone.iter().find_map(|j| given(j).map(|w| (w, j))) {
+            return invalid(format!("{} is given to {who} at an agreed cost, so it stays on the order", j.job_type));
+        }
+        for ((_, now), was) in change.jobs.iter().zip(&on_order) {
+            if let Some((who, w)) = was.filter(|w| w.pieces != now.pieces()).and_then(|w| given(w).map(|who| (who, w))) {
+                return invalid(format!("{} is given to {who} at an agreed cost, so its pieces stay as they are", w.job_type));
+            }
+        }
+        let total: Paise = if own_use { Paise::ZERO } else { change.jobs.iter().map(|(_, j)| j.line_charge()).sum() };
+        if total < o.summary.advance {
+            return invalid(format!("{} is already paid. The charge cannot be less than that", o.summary.advance.format_inr()));
+        }
+
+        let mut words: Vec<String> = Vec::new();
+        for ((_, now), was) in change.jobs.iter().zip(&on_order) {
+            match was {
+                Some(was) => words.extend(job_changes(was, now, own_use)),
+                None => words.push(format!("{} added", pieces_label(now.pieces(), now.job_type.trim()))),
+            }
+        }
+        words.extend(gone.iter().map(|j| format!("{} taken off", pieces_label(j.pieces, &j.job_type))));
+        if due_changed {
+            words.push(format!("Promised date changed to {}", crate::clock::display_date(due)));
+        }
+        if trial_changed {
+            words.push(change.trial_on.map(|t| format!("Trial on {}", crate::clock::display_date(t))).unwrap_or_else(|| "No trial".into()));
+        }
+        if change.notes.trim() != o.notes.trim() {
+            words.push("Notes changed".into());
+        }
+        if total != o.summary.total {
+            words.push(format!("Total {} → {}", o.summary.total.format_inr(), total.format_inr()));
+        }
+        if words.is_empty() {
+            return Ok(());
+        }
+        let words = words.join(", ");
+        self.tx(|tx| {
+            for j in &gone {
+                tx.execute("DELETE FROM tailoring_jobs WHERE id = ?1", [j.id])?;
+            }
+            for (i, ((_, now), was)) in change.jobs.iter().zip(&on_order).enumerate() {
+                let line = i as i64 + 1;
+                match was {
+                    Some(was) => {
+                        tx.execute(
+                            "UPDATE tailoring_jobs SET line_no = ?1, job_type = ?2, description = ?3, fabric_source = ?4, measurements = ?5, instructions = ?6, charge = ?7, pieces = ?8 WHERE id = ?9",
+                            params![line, now.job_type.trim(), now.description.trim(), now.fabric_source, serde_json::to_string(&now.measured())?, now.instructions.trim(), if own_use { 0 } else { now.charge.0 }, now.pieces(), was.id],
+                        )?;
+                    }
+                    None => insert_job(tx, order_id, line, now, own_use)?,
+                }
+                remeasure(tx, &o, *was, now)?;
+            }
+            tx.execute(
+                "UPDATE tailoring_orders SET due_on = ?1, trial_on = ?2, notes = ?3, total = ?4 WHERE id = ?5",
+                params![fmt_date(due), change.trial_on.map(fmt_date), change.notes.trim(), total.0, order_id],
+            )?;
+            event(tx, order_id, CHANGED, &words, user)?;
+            audit(tx, Some(user.id), "tailoring.edit", "tailoring_order", Some(order_id), &format!("{} | {words}", o.summary.number))
         })
     }
 

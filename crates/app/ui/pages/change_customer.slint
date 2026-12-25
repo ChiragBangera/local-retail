@@ -1,0 +1,99 @@
+// The Change customer window, opened from a bill and from a stitching order: the name or
+// mobile typed wrong, someone else's bill, or nobody by name.
+
+import { Theme } from "../theme.slint";
+import { Button, Field, SuggestField, Suggestion, Segmented, Banner, Muted, Dialog, SectionTitle } from "../components.slint";
+import { App } from "../state.slint";
+
+export global Whose {
+    in-out property <bool> open;
+    // "Change customer on bill 000102", and who it is for now.
+    in property <string> title;
+    in property <string> now;
+    // A walk-in's: it can only turn out to be someone's.
+    in property <bool> walk-in;
+    // 0 Correct the name or mobile, 1 It was someone else, 2 Walk-in customer.
+    in property <[string]> choices;
+    in-out property <int> choice;
+    in-out property <string> name;
+    in-out property <string> phone;
+    // Someone else: found by mobile or name, or a new mobile and their name.
+    in-out property <string> find;
+    in property <[Suggestion]> matches;
+    in property <string> note;
+    in property <bool> ask-name;
+    in-out property <string> new-name;
+    // Why it cannot go to someone else, what goes with it, and whether they then owe too much.
+    in property <string> blocked;
+    in property <string> goes;
+    in property <string> over;
+    in-out property <string> error;
+    callback find-edited(string);
+    callback find-picked(string);
+    callback find-enter(string);
+    // Print it again?
+    callback save(bool);
+}
+
+export component ChangeCustomerWindow inherits Dialog {
+    property <bool> stuck: Whose.choice != 0 && Whose.blocked != "";
+    title: Whose.title;
+    // Room for the three choices in a wide font.
+    dialog-width: 640px;
+    close => { Whose.open = false; }
+    if !Whose.walk-in: Segmented {
+        label: "What is wrong?";
+        show-label: false;
+        options: Whose.choices;
+        current <=> Whose.choice;
+        changed => { Whose.error = ""; }
+    }
+    if Whose.choice == 0: HorizontalLayout {
+        spacing: Theme.s3;
+        Field { label: "Name"; text <=> Whose.name; horizontal-stretch: 1; init => { self.focus-input(); self.select-all(); } }
+        Field { label: "Mobile number"; input-type: InputType.number; text <=> Whose.phone; width: 200px * Theme.scale; }
+    }
+    if Whose.choice != 0: Muted { text: "Now: " + Whose.now; }
+    if root.stuck: Banner { kind: "warning"; text: Whose.blocked; }
+    if Whose.choice == 1 && !root.stuck: HorizontalLayout {
+        z: find.open ? 100 : 0;
+        spacing: Theme.s3;
+        find := SuggestField {
+            label: "Whose is it?";
+            placeholder: "Mobile number or name";
+            has-list: false;
+            // A search by mobile or name.
+            proper: false;
+            enter-stays: true;
+            // What the window has room for under the box.
+            list-rows: 3;
+            horizontal-stretch: 1;
+            text <=> Whose.find;
+            suggestions: Whose.matches;
+            note: Whose.note;
+            edited(t) => { Whose.find-edited(t); }
+            picked(v) => { Whose.find-picked(v); }
+            accepted(t) => { Whose.find-enter(t); }
+            init => { self.focus-input(); }
+        }
+        // A whole mobile no customer has: their name right beside it.
+        if Whose.ask-name: Field { label: "New customer's name"; nav-name: "whose-name"; text <=> Whose.new-name; horizontal-stretch: 1; }
+    }
+    if Whose.choice == 1 && !root.stuck: VerticalLayout {
+        alignment: start;
+        spacing: Theme.s1;
+        // Keeps room for the list above it.
+        min-height: 56px * Theme.scale;
+        if Whose.goes != "": Text { text: Whose.goes; font-size: Theme.fs-body; font-weight: 600; color: Theme.text-primary; wrap: word-wrap; }
+        if Whose.over != "": Text { text: Whose.over; font-size: Theme.fs-table; color: Theme.warning; wrap: word-wrap; }
+    }
+    if Whose.error != "": Banner { kind: "danger"; text: Whose.error; }
+    if !App.is-owner: Muted { text: "Needs the owner's PIN."; }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { Whose.open = false; } }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: "Save"; enabled: !root.stuck; clicked => { Whose.save(false); } }
+        Button { text: "Save and print again"; kind: "primary"; enabled: !root.stuck; clicked => { Whose.save(true); } }
+    }
+}
