@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.35 |
+| Version | 0.36 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -449,6 +449,14 @@ Behavior:
   reviewed Save for company, GST, invoice numbering, accounting, user, backup,
   and printer consequences.
 - Each printer profile has Preview, Test print, and Verify result actions.
+- A setting that changes how paper comes out is tried before it is saved: the test print uses
+  what the screen shows. Darkness of price tags (Normal, Dark, Darkest) sits on the row of Line
+  up on every sticker and shows only when tags go as label commands, where the app sets it;
+  its info icon says what to check when Darkest is still faint.
+- A document that may be partly on paper is never sent again by itself. The message says to look
+  at the paper before printing it again.
+- Small words on price tags are semibold: at their size plain strokes are one printer dot wide
+  and come out faint. The code's own line stays plain, so a 0 never reads as an 8.
 - Backup shows last successful verification and Restore is visually separated
   from ordinary settings.
 
@@ -1329,6 +1337,7 @@ app's version in small grey text at the bottom.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-25 | 0.36 | Price tags, from the user (they came out faint): a Darkness choice in Settings → Printers, tried by the test sticker before it is saved, heavier small words on tags, and no second print by itself of anything that may be partly on paper (§6.3). |
 | 2026-12-23 | 0.35 | The phone app updates itself (§18.22), from the user, so that it is installed by hand only once more. |
 | 2026-12-22 | 0.34 | The vendor bill's lines, from the user's photo of the shop's screen (the bottom edge of every box was missing, and choosing One code for all put another box under each line, "very ugly and unusable"): frames drawn over their boxes, and their code scanned in a window and shown in the Tags box (§8.1). |
 | 2026-12-22 | 0.33 | The phone app, from the user (send any bill on WhatsApp, see bills of any day and products on request, and "it should look new and modern"): one blue panel and round pieces in place of the flat bordered look (§18.2); Counter, Bills, and Products along the bottom (§18.12, §18.20); sending a bill (§18.21). On the PC the menu always shows the page that is open, a key held down presses a button once, and Enter on a saved bill prints, then starts the next (§8.6). |

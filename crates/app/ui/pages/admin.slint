@@ -329,6 +329,7 @@ export global Admin {
     // (ESC/POS) straight to it (PRD §18.2).
     in-out property <int> p-thermal-mode: 0;
     in-out property <int> p-tags-mode: 0;
+    in-out property <int> p-tags-darkness: 1;
     // With label commands: the printer looks for the gap before every sticker, instead of
     // moving the same distance each time (the user, 2026-12-19).
     in-out property <bool> p-tags-gaps: false;
@@ -1179,7 +1180,7 @@ export component SettingsPage inherits Rectangle {
                             HorizontalLayout {
                                 spacing: Theme.s2;
                                 Segmented { label: "Tags go to it"; options: ["As pages, through its driver", "As label commands (TSPL)"]; current <=> Admin.p-tags-mode; }
-                                VerticalLayout { alignment: end; padding-bottom: 4px; HelpTip { label: "Tags go to it"; text: "Change… sets the sticker's size, what it shows, and checks the scanner reads it. Choose label commands if tags come out blank or out of place through the driver; the shop's old program printed tags that way."; } }
+                                VerticalLayout { alignment: end; padding-bottom: 4px; HelpTip { label: "Tags go to it"; text: "Change… sets the sticker's size, what it shows, and checks the scanner reads it. Choose label commands if tags come out blank or out of place through the driver; the shop's old program printed tags that way. Through the driver, how dark they print is set in Windows, in the printer's own preferences."; } }
                                 Rectangle { horizontal-stretch: 1; }
                                 VerticalLayout { alignment: end; Button { text: "Print a test sticker"; has-icon: true; icon: Icons.printer; clicked => { Admin.test-print("tags"); } } }
                             }
@@ -1188,6 +1189,10 @@ export component SettingsPage inherits Rectangle {
                                 alignment: start;
                                 Check { text: "Line up on every sticker"; checked <=> Admin.p-tags-gaps; }
                                 VerticalLayout { alignment: center; HelpTip { label: "Line up on every sticker"; text: "Tick this if tags slide up or down on a long print. The printer then looks for the gap before every sticker, instead of moving the same distance each time. Print a test sticker after ticking it: a few empty ones come out first, while the printer measures the roll."; } }
+                                Rectangle { width: Theme.s3; }
+                                Text { text: "Darkness"; color: Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; accessible-role: none; }
+                                VerticalLayout { alignment: center; Segmented { label: "Darkness"; show-label: false; options: ["Normal", "Dark", "Darkest"]; current <=> Admin.p-tags-darkness; } }
+                                VerticalLayout { alignment: center; HelpTip { label: "Darkness"; text: "Choose a darker one if tags look faint; it prints a little slower. If Darkest is still faint, clean the print head and check the ribbon. If the squares of the QR code run together, choose a lighter one."; } }
                             }
                             Divider { }
 

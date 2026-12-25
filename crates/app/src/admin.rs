@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use retail_docs::tspl::Feed;
+use retail_docs::tspl::{Feed, Heat};
 use retail_domain::accounting::{AccountKind, PaymentMode};
 use retail_domain::gst::{RateSlab, pct};
 use retail_domain::numbering::financial_year;
@@ -4306,19 +4306,25 @@ fn printer_options(found: &[String], chosen: &[String]) -> Vec<String> {
 }
 
 /// How tags go to the sticker printer as the Printers page shows it, saved or not: `None`
-/// through the driver. To line up on every sticker the printer needs the design's gap down the
-/// roll; without one, says what to change.
-fn shown_tags_feed(ctx: &Shared, a: &Admin) -> Result<Option<Feed>, &'static str> {
+/// through the driver, else how it feeds and how dark it prints. To line up on every sticker the
+/// printer needs the design's gap down the roll; without one, says what to change.
+fn shown_tags_feed(ctx: &Shared, a: &Admin) -> Result<Option<(Feed, Heat)>, &'static str> {
     if a.get_p_tags_mode() != 1 {
         return Ok(None);
     }
+    let heat = crate::print::DARKNESS[shown_darkness(a)].1;
     if !a.get_p_tags_gaps() {
-        return Ok(Some(Feed::Steps));
+        return Ok(Some((Feed::Steps, heat)));
     }
     if ctx.store.borrow().tag_layout().is_ok_and(|l| l.gap_down == 0) {
         return Err("The sticker design has no gap down the roll, so the printer cannot line up on every sticker. Type the gap in Change…, or untick Line up on every sticker.");
     }
-    Ok(Some(Feed::Gaps { learn: true }))
+    Ok(Some((Feed::Gaps { learn: true }, heat)))
+}
+
+/// Which of the choices of Darkness the Printers page shows.
+fn shown_darkness(a: &Admin) -> usize {
+    (a.get_p_tags_darkness().max(0) as usize).min(crate::print::DARKNESS.len() - 1)
 }
 
 /// The printer at `i` in the menus shown; empty for the system's default.
@@ -4442,6 +4448,7 @@ pub(crate) fn refresh_settings(ctx: &Shared) {
     a.set_p_width(if store.setting("printer.thermal_width").ok().flatten().as_deref() == Some("58") { 0 } else { 1 });
     a.set_p_thermal_mode(if store.setting("printer.thermal_mode").ok().flatten().as_deref() == Some("escpos") { 1 } else { 0 });
     a.set_p_tags_mode(if store.setting("printer.tags_mode").ok().flatten().as_deref() == Some("tspl") { 1 } else { 0 });
+    a.set_p_tags_darkness(crate::print::tags_darkness(&store) as i32);
     a.set_p_tags_gaps(store.setting("printer.tags_gaps").ok().flatten().as_deref() == Some("1"));
     let me = ctx.user().map(|u| u.id);
     let first_owner = store.owner().ok().map(|o| o.id);
@@ -5133,7 +5140,8 @@ pub fn wire(ctx: &Shared) {
             store.set_setting("printer.thermal_width", if a.get_p_width() == 0 { "58" } else { "80" })?;
             store.set_setting("printer.thermal_mode", if a.get_p_thermal_mode() == 1 { "escpos" } else { "driver" })?;
             store.set_setting("printer.tags_mode", if a.get_p_tags_mode() == 1 { "tspl" } else { "driver" })?;
-            store.set_setting("printer.tags_gaps", if a.get_p_tags_gaps() { "1" } else { "0" })
+            store.set_setting("printer.tags_gaps", if a.get_p_tags_gaps() { "1" } else { "0" })?;
+            store.set_setting("printer.tags_darkness", crate::print::DARKNESS[shown_darkness(&a)].0)
         })();
         drop(store);
         match res {
@@ -5154,7 +5162,7 @@ pub fn wire(ctx: &Shared) {
             };
             settings_message(&c, "Sending a test sticker…", "info");
             return crate::tags::test_sticker(&c, &printer, feed, move |c, sent| match sent {
-                Ok(()) if matches!(feed, Some(Feed::Gaps { .. })) => settings_message(c, "Test sticker sent. A few empty ones come out first, while the printer measures the roll. Does the tag sit inside one label, and does the scanner read its code? If the printer stops with a red light, untick Line up on every sticker and switch the printer off and on.", "success"),
+                Ok(()) if matches!(feed, Some((Feed::Gaps { .. }, _))) => settings_message(c, "Test sticker sent. A few empty ones come out first, while the printer measures the roll. Does the tag sit inside one label, and does the scanner read its code? If the printer stops with a red light, untick Line up on every sticker and switch the printer off and on.", "success"),
                 Ok(()) if feed.is_some() => settings_message(c, "Test sticker sent as label commands. Does it sit inside one label, the right way up, and does the scanner read its code? If nothing came out, choose As pages, through its driver.", "success"),
                 Ok(()) => settings_message(c, "Test sticker sent. Does it sit inside one label, and does the scanner read its code? If not, open Change… to adjust the size or nudge it, or choose As label commands.", "success"),
                 Err(e) => settings_message(c, &format!("The test sticker did not print: {e}. Check the sticker printer is switched on and installed in the computer's settings."), "danger"),

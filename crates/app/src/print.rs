@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use retail_docs::tspl::Feed;
+use retail_docs::tspl::{Feed, Heat};
 use retail_docs::{AnnualSummary, InvoiceData, InvoiceLine, MoneyBox, PaidRow, Renderer, SlipData, SlipJob, TaxRow, amount_in_words};
 use retail_domain::Paise;
 use retail_domain::accounting::PaymentMode;
@@ -21,7 +21,9 @@ use crate::{Shared, paths};
 
 static RENDERER: OnceLock<Mutex<Renderer>> = OnceLock::new();
 
-/// Starts looking through the computer's fonts in the background so the first print is quick.
+/// Looks through the computer's fonts in the background, and draws a receipt and a stitching
+/// slip that go nowhere, so the first print of the day does not wait for either: fonts are only
+/// read from the disk when something is drawn with them.
 pub fn warm_up() {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::SeqCst) {
@@ -29,9 +31,39 @@ pub fn warm_up() {
     }
     std::thread::spawn(|| {
         crate::timing::mark("fonts for printing: looking");
-        let _ = RENDERER.get_or_init(|| Mutex::new(Renderer::new()));
+        let r = RENDERER.get_or_init(|| Mutex::new(Renderer::new()));
         crate::timing::mark("fonts for printing ready");
+        for doc in first_docs() {
+            // The renderer is let go between them, for a print or picture asked for meanwhile.
+            let laid = r.lock().unwrap_or_else(|p| p.into_inner()).prepare(doc.as_doc());
+            if let Ok(laid) = laid {
+                let _ = laid.escpos(72.0);
+            }
+        }
+        crate::timing::mark("a receipt and a slip drawn");
     });
+}
+
+/// What [`warm_up`] draws: every kind of text a receipt and a slip have.
+fn first_docs() -> [Doc; 2] {
+    let word = || "Local Retail".to_string();
+    let money = || MoneyBox { total: "₹1".into(), paid: vec![PaidRow { label: word(), amount: "₹1".into(), when: vec![word()] }], left: "₹1".into() };
+    let receipt = InvoiceData {
+        shop_name: word(),
+        title: word(),
+        number: "1".into(),
+        customer_name: word(),
+        lines: vec![InvoiceLine { no: "1".into(), description: word(), qty: "1".into(), price: "₹1".into(), amount: "₹1".into(), ..Default::default() }],
+        totals: vec![(word(), "₹1".into())],
+        total: "₹1".into(),
+        payments: vec!["Paid ₹1".into()],
+        footer: word(),
+        width: "80".into(),
+        ..Default::default()
+    };
+    let job = SlipJob { job_type: word(), description: word(), measurements: vec![(word(), "1".into())], charge: "₹1".into(), ..Default::default() };
+    let slip = SlipData { shop_name: word(), number: "1".into(), customer_name: word(), due: word(), jobs: vec![job], money: Some(money()), width: "80".into(), ..Default::default() };
+    [Doc::Receipt(receipt), Doc::Slip(slip)]
 }
 
 pub(crate) fn renderer() -> &'static Mutex<Renderer> {
@@ -418,7 +450,7 @@ fn output_within(cmd: &mut Command, limit: Duration) -> Option<Vec<u8>> {
 /// Sends a PDF to a printer through the operating system (`lp` on macOS and Linux; on Windows
 /// the PDF program's PrintTo, which not every PDF program has: the last resort there). Empty
 /// `printer` means the system default.
-pub fn send_to_printer(file: &Path, printer: &str, copies: u32) -> Result<(), String> {
+fn send_to_printer(file: &Path, printer: &str) -> Result<(), Trouble> {
     if paths::dry_run() {
         eprintln!("(dry run) would print {} on {}", file.display(), if printer.is_empty() { "default printer" } else { printer });
         return Ok(());
@@ -436,14 +468,18 @@ pub fn send_to_printer(file: &Path, printer: &str, copies: u32) -> Result<(), St
         if !printer.is_empty() {
             c.args(["-d", printer]);
         }
-        c.args(["-n", &copies.max(1).to_string()]);
         c.arg(file);
         c.status()
     };
+    lp_went(status)
+}
+
+/// How a printing command that only hands the document over went.
+fn lp_went(status: std::io::Result<std::process::ExitStatus>) -> Result<(), Trouble> {
     match status {
         Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("the printer command stopped with {s}")),
-        Err(e) => Err(format!("could not reach the printer: {e}")),
+        Ok(s) => Err(Trouble::before(format!("the printer command stopped with {s}"))),
+        Err(e) => Err(Trouble::before(format!("could not reach the printer: {e}"))),
     }
 }
 
@@ -457,15 +493,25 @@ fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// Runs a PowerShell script file (Windows), true when it ended well.
-fn run_powershell(script: &str, name: &str) -> Result<(), String> {
+/// Runs the picture printing script (Windows) and says how it went.
+fn run_powershell(script: &str, name: &str) -> Result<(), Trouble> {
     let file = std::env::temp_dir().join("local-retail-print").join(format!("{}.ps1", file_name(name)));
-    std::fs::write(&file, script).map_err(|e| e.to_string())?;
+    std::fs::write(&file, script).map_err(|e| Trouble::before(e.to_string()))?;
     let status = paths::quiet(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&file)).status();
     match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("the printer said no ({s})")),
-        Err(e) => Err(format!("could not reach the printer: {e}")),
+        Ok(s) => script_went(s.code()),
+        Err(e) => Err(Trouble::before(format!("could not reach the printer: {e}"))),
+    }
+}
+
+/// What the picture printing script's exit code means: 3 is its own word that no page was
+/// started, and 1 is PowerShell not running it at all. Anything else may have left something
+/// on paper.
+fn script_went(code: Option<i32>) -> Result<(), Trouble> {
+    match code {
+        Some(0) => Ok(()),
+        Some(1 | 3) => Err(Trouble::before("the printer said no".into())),
+        _ => Err(Trouble::part_way("the printer stopped".into())),
     }
 }
 
@@ -474,12 +520,12 @@ fn run_powershell(script: &str, name: &str) -> Result<(), String> {
 /// at), shrunk only if the paper is smaller.
 /// With `own_size` (bills and tags), each page is set to the picture's size, one sticker or
 /// one bill, instead of the driver's own paper, and drawn dot for dot.
-pub fn send_pictures_windows(pngs: &[Vec<u8>], printer: &str, dpi: f64, name: &str, own_size: bool) -> Result<(), String> {
+fn send_pictures_windows(pngs: &[Vec<u8>], printer: &str, dpi: f64, name: &str, own_size: bool) -> Result<(), Trouble> {
     let dir = std::env::temp_dir().join("local-retail-print");
     let mut files = Vec::new();
     for (i, png) in pngs.iter().enumerate() {
         let f = dir.join(format!("{}-{}.png", file_name(name), i + 1));
-        std::fs::write(&f, png).map_err(|e| e.to_string())?;
+        std::fs::write(&f, png).map_err(|e| Trouble::before(e.to_string()))?;
         files.push(ps_quote(&f.display().to_string()));
     }
     let script = pictures_script(&files, printer, dpi, name, own_size);
@@ -487,12 +533,14 @@ pub fn send_pictures_windows(pngs: &[Vec<u8>], printer: &str, dpi: f64, name: &s
 }
 
 /// The PowerShell that prints the page pictures `files` (already quoted) through Windows'
-/// own printing.
+/// own printing. It ends with 3 when it failed before the first page was started, and with 4
+/// after ([`script_went`]).
 fn pictures_script(files: &[String], printer: &str, dpi: f64, name: &str, own_size: bool) -> String {
     format!(
         r#"$ErrorActionPreference = 'Stop'
+$state = @{{ files = @({files}); i = 0; q = 0; dpi = {dpi}; own = ${own}; started = $false }}
+try {{
 Add-Type -AssemblyName System.Drawing
-$state = @{{ files = @({files}); i = 0; q = 0; dpi = {dpi}; own = ${own} }}
 $doc = New-Object System.Drawing.Printing.PrintDocument
 $name = {printer}
 if ($name -ne '') {{ $doc.PrinterSettings.PrinterName = $name }}
@@ -517,6 +565,7 @@ $doc.add_QueryPageSettings({{
 }}.GetNewClosure())
 $doc.add_PrintPage({{
     param($sender, $e)
+    $state.started = $true
     $img = [System.Drawing.Image]::FromFile($state.files[$state.i])
     $w = $img.Width / $state.dpi * 100
     $h = $img.Height / $state.dpi * 100
@@ -536,6 +585,10 @@ $doc.add_PrintPage({{
     $e.HasMorePages = $state.i -lt $state.files.Count
 }}.GetNewClosure())
 $doc.Print()
+}} catch {{
+    if ($state.started) {{ exit 4 }}
+    exit 3
+}}
 exit 0
 "#,
         files = files.join(", "),
@@ -549,80 +602,26 @@ exit 0
 /// Sends printer dots (ESC/POS) to a thermal printer as they are (PRD §18.2): on Windows
 /// through the printer's queue as RAW data, so its driver does not redraw them; elsewhere with
 /// `lp -o raw`. Empty `printer` means the default.
-pub fn send_raw(bytes: &[u8], printer: &str, name: &str) -> Result<(), String> {
+fn send_raw(bytes: &[u8], printer: &str, name: &str) -> Result<(), Trouble> {
     let file = std::env::temp_dir().join("local-retail-print").join(format!("{}.bin", file_name(name)));
     let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
-    std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    // The file is what `lp` sends; on Windows it is only a copy to look into.
+    let saved = std::fs::write(&file, bytes).map_err(|e| e.to_string());
     if paths::dry_run() {
+        saved.map_err(Trouble::before)?;
         eprintln!("(dry run) would send {} bytes of printer dots to {}", bytes.len(), if printer.is_empty() { "default printer" } else { printer });
         return Ok(());
     }
-    if cfg!(target_os = "windows") {
-        let script = format!(
-            r#"$ErrorActionPreference = 'Stop'
-$src = @"
-using System;
-using System.Runtime.InteropServices;
-public static class LrRaw {{
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public class DocInfo {{
-        [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
-        [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
-        [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
-    }}
-    [DllImport("winspool.drv", EntryPoint = "OpenPrinterW", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern bool OpenPrinter(string name, out IntPtr handle, IntPtr defaults);
-    [DllImport("winspool.drv", SetLastError = true)]
-    static extern bool ClosePrinter(IntPtr handle);
-    [DllImport("winspool.drv", EntryPoint = "StartDocPrinterW", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern int StartDocPrinter(IntPtr handle, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DocInfo info);
-    [DllImport("winspool.drv", SetLastError = true)]
-    static extern bool EndDocPrinter(IntPtr handle);
-    [DllImport("winspool.drv", SetLastError = true)]
-    static extern bool StartPagePrinter(IntPtr handle);
-    [DllImport("winspool.drv", SetLastError = true)]
-    static extern bool EndPagePrinter(IntPtr handle);
-    [DllImport("winspool.drv", SetLastError = true)]
-    static extern bool WritePrinter(IntPtr handle, byte[] data, int count, out int written);
-    public static int Send(string printer, byte[] data) {{
-        IntPtr h;
-        if (!OpenPrinter(printer, out h, IntPtr.Zero)) return 2;
-        try {{
-            DocInfo info = new DocInfo();
-            info.pDocName = "Local Retail";
-            info.pDataType = "RAW";
-            if (StartDocPrinter(h, 1, info) == 0) return 3;
-            try {{
-                if (!StartPagePrinter(h)) return 4;
-                int written;
-                bool ok = WritePrinter(h, data, data.Length, out written);
-                EndPagePrinter(h);
-                return ok && written == data.Length ? 0 : 5;
-            }} finally {{ EndDocPrinter(h); }}
-        }} finally {{ ClosePrinter(h); }}
-    }}
-}}
-"@
-Add-Type -TypeDefinition $src
-$name = {printer}
-if ($name -eq '') {{ Add-Type -AssemblyName System.Drawing; $name = (New-Object System.Drawing.Printing.PrinterSettings).PrinterName }}
-$bytes = [System.IO.File]::ReadAllBytes({file})
-exit [LrRaw]::Send($name, $bytes)
-"#,
-            printer = ps_quote(printer),
-            file = ps_quote(&file.display().to_string()),
-        );
-        return run_powershell(&script, &format!("{name}-raw"));
-    }
-    let mut c = Command::new("lp");
-    if !printer.is_empty() {
-        c.args(["-d", printer]);
-    }
-    c.args(["-o", "raw"]).arg(&file);
-    match c.status() {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("the printer command stopped with {s}")),
-        Err(e) => Err(format!("could not reach the printer: {e}")),
+    #[cfg(windows)]
+    return crate::winprint::send_raw(bytes, printer);
+    #[cfg(not(windows))]
+    {
+        saved.map_err(Trouble::before)?;
+        let mut c = Command::new("lp");
+        if !printer.is_empty() {
+            c.args(["-d", printer]);
+        }
+        lp_went(c.args(["-o", "raw"]).arg(&file).status())
     }
 }
 
@@ -634,11 +633,22 @@ pub fn thermal_as_dots(ctx: &Shared) -> bool {
 
 /// How price tags go to the sticker printer (Settings → Printers): as pages through its driver
 /// (`None`), or as TSPL label printer commands straight to it, as the shop's old program sent
-/// them, stepping from sticker to sticker or lined up on every one.
-pub fn tags_as_tspl(ctx: &Shared) -> Option<Feed> {
+/// them, stepping from sticker to sticker or lined up on every one, as dark as chosen.
+pub fn tags_as_tspl(ctx: &Shared) -> Option<(Feed, Heat)> {
     let store = ctx.store.borrow();
     let is = |key: &str, value: &str| store.setting(key).ok().flatten().as_deref() == Some(value);
-    is("printer.tags_mode", "tspl").then(|| if is("printer.tags_gaps", "1") { Feed::Gaps { learn: false } } else { Feed::Steps })
+    let feed = if is("printer.tags_gaps", "1") { Feed::Gaps { learn: false } } else { Feed::Steps };
+    is("printer.tags_mode", "tspl").then(|| (feed, DARKNESS[tags_darkness(&store)].1))
+}
+
+/// The choices of Darkness in Settings → Printers, in order: as saved, and what each sends.
+pub const DARKNESS: [(&str, Heat); 3] = [("normal", Heat::NORMAL), ("dark", Heat::DARK), ("darkest", Heat::DARKEST)];
+
+/// Which of [`DARKNESS`] tags print with. Dark when never chosen: the tags the printer made at
+/// the old program's darkness came out faint (the user, 2026-12-25).
+pub fn tags_darkness(store: &Store) -> usize {
+    let chosen = store.setting("printer.tags_darkness").ok().flatten();
+    DARKNESS.iter().position(|(name, _)| chosen.as_deref() == Some(*name)).unwrap_or(1)
 }
 
 /// A document for the printing thread, with its own copy of what it shows.
@@ -660,6 +670,17 @@ impl Doc {
             Doc::Note(d) => retail_docs::PrintDoc::Note(d),
         }
     }
+
+    /// What it is, for the record of print times.
+    fn kind(&self) -> &'static str {
+        match self {
+            Doc::InvoiceA4(_) => "A4 bill",
+            Doc::Receipt(_) => "receipt",
+            Doc::Slip(_) => "stitching slip",
+            Doc::Tags(_) => "tags",
+            Doc::Note(_) => "note",
+        }
+    }
 }
 
 /// A document and where it goes: the printer (empty: the system's default), the name of its
@@ -670,20 +691,51 @@ pub struct Job {
     pub printer: String,
     pub name: String,
     pub thermal: Option<(String, bool)>,
-    pub tspl: Option<Feed>,
+    pub tspl: Option<(Feed, Heat)>,
 }
 
-/// How printing went: the document's PDF, or why not with the PDF (empty when none was made).
-pub type Sent = Result<PathBuf, (PathBuf, String)>;
+/// Why a document did not print, and whether some of it may be on paper: only what was never
+/// started may be sent again another way.
+#[derive(Debug)]
+pub struct Trouble {
+    pub why: String,
+    pub started: bool,
+}
+
+impl Trouble {
+    pub fn before(why: String) -> Trouble {
+        Trouble { why, started: false }
+    }
+
+    pub fn part_way(why: String) -> Trouble {
+        Trouble { why, started: true }
+    }
+}
+
+/// A document that did not print: its PDF (empty when none could be made), and why.
+pub struct Unsent {
+    pub file: PathBuf,
+    pub trouble: Trouble,
+}
+
+impl Unsent {
+    /// Why, for a message that says what did not print.
+    pub fn why(&self) -> String {
+        if self.trouble.started { format!("{}, and part of it may be on the paper", self.trouble.why) } else { self.trouble.why.clone() }
+    }
+}
+
+/// How printing went: the document's PDF, or why not.
+pub type Sent = Result<PathBuf, Unsent>;
 
 type Work = Box<dyn FnOnce() + Send>;
 static QUEUE: OnceLock<std::sync::mpsc::Sender<Work>> = OnceLock::new();
 static PRINTING: AtomicUsize = AtomicUsize::new(0);
 
 /// Prints `job` on the printing thread, one document after another in the order asked, then
-/// runs `done` on the window's thread with how it went. Printing takes seconds on Windows
-/// (PowerShell starts, the printer is reached), and the window froze while it waited; since
-/// 2026-11-28 the window goes on working. In dry runs (the self-test, snapshots) it happens
+/// runs `done` on the window's thread with how it went. Printing can take seconds on Windows
+/// (PowerShell starts for pictures, the printer is reached), and the window froze while it
+/// waited; since 2026-11-28 the window goes on working. In dry runs (the self-test, snapshots) it happens
 /// here and now, so their checks see the result straight away.
 pub fn print_later(ctx: &Shared, job: Job, done: impl FnOnce(&Shared, Sent) + Send + 'static) {
     if paths::dry_run() {
@@ -702,7 +754,7 @@ pub fn print_later(ctx: &Shared, job: Job, done: impl FnOnce(&Shared, Sent) + Se
     PRINTING.fetch_add(1, Ordering::SeqCst);
     let work: Work = Box::new(move || {
         // A fault while drawing or sending one document does not stop the ones after it.
-        let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| send_job(&job))).unwrap_or_else(|_| Err((PathBuf::new(), "the printing stopped unexpectedly".into())));
+        let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| send_job(&job))).unwrap_or_else(|_| Err(Unsent { file: PathBuf::new(), trouble: Trouble::part_way("the printing stopped unexpectedly".into()) }));
         PRINTING.fetch_sub(1, Ordering::SeqCst);
         crate::ctx::later(move |c| done(c, sent));
     });
@@ -720,57 +772,78 @@ pub fn finish(limit: Duration) {
     }
 }
 
-/// Draws a document and sends it to its printer the best way the system and printer allow,
-/// keeping its PDF in the print folder (opened to print by hand if nothing worked): printer
-/// dots for a bill printer set to them, TSPL for tags when asked; on Windows, pictures of the
-/// pages through Windows' own printing, then the PDF program; elsewhere the PDF. Everything is
-/// drawn before anything is sent, so the renderer is free for the window while the printer
-/// is reached. Says how it went, or why not.
+/// Lays a document out once and sends it to its printer the best way the system and printer
+/// allow: printer dots for a bill printer set to them, TSPL for tags when asked; on Windows,
+/// pictures of the pages through Windows' own printing, then the PDF program, but only when
+/// nothing of the pictures was started, so nothing prints twice; elsewhere the PDF. The paper
+/// comes first: the PDF kept in the print folder (opened to print by hand if nothing worked)
+/// is made after sending, unless it is what is sent. The renderer is free again for the window
+/// as soon as the document is laid out. Says how it went, or why not.
 fn send_job(job: &Job) -> Sent {
     enum Out {
-        Raw(Vec<u8>),
+        Raw(Vec<u8>, &'static str),
         Pictures(Vec<Vec<u8>>, f64, bool),
         Pdf,
     }
     let doc = job.doc.as_doc();
     let (printer, name) = (job.printer.as_str(), job.name.as_str());
-    let (file, out) = {
-        let r = renderer().lock().unwrap_or_else(|p| p.into_inner());
-        let pdf = r.pdf(doc).map_err(|e| (PathBuf::new(), e.to_string()))?;
-        let file = temp_pdf(name);
-        std::fs::write(&file, &pdf).map_err(|e| (PathBuf::new(), format!("could not save it: {e}")))?;
-        let out = match (&job.thermal, doc, job.tspl) {
-            // Printer dots for a thermal printer set to them (72 mm line, 48 on 58 mm paper).
-            (Some((width, true)), _, _) => {
-                let mm = if width == "58" { 48.0 } else { 72.0 };
-                Out::Raw(r.escpos(doc, mm).map_err(|e| (file.clone(), e.to_string()))?)
-            }
-            // Tags as label printer commands (TSPL), as the old program sent them.
-            (_, retail_docs::PrintDoc::Tags(sheet), Some(feed)) => Out::Raw(r.tspl(sheet, feed).map_err(|e| (file.clone(), e.to_string()))?),
-            _ if cfg!(target_os = "windows") && !paths::dry_run() => {
-                // Bills and tags at the printers' own 203 dpi, pure black and white, each page
-                // the size of its picture (one sticker, one bill), so the driver neither
-                // scales, blurs, nor feeds its own page of empty stickers (2026-11-24); other
-                // pages at 300 dpi on the paper the printer has.
-                let small = job.thermal.is_some() || matches!(doc, retail_docs::PrintDoc::Tags(_));
-                let dpi = if small { 203.2 } else { 300.0 };
-                match if small { r.pngs_mono(doc, dpi) } else { r.pngs(doc, dpi) } {
-                    Ok(pages) => Out::Pictures(pages, dpi, small),
-                    Err(_) => Out::Pdf,
-                }
-            }
-            _ => Out::Pdf,
-        };
-        (file, out)
+    let began = Instant::now();
+    let nothing_made = |e: String| Unsent { file: PathBuf::new(), trouble: Trouble::before(e) };
+    let laid = renderer().lock().unwrap_or_else(|p| p.into_inner()).prepare(doc).map_err(|e| nothing_made(e.to_string()))?;
+    let file = temp_pdf(name);
+    let save_pdf = || -> Result<usize, String> {
+        let pdf = laid.pdf().map_err(|e| e.to_string())?;
+        std::fs::write(&file, &pdf).map_err(|e| format!("could not save it: {e}"))?;
+        Ok(pdf.len())
     };
-    let sent = match out {
-        Out::Raw(bytes) => send_raw(&bytes, printer, name),
-        Out::Pictures(pages, dpi, small) => send_pictures_windows(&pages, printer, dpi, name, small).or_else(|_| send_to_printer(&file, printer, 1)),
-        Out::Pdf => send_to_printer(&file, printer, 1),
+    let raw = match (&job.thermal, job.tspl) {
+        // Printer dots for a thermal printer set to them (72 mm line, 48 on 58 mm paper).
+        (Some((width, true)), _) => Some((laid.escpos(if width == "58" { 48.0 } else { 72.0 }), "printer dots")),
+        // Tags as label printer commands (TSPL), as the old program sent them.
+        (_, Some((feed, heat))) => laid.tspl(feed, heat).map(|bytes| (bytes, "label commands")),
+        _ => None,
     };
+    let out = if let Some((bytes, how)) = raw {
+        Out::Raw(bytes, how)
+    } else if cfg!(target_os = "windows") && !paths::dry_run() {
+        // Bills and tags at the printers' own 203 dpi, pure black and white, each page the
+        // size of its picture (one sticker, one bill), so the driver neither scales, blurs,
+        // nor feeds its own page of empty stickers (2026-11-24); other pages at 300 dpi on
+        // the paper the printer has.
+        let small = job.thermal.is_some() || matches!(doc, retail_docs::PrintDoc::Tags(_));
+        let dpi = if small { 203.2 } else { 300.0 };
+        if small { laid.pngs_mono(dpi) } else { laid.pngs(dpi) }.map_or(Out::Pdf, |pages| Out::Pictures(pages, dpi, small))
+    } else {
+        Out::Pdf
+    };
+    // The PDF itself is what goes: made first, and its size is the job's.
+    let pdf_first = if matches!(out, Out::Pdf) { Some(save_pdf().map_err(nothing_made)?) } else { None };
+    let (layout, sending) = (began.elapsed(), Instant::now());
+    let (sent, how, bytes, pdf_made) = match out {
+        Out::Raw(bytes, how) => (send_raw(&bytes, printer, name), how, bytes.len(), false),
+        Out::Pdf => (send_to_printer(&file, printer), "PDF", pdf_first.unwrap_or(0), true),
+        Out::Pictures(pages, dpi, small) => {
+            let size = pages.iter().map(Vec::len).sum();
+            match send_pictures_windows(&pages, printer, dpi, name, small) {
+                Err(t) if !t.started => match save_pdf() {
+                    Ok(size) => (send_to_printer(&file, printer), "PDF after pictures", size, true),
+                    Err(_) => (Err(t), "pictures", size, false),
+                },
+                sent => (sent, "pictures", size, false),
+            }
+        }
+    };
+    if sent.is_ok() {
+        crate::timing::printed(&crate::timing::Print { kind: job.doc.kind(), how, layout, sending: sending.elapsed(), pages: laid.pages(), bytes });
+    }
+    // A print that is out stays a print when its copy cannot be kept; an old copy under the
+    // same name is not left to be taken for it.
+    if !pdf_made && save_pdf().is_err() {
+        let _ = std::fs::remove_file(&file);
+    }
     match sent {
         Ok(()) => Ok(file),
-        Err(e) => Err((file, e)),
+        Err(trouble) => Err(Unsent { file, trouble }),
     }
 }
 
@@ -797,10 +870,12 @@ fn deliver(ctx: &Shared, doc: Result<Doc, String>, name: &str, printer_key: &str
     let job = Job { doc, printer: printer.clone(), name: name.to_string(), thermal, tspl };
     print_later(ctx, job, move |c, sent| match sent {
         Ok(_) => c.toast(format!("Sent the {what} to {}", if printer.is_empty() { "the default printer" } else { printer.as_str() }), "success"),
-        Err((file, e)) if file.as_os_str().is_empty() => c.toast(format!("Could not prepare the {what}: {e}"), "danger"),
-        Err((file, e)) => {
-            let _ = paths::open_external(&file.display().to_string());
-            c.toast(format!("Printing did not start ({e}). The {what} is open so you can print it from there."), "danger");
+        Err(u) if u.trouble.started => c.toast(format!("The {what} may not have printed fully ({}). Look at the paper before printing it again.", u.trouble.why), "danger"),
+        Err(u) if u.file.as_os_str().is_empty() => c.toast(format!("Could not prepare the {what}: {}", u.trouble.why), "danger"),
+        Err(u) if !u.file.is_file() => c.toast(format!("Printing did not start ({}).", u.trouble.why), "danger"),
+        Err(u) => {
+            let _ = paths::open_external(&u.file.display().to_string());
+            c.toast(format!("Printing did not start ({}). The {what} is open so you can print it from there.", u.trouble.why), "danger");
         }
     });
     true
@@ -871,7 +946,7 @@ pub fn test_page(ctx: &Shared, printer: &str, width: &str, dots: bool, done: imp
         ..Default::default()
     };
     let job = Job { doc: Doc::Receipt(d), printer: printer.to_string(), name: "printer-test".into(), thermal: Some((width.to_string(), dots)), tspl: None };
-    print_later(ctx, job, move |c, sent| done(c, sent.map(|_| ()).map_err(|(_, e)| e)));
+    print_later(ctx, job, move |c, sent| done(c, sent.map(|_| ()).map_err(|u| u.why())));
 }
 
 /// One item's price tag, before its code is drawn.
@@ -1102,6 +1177,27 @@ mod picture_tests {
         }
         assert!(tags.contains("own = $true") && tags.contains("PaperSize('Local Retail', $w, $h)") && tags.contains("NearestNeighbor") && tags.contains("dpi = 203.2"));
         assert!(a4.contains("own = $false"));
+        // It knows whether a page was started before it failed, and says which.
+        assert!(tags.find("$state.started = $true") > tags.find("add_PrintPage") && tags.contains("if ($state.started) { exit 4 }"));
         assert!(tags.contains("'Bar Code Printer T-9650 Plus'"));
+    }
+
+    /// The PDF program is only tried when no page was started, so nothing prints twice; an
+    /// ending nobody expected counts as started.
+    #[test]
+    fn only_a_print_never_started_is_sent_another_way() {
+        assert!(super::script_went(Some(0)).is_ok());
+        for (code, started) in [(Some(3), false), (Some(1), false), (Some(4), true), (Some(-1073741510), true), (None, true)] {
+            assert_eq!(super::script_went(code).unwrap_err().started, started, "{code:?}");
+        }
+    }
+
+    /// What is drawn at the start so the first print is quick can be laid out.
+    #[test]
+    fn the_first_drawings_lay_out() {
+        let r = super::renderer().lock().unwrap();
+        for (doc, pages) in super::first_docs().iter().zip([1, 2]) {
+            assert_eq!(r.prepare(doc.as_doc()).unwrap().pages(), pages, "{}", doc.kind());
+        }
     }
 }

@@ -6003,6 +6003,11 @@ fn waiting_to_print() -> Vec<(std::ffi::OsString, Option<std::time::SystemTime>)
     files
 }
 
+/// When a file was last written.
+fn written(file: &std::path::Path) -> Option<std::time::SystemTime> {
+    file.metadata().and_then(|m| m.modified()).ok()
+}
+
 /// Bills to a thermal printer as printer dots (PRD §18.2), and the short bill barcode: a
 /// receipt goes out as ESC/POS that reads back the print line wide with a cut, and the bill's
 /// scanned code finds it in Bills and in Returns.
@@ -6015,13 +6020,15 @@ fn printer_dots(c: &Shared, f: &mut Vec<String>) {
     let bin = std::env::temp_dir().join("local-retail-print").join(format!("{}-receipt.bin", inv.number.replace('/', "-")));
     let dots = std::fs::read(&bin).ok().and_then(|b| retail_docs::escpos::decode(&b));
     check(dots.as_ref().is_some_and(|(page, cut)| *cut && page.width == 384 && page.height > 200), &format!("a receipt goes to the bill printer as dots 48 mm wide, and cuts ({})", bin.display()), f);
+    let (dots_at, pdf_at) = (written(&bin), written(&bin.with_extension("pdf")));
+    check(pdf_at.is_some() && pdf_at >= dots_at, "the receipt's PDF is kept, made after its dots went", f);
     let _ = c.store.borrow_mut().set_setting("printer.thermal_mode", "driver");
     let _ = c.store.borrow_mut().set_setting("printer.thermal_width", "80");
     // Tags as label printer commands (TSPL), the way the shop's old program printed them.
     // A dry run prints here and now, so the result is in before the check.
     let result = std::sync::Arc::new(std::sync::Mutex::new(None));
     let r2 = result.clone();
-    crate::tags::test_sticker(c, "", Some(retail_docs::tspl::Feed::Steps), move |_, sent| *r2.lock().unwrap() = Some(sent));
+    crate::tags::test_sticker(c, "", Some((retail_docs::tspl::Feed::Steps, retail_docs::tspl::Heat::DARK)), move |_, sent| *r2.lock().unwrap() = Some(sent));
     let sent = result.lock().unwrap().take().unwrap_or_else(|| Err("no answer".into()));
     let bin = std::env::temp_dir().join("local-retail-print").join("sticker-test.bin");
     let job = std::fs::read(&bin).unwrap_or_default();
@@ -6088,6 +6095,25 @@ fn lined_up_stickers(c: &Shared, f: &mut Vec<String>) {
     a.invoke_save_printers();
     check(saved.is_ok() && a.get_s_message_kind() == "danger" && a.get_s_message().contains("no gap down the roll"), &format!("lining up needs the gap in the sticker design ({})", a.get_s_message()), f);
     let _ = c.store.borrow_mut().save_tag_layout(&user, &layout);
+
+    // Darkness: Dark until chosen; the test sticker tries the choice before it is saved, and
+    // every tag after it follows. It changes the heat and speed alone.
+    let dark = |job: &[u8], heat: &str| has(job, heat) && job.windows(7).filter(|w| w == b"DENSITY").count() == 1;
+    check(dark(&tags, "SPEED 3\r\nDENSITY 12\r\n"), "tags print Dark when nobody chose", f);
+    a.set_p_tags_darkness(2);
+    a.invoke_test_print("tags".into());
+    check(dark(&job("sticker-test"), "SPEED 2\r\nDENSITY 15\r\n"), "the test sticker prints as dark as the screen shows, before saving", f);
+    check(dark(&print("tags-not-saved"), "SPEED 3\r\nDENSITY 12\r\n"), "tags stay as saved until then", f);
+    a.invoke_save_printers();
+    a.set_p_tags_darkness(0);
+    go(c, "settings");
+    let darkest = print("tags-darkest");
+    check(a.get_p_tags_darkness() == 2 && dark(&darkest, "SPEED 2\r\nDENSITY 15\r\n"), "Darkest stays chosen, and tags print with it", f);
+    check(retail_docs::tspl::decode(&darkest).unwrap_or_default() == rows, "the dots are the same however dark", f);
+    a.set_p_tags_darkness(0);
+    a.invoke_save_printers();
+    check(dark(&print("tags-normal"), "SPEED 4\r\nDENSITY 10\r\n"), "Normal prints as the old program did", f);
+    a.set_p_tags_darkness(1);
 
     a.set_p_tags_gaps(false);
     a.invoke_save_printers();

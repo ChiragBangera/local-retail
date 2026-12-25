@@ -2,7 +2,7 @@
 //! only. The preview is drawn by the same template that prints; a test tag and a scan box
 //! check the printer and the scanner together.
 
-use retail_docs::tspl::Feed;
+use retail_docs::tspl::{Feed, Heat};
 use retail_domain::tags::{SIZE_PRESETS, TagCode, TagLayout, TagLines, parse_mm, show_mm};
 use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer};
 
@@ -223,7 +223,7 @@ fn save(ctx: &Shared) {
 /// A test sticker in the saved design on `printer` (empty: the system default), from the
 /// Printers panel.
 /// `done` hears how it went.
-pub fn test_sticker(ctx: &Shared, printer: &str, tspl: Option<Feed>, done: impl FnOnce(&Shared, Result<(), String>) + Send + 'static) {
+pub fn test_sticker(ctx: &Shared, printer: &str, tspl: Option<(Feed, Heat)>, done: impl FnOnce(&Shared, Result<(), String>) + Send + 'static) {
     let layout = match ctx.store.borrow().tag_layout() {
         Ok(l) => l,
         Err(e) => return done(ctx, Err(e.to_string())),
@@ -235,7 +235,7 @@ pub fn test_sticker(ctx: &Shared, printer: &str, tspl: Option<Feed>, done: impl 
     };
     let sheet = retail_docs::TagSheet::new(&layout, vec![tag; layout.across as usize]);
     let job = crate::print::Job { doc: crate::print::Doc::Tags(sheet), printer: printer.to_string(), name: "sticker-test".into(), thermal: None, tspl };
-    crate::print::print_later(ctx, job, move |c, sent| done(c, sent.map(|_| ()).map_err(|(_, e)| e)));
+    crate::print::print_later(ctx, job, move |c, sent| done(c, sent.map(|_| ()).map_err(|u| u.why())));
 }
 
 pub fn test_print(ctx: &Shared) {

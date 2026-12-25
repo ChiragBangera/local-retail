@@ -222,6 +222,9 @@ impl std::error::Error for DocError {}
 /// DejaVu Sans Mono (Bitstream Vera licence, see fonts/DejaVu-LICENSE.txt).
 static MONO: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
 
+/// How many layouts later something worked out for one is still kept (see [`Renderer::new`]).
+const KEPT_LAYOUTS: usize = 3;
+
 /// Holds the Typst engine (font scanning is done once).
 pub struct Renderer {
     engine: TypstEngine,
@@ -235,6 +238,11 @@ impl Renderer {
         let engine = TypstEngine::builder()
             .with_static_source_file_resolver([("common.typ", COMMON), ("invoice.typ", INVOICE), ("receipt.typ", RECEIPT), ("slip.typ", SLIP), ("note.typ", NOTE), ("tags.typ", TAGS), ("annual.typ", ANNUAL), ("statement.typ", STATEMENT), ("report.typ", REPORT)])
             .fonts([MONO])
+            // By default everything a layout worked out is thrown away with it. Kept for a few,
+            // a bill printed again, or after being looked at, is laid out about eight times as
+            // fast; a different bill gains nothing. Kept for more, long reports made one after
+            // another held hundreds of megabytes.
+            .comemo_evict_max_age(Some(KEPT_LAYOUTS))
             .search_fonts_with(TypstKitFontOptions::default().include_system_fonts(true))
             .build();
         Renderer { engine }
@@ -247,8 +255,7 @@ impl Renderer {
     }
 
     fn render(&self, template: &str, json: String) -> Result<Vec<u8>, DocError> {
-        let doc = self.layout(template, json)?;
-        typst_pdf::pdf(&doc, &Default::default()).map_err(|e| DocError(format!("could not make the PDF: {e:?}")))
+        pdf_of(&self.layout(template, json)?)
     }
 
     pub fn invoice_a4(&self, data: &InvoiceData) -> Result<Vec<u8>, DocError> {
@@ -263,52 +270,68 @@ impl Renderer {
         self.render("slip.typ", serde_json::to_string(data).map_err(|e| DocError(e.to_string()))?)
     }
 
+    /// Every page drawn at `px_per_mm` for showing on screen: width, height, and premultiplied
+    /// RGBA pixels (a bill seen in the app as it prints).
+    pub fn pictures(&self, doc: PrintDoc<'_>, px_per_mm: f64) -> Result<Vec<(u32, u32, Vec<u8>)>, DocError> {
+        Ok(self.prepare(doc)?.pixmaps(px_per_mm))
+    }
+
+    /// Lays a document out once, ready to be made into whatever its printer takes, and into
+    /// its PDF, without laying it out again.
+    pub fn prepare<'a>(&self, doc: PrintDoc<'a>) -> Result<Prepared<'a>, DocError> {
+        let (template, json) = doc.source()?;
+        Ok(Prepared { doc, laid: self.layout(template, json)? })
+    }
+}
+
+/// A document laid out. It needs the [`Renderer`] no more, so another can use that.
+pub struct Prepared<'a> {
+    doc: PrintDoc<'a>,
+    laid: PagedDocument,
+}
+
+impl Prepared<'_> {
+    pub fn pages(&self) -> usize {
+        self.laid.pages().len()
+    }
+
     /// Every page drawn at `px_per_mm` pixels per millimetre: width, height, and premultiplied
     /// RGBA pixels.
-    fn pixmaps(&self, template: &str, json: String, px_per_mm: f64) -> Result<Vec<(u32, u32, Vec<u8>)>, DocError> {
-        let doc = self.layout(template, json)?;
+    fn pixmaps(&self, px_per_mm: f64) -> Vec<(u32, u32, Vec<u8>)> {
         let opts = typst_render::RenderOptions { pixel_per_pt: typst::utils::Scalar::new(px_per_mm * 25.4 / 72.0), render_bleed: false };
-        Ok(doc
+        self.laid
             .pages()
             .iter()
             .map(|p| {
                 let px = typst_render::render(p, &opts);
                 (px.width(), px.height(), px.data().to_vec())
             })
-            .collect())
-    }
-
-    /// Every page drawn at `px_per_mm` for showing on screen: width, height, and premultiplied
-    /// RGBA pixels (a bill seen in the app as it prints).
-    pub fn pictures(&self, doc: PrintDoc<'_>, px_per_mm: f64) -> Result<Vec<(u32, u32, Vec<u8>)>, DocError> {
-        let (template, json) = doc.source()?;
-        self.pixmaps(template, json, px_per_mm)
+            .collect()
     }
 
     /// Every page as a PNG at `dpi` on white paper, for printing through the operating system
     /// without a PDF program (Windows).
-    pub fn pngs(&self, doc: PrintDoc<'_>, dpi: f64) -> Result<Vec<Vec<u8>>, DocError> {
-        self.pngs_as(doc, dpi, false)
+    pub fn pngs(&self, dpi: f64) -> Result<Vec<Vec<u8>>, DocError> {
+        self.pngs_as(dpi, false)
     }
 
     /// Pictures of the pages for a thermal or label printer: pure black and white, nothing
     /// grey, so the printer's driver has nothing to dither or blur (the shop's bills printed
     /// soft through the Windows driver, 2026-11-24).
-    pub fn pngs_mono(&self, doc: PrintDoc<'_>, dpi: f64) -> Result<Vec<Vec<u8>>, DocError> {
-        self.pngs_as(doc, dpi, true)
+    pub fn pngs_mono(&self, dpi: f64) -> Result<Vec<Vec<u8>>, DocError> {
+        self.pngs_as(dpi, true)
     }
 
-    fn pngs_as(&self, doc: PrintDoc<'_>, dpi: f64, mono: bool) -> Result<Vec<Vec<u8>>, DocError> {
-        let (template, json) = doc.source()?;
+    fn pngs_as(&self, dpi: f64, mono: bool) -> Result<Vec<Vec<u8>>, DocError> {
         let mut out = Vec::new();
-        for (w, h, rgba) in self.pixmaps(template, json, dpi / 25.4)? {
+        for (w, h, rgba) in self.pixmaps(dpi / 25.4) {
             // Over white: premultiplied colour plus the white showing through.
             let mut rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]].map(|c| c.saturating_add(255 - p[3]))).collect();
             if mono {
                 // Each dot black or white, by how dark it is (as the printer dots are made).
                 for px in rgb.chunks_mut(3) {
                     let lum = (px[0] as u32 * 299 + px[1] as u32 * 587 + px[2] as u32 * 114) / 1000;
-                    let v = if lum < 160 { 0 } else { 255 };
+                    let v = if lum < SMALL_TEXT_CUT { 0 } else { 255 };
                     px.copy_from_slice(&[v, v, v]);
                 }
             }
@@ -321,34 +344,45 @@ impl Renderer {
         Ok(out)
     }
 
-    /// The PDF of a document to print.
-    pub fn pdf(&self, doc: PrintDoc<'_>) -> Result<Vec<u8>, DocError> {
-        let (template, json) = doc.source()?;
-        self.render(template, json)
+    /// The PDF of the document.
+    pub fn pdf(&self) -> Result<Vec<u8>, DocError> {
+        pdf_of(&self.laid)
     }
 
     /// A bill or slip for a thermal printer as ESC/POS printer dots (see [`escpos`]):
     /// `width_mm` is the printer's print line (72 or 48 mm).
-    pub fn escpos(&self, doc: PrintDoc<'_>, width_mm: f64) -> Result<Vec<u8>, DocError> {
-        let (template, json) = doc.source()?;
+    pub fn escpos(&self, width_mm: f64) -> Vec<u8> {
         let dots = (width_mm * escpos::DOTS_PER_MM).round() as u32;
-        let pages: Vec<escpos::Bitmap> = self.pixmaps(template, json, escpos::DOTS_PER_MM)?.iter().map(|(w, h, rgba)| escpos::Bitmap::from_rgba(*w, *h, rgba, dots)).collect();
+        let pages: Vec<escpos::Bitmap> = self.pixmaps(escpos::DOTS_PER_MM).iter().map(|(w, h, rgba)| escpos::Bitmap::from_rgba(*w, *h, rgba, dots, escpos::MIDDLE_GREY)).collect();
         // A stitching slip's copies (customer's, tailor's) are cut apart: a cut after each.
-        if matches!(doc, PrintDoc::Slip(_)) {
-            return Ok(pages.iter().flat_map(|p| escpos::job(std::slice::from_ref(p), true)).collect());
+        if matches!(self.doc, PrintDoc::Slip(_)) {
+            return pages.iter().flat_map(|p| escpos::job(std::slice::from_ref(p), true)).collect();
         }
-        Ok(escpos::job(&pages, true))
+        escpos::job(&pages, true)
     }
 
     /// Price tags for a label printer as TSPL commands (see [`tspl`]), one bitmap per row of
-    /// labels at 8 dots per millimetre.
-    pub fn tspl(&self, sheet: &TagSheet, feed: tspl::Feed) -> Result<Vec<u8>, DocError> {
-        let (template, json) = PrintDoc::Tags(sheet).source()?;
+    /// labels at 8 dots per millimetre. `None` for anything but tags.
+    pub fn tspl(&self, feed: tspl::Feed, heat: tspl::Heat) -> Option<Vec<u8>> {
+        let PrintDoc::Tags(sheet) = self.doc else { return None };
         let across = sheet.across.max(1) as f64;
         let width_mm = sheet.width_mm * across + sheet.gap_mm * (across - 1.0);
-        let rows: Vec<escpos::Bitmap> = self.pixmaps(template, json, escpos::DOTS_PER_MM)?.iter().map(|(w, h, rgba)| escpos::Bitmap::from_rgba(*w, *h, rgba, w.div_ceil(8) * 8)).collect();
-        Ok(tspl::job(&rows, width_mm, sheet.height_mm, sheet.gap_down_mm, feed))
+        let rows: Vec<escpos::Bitmap> = self
+            .pixmaps(escpos::DOTS_PER_MM)
+            .iter()
+            .map(|(w, h, rgba)| escpos::Bitmap::from_rgba(*w, *h, rgba, w.div_ceil(8) * 8, SMALL_TEXT_CUT))
+            .collect();
+        Some(tspl::job(&rows, width_mm, sheet.height_mm, sheet.gap_down_mm, feed, heat))
     }
+}
+
+/// Small text on tags, and anything through a printer's driver, keeps dots a little lighter
+/// than middle grey too: its strokes are one or two dots wide, and break up otherwise. QR
+/// codes and bars are drawn without greys, so this never makes them fatter.
+const SMALL_TEXT_CUT: u32 = 160;
+
+fn pdf_of(laid: &PagedDocument) -> Result<Vec<u8>, DocError> {
+    typst_pdf::pdf(laid, &Default::default()).map_err(|e| DocError(format!("could not make the PDF: {e:?}")))
 }
 
 /// A document to print as a PDF, pictures, or printer dots.
@@ -895,10 +929,10 @@ mod tests {
             width: "80".into(),
             ..Default::default()
         };
-        let a4 = r.pngs(PrintDoc::InvoiceA4(&bill), 100.0).unwrap();
-        let r80 = r.pngs(PrintDoc::Receipt(&bill), 203.2).unwrap();
+        let a4 = r.prepare(PrintDoc::InvoiceA4(&bill)).unwrap().pngs(100.0).unwrap();
+        let r80 = r.prepare(PrintDoc::Receipt(&bill)).unwrap().pngs(203.2).unwrap();
         let b58 = InvoiceData { width: "58".into(), ..bill.clone() };
-        let r58 = r.pngs(PrintDoc::Receipt(&b58), 203.2).unwrap();
+        let r58 = r.prepare(PrintDoc::Receipt(&b58)).unwrap().pngs(203.2).unwrap();
         assert!(a4[0].starts_with(b"\x89PNG") && r80[0].starts_with(b"\x89PNG") && r58[0].starts_with(b"\x89PNG"));
         if let Ok(dir) = std::env::var("DOCS_SAMPLE_DIR") {
             std::fs::write(format!("{dir}/composition-a4.png"), &a4[0]).unwrap();
@@ -1000,7 +1034,7 @@ mod tests {
         if let Ok(dir) = std::env::var("DOCS_SAMPLE_DIR") {
             let narrow = InvoiceData { width: "58".into(), ..bill.clone() };
             for (name, doc, dpi) in [("stitching-a4", PrintDoc::InvoiceA4(&bill), 100.0), ("stitching-80", PrintDoc::Receipt(&bill), 203.2), ("stitching-58", PrintDoc::Receipt(&narrow), 203.2), ("stitching-paid", PrintDoc::Receipt(&full), 203.2)] {
-                std::fs::write(format!("{dir}/{name}.png"), &r.pngs(doc, dpi).unwrap()[0]).unwrap();
+                std::fs::write(format!("{dir}/{name}.png"), &r.prepare(doc).unwrap().pngs(dpi).unwrap()[0]).unwrap();
             }
         }
     }
@@ -1058,17 +1092,173 @@ mod tests {
         assert!(pages(&none).iter().all(|c| c.contains("No advance paid") && c.contains("₹12,500")));
         assert!(pages(&full).iter().all(|c| c.contains("PAID IN FULL") && !c.contains("TO COLLECT") && !c.contains("LEFT TO PAY")));
         assert!(pages(&free).iter().all(|c| !c.contains("Total") && !c.contains("PAID")), "nothing about money on work that is not charged");
-        let job = r.escpos(PrintDoc::Slip(&slip), 72.0).unwrap();
+        let job = r.prepare(PrintDoc::Slip(&slip)).unwrap().escpos(72.0);
         assert_eq!(job.windows(2).filter(|w| w == &[0x1D, 0x56]).count(), 2, "a cut after each copy");
         if let Ok(dir) = std::env::var("DOCS_SAMPLE_DIR") {
             let narrow = SlipData { width: "58".into(), ..slip.clone() };
             let narrow_none = SlipData { width: "58".into(), ..none.clone() };
             for (name, d) in [("slip", &slip), ("slip-none", &none), ("slip-full", &full), ("slip-free", &free), ("slip-58", &narrow), ("slip-none-58", &narrow_none)] {
-                for (i, png) in r.pngs(PrintDoc::Slip(d), 203.2).unwrap().iter().enumerate() {
+                for (i, png) in r.prepare(PrintDoc::Slip(d)).unwrap().pngs(203.2).unwrap().iter().enumerate() {
                     std::fs::write(format!("{dir}/{name}-{}.png", ["customer", "tailor"][i]), png).unwrap();
                 }
             }
         }
+    }
+
+    use typst::layout::{Abs, Frame, FrameItem, Point, Transform};
+
+    /// A part of a page, in dots: from the first corner up to, not including, the second.
+    struct Area {
+        from: (u32, u32),
+        to: (u32, u32),
+    }
+
+    impl Area {
+        fn holds(&self, x: u32, y: u32) -> bool {
+            (self.from.0..self.to.0).contains(&x) && (self.from.1..self.to.1).contains(&y)
+        }
+    }
+
+    /// Where the QR codes and bars are on a page of tags drawn at `px_per_mm`: the pictures and
+    /// shapes in it, everything else there being words.
+    fn code_areas(page: &Frame, px_per_mm: f64) -> Vec<Area> {
+        fn walk(frame: &Frame, at: Transform, dots: f64, out: &mut Vec<Area>) {
+            for (pos, item) in frame.items() {
+                let here = at.pre_concat(Transform::translate(pos.x, pos.y));
+                let size = match item {
+                    FrameItem::Group(g) => {
+                        walk(&g.frame, here.pre_concat(g.transform), dots, out);
+                        continue;
+                    }
+                    FrameItem::Image(_, size, _) => *size,
+                    FrameItem::Shape(shape, _) => shape.geometry.bbox(None).size(),
+                    _ => continue,
+                };
+                // Tags are only ever moved or turned half round, so two corners are enough.
+                let (a, b) = (Point::zero().transform(here), size.to_point().transform(here));
+                let from = |p: Abs, q: Abs| (p.min(q).to_mm() * dots).floor().max(0.0) as u32;
+                let to = |p: Abs, q: Abs| (p.max(q).to_mm() * dots).ceil().max(0.0) as u32;
+                out.push(Area { from: (from(a.x, b.x), from(a.y, b.y)), to: (to(a.x, b.x), to(a.y, b.y)) });
+            }
+        }
+        let mut out = Vec::new();
+        walk(page, Transform::identity(), px_per_mm, &mut out);
+        out
+    }
+
+    /// The tags the label printer prints, at the shop's own size: a QR code, and a barcode with
+    /// two of them side by side and upside down.
+    fn printed_tags() -> Vec<TagSheet> {
+        use retail_domain::tags::{TagCode, TagLayout, TagLines};
+        let tag = Tag { shop_name: "Demo Silks".into(), brand: "Biba".into(), name: "Cotton Kurti".into(), detail: "M · Teal".into(), price: "₹949".into(), mrp: "MRP ₹1,199".into(), extra: "Menswear · Cotton".into(), code: "200000000017".into(), ..Default::default() };
+        let qr = TagLayout { lines: TagLines { mrp: true, ..Default::default() }, ..Default::default() };
+        let bars = TagLayout { code: TagCode::Barcode, across: 2, gap: 30, upside_down: true, ..qr };
+        [qr, bars].iter().map(|l| TagSheet::new(l, vec![tag.clone().with_code(l).unwrap(); l.across as usize])).collect()
+    }
+
+    fn is_black(b: &escpos::Bitmap, x: u32, y: u32) -> bool {
+        b.bits[(y * b.width / 8 + x / 8) as usize] & (0x80 >> (x % 8)) != 0
+    }
+
+    /// The heaviest words on a page (400 is plain, 700 bold), as the fonts this computer has
+    /// give them.
+    fn heaviest(frame: &Frame) -> u16 {
+        let of = |item: &FrameItem| match item {
+            FrameItem::Group(g) => heaviest(&g.frame),
+            FrameItem::Text(t) => t.font.info().variant.weight.to_number(),
+            _ => 0,
+        };
+        frame.items().map(|(_, item)| of(item)).max().unwrap_or(0)
+    }
+
+    /// The small words on a tag came out faint (the user, 2026-12-25): strokes one dot wide
+    /// break up on paper. In plain letters they are up to one dot in eleven, in heavier ones about
+    /// one in a hundred. The code's own line is left out: it is kept fine so its digits stay
+    /// clear.
+    #[test]
+    fn the_small_words_on_a_tag_are_solid() {
+        let r = Renderer::new();
+        for mut sheet in printed_tags() {
+            sheet.show.code = false;
+            let tags = r.prepare(PrintDoc::Tags(&sheet)).unwrap();
+            let page = &tags.laid.pages()[0].frame;
+            // The name and price are bold, so a computer whose fonts have no bold (some build
+            // servers) shows it there, and has nothing heavier for the small words either.
+            if heaviest(page) < 600 {
+                eprintln!("no heavier font on this computer, nothing to check");
+                return;
+            }
+            let dots = tspl::decode(&tags.tspl(tspl::Feed::Steps, tspl::Heat::DARK).unwrap()).unwrap().remove(0);
+            let codes = code_areas(page, escpos::DOTS_PER_MM);
+            let words = |x: u32, y: u32| is_black(&dots, x, y) && !codes.iter().any(|a| a.holds(x, y));
+            // A dot alone from left to right and from top to bottom is a stroke's thin spot.
+            let (mut black, mut thin) = (0, 0);
+            for y in 1..dots.height - 1 {
+                for x in 1..dots.width - 1 {
+                    if words(x, y) {
+                        black += 1;
+                        let alone_across = !words(x - 1, y) && !words(x + 1, y);
+                        let alone_down = !words(x, y - 1) && !words(x, y + 1);
+                        thin += (alone_across || alone_down) as u32;
+                    }
+                }
+            }
+            assert!(black > 1_500 && thin * 100 < black * 5, "{thin} of {black} dots are one-dot strokes");
+        }
+    }
+
+    /// QR codes and bars are drawn in black and white alone, whatever their size and place, so
+    /// where the cut between black and white is for the words never makes them fatter.
+    #[test]
+    fn darker_words_leave_the_codes_alone() {
+        use retail_domain::tags::TagLayout;
+        let r = Renderer::new();
+        let greys = |rgba: &[u8], w: u32, x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            let dark = rgba[i] as u32 + 255 - rgba[i + 3] as u32;
+            (3..253).contains(&dark)
+        };
+        for sheet in printed_tags() {
+            for (nudge, qr) in [(0, 180), (-10, 180), (3, 137), (7, 159)] {
+                let layout = TagLayout { qr, nudge_y: nudge, ..Default::default() };
+                let sheet = TagSheet { qr_mm: if sheet.qr_mm > 0.0 { layout.qr as f64 / 10.0 } else { 0.0 }, nudge_y_mm: nudge as f64 / 10.0, nudge_x_mm: nudge as f64 / 10.0, ..sheet.clone() };
+                let tags = r.prepare(PrintDoc::Tags(&sheet)).unwrap();
+                for px_per_mm in [escpos::DOTS_PER_MM, 203.2 / 25.4] {
+                    let (w, h, rgba) = tags.pixmaps(px_per_mm).remove(0);
+                    let codes = code_areas(&tags.laid.pages()[0].frame, px_per_mm);
+                    let (mut in_codes, mut in_words) = (0, 0);
+                    for y in 0..h {
+                        for x in 0..w {
+                            let grey = greys(&rgba, w, x, y);
+                            if codes.iter().any(|a| a.holds(x, y)) {
+                                in_codes += 1;
+                                assert!(!grey, "grey in the code at {x},{y}, QR {qr}, moved {nudge}");
+                            } else {
+                                in_words += grey as u32;
+                            }
+                        }
+                    }
+                    // A QR code's whole square; half of each barcode's 47.8 by 6.7 mm.
+                    let side = ((sheet.qr_mm * 8.0) as u32).saturating_sub(2);
+                    assert!(in_codes >= if sheet.qr_mm > 0.0 { side * side } else { 2 * 150 * 53 }, "{in_codes} dots of codes found");
+                    assert!(in_words > 200, "the words do have greys ({in_words})");
+                }
+            }
+        }
+    }
+
+    /// One layout gives everything a print needs, and only tags go as label commands.
+    #[test]
+    fn a_document_is_laid_out_once_for_paper_and_pdf() {
+        let r = Renderer::new();
+        let slip = SlipData { shop_name: "Demo Tailors".into(), number: "TO/2026-27/0001".into(), width: "80".into(), ..Default::default() };
+        let laid = r.prepare(PrintDoc::Slip(&slip)).unwrap();
+        // Whatever the renderer does next, the document is still whole.
+        r.prepare(PrintDoc::Tags(&printed_tags()[0])).unwrap();
+        assert_eq!(laid.pages(), 2);
+        assert_eq!(laid.escpos(72.0), r.prepare(PrintDoc::Slip(&slip)).unwrap().escpos(72.0));
+        assert!(laid.pdf().unwrap().starts_with(b"%PDF") && laid.tspl(tspl::Feed::Steps, tspl::Heat::DARK).is_none());
+        assert_eq!(laid.pngs_mono(203.2).unwrap().len(), 2);
     }
 
     /// A receipt as printer dots (ESC/POS) is the print line wide, and reads back to the same
@@ -1092,7 +1282,7 @@ mod tests {
         };
         for (width, mm, dots) in [("80", 72.0, 576), ("58", 48.0, 384)] {
             let b = InvoiceData { width: width.into(), ..bill.clone() };
-            let job = r.escpos(PrintDoc::Receipt(&b), mm).unwrap();
+            let job = r.prepare(PrintDoc::Receipt(&b)).unwrap().escpos(mm);
             let (page, cut) = escpos::decode(&job).unwrap();
             assert!(cut);
             assert_eq!(page.width, dots);
@@ -1110,7 +1300,7 @@ mod tests {
                 std::fs::write(format!("{dir}/escpos-receipt-{width}.bin"), &job).unwrap();
             }
         }
-        let pngs = r.pngs(PrintDoc::InvoiceA4(&bill), 150.0).unwrap();
+        let pngs = r.prepare(PrintDoc::InvoiceA4(&bill)).unwrap().pngs(150.0).unwrap();
         assert!(!pngs.is_empty() && pngs[0].starts_with(b"\x89PNG"));
     }
 
@@ -1139,11 +1329,11 @@ mod tests {
         assert!(a4.starts_with(b"%PDF"));
         for width in ["58", "80"] {
             let note = NoteData { shop_name: "Demo Silks".into(), title: "Owner's recovery code".into(), big: "K7QM-4PXR-9TWD".into(), lines: vec!["For Ramesh".into(), "Made on 22 Nov 2026".into()], footer: "Keep at home.".into(), width: width.into(), ..Default::default() };
-            assert!(r.pdf(PrintDoc::Note(&note)).unwrap().starts_with(b"%PDF"));
+            assert!(r.prepare(PrintDoc::Note(&note)).unwrap().pdf().unwrap().starts_with(b"%PDF"));
             let key = "AGE-SECRET-KEY-PQ-1XX76JRALNLXDMEW0CRK45QMCCH4X06SE84UN3VPM33W6HWDX0H3SK3ZQFR";
             let qr = qr::QrMatrix::encode(key).unwrap().svg();
             let slip = NoteData { shop_name: "Demo Silks".into(), title: "Backup recovery key".into(), qr, code: vec!["AGE-SECRET-KEY-PQ-1".into(), "XX76J RALNL XDMEW 0CRK4".into()], lines: vec!["Made on 13 Dec 2026".into()], footer: "Keep at home.".into(), width: width.into(), ..Default::default() };
-            assert!(r.pdf(PrintDoc::Note(&slip)).unwrap().starts_with(b"%PDF"));
+            assert!(r.prepare(PrintDoc::Note(&slip)).unwrap().pdf().unwrap().starts_with(b"%PDF"));
         }
         assert!(r.receipt(&data).unwrap().starts_with(b"%PDF"));
         // Receipts and slips are exactly the printer's print line (72 mm on 80 mm paper, 48 mm
@@ -1208,12 +1398,14 @@ mod tests {
         assert!(pic.rgba.chunks(4).any(|p| p[0] < 40), "the picture has dark marks");
         // For a label printer as TSPL: one bitmap per row, the row's full width (two labels and
         // the gap: 104.6 mm), 8 dots per millimetre.
-        let job = r.tspl(&TagSheet::new(&two, vec![qr_tag.clone(); 3]), tspl::Feed::Steps).unwrap();
+        let sheet = TagSheet::new(&two, vec![qr_tag.clone(); 3]);
+        let three = r.prepare(PrintDoc::Tags(&sheet)).unwrap();
+        let job = three.tspl(tspl::Feed::Steps, tspl::Heat::DARK).unwrap();
         assert!(job.starts_with(b"SIZE 104.6 mm,30.8 mm\r\nGAP 0,0\r\n"), "{}", String::from_utf8_lossy(&job[..40]));
         let rows = tspl::decode(&job).unwrap();
         assert_eq!(rows.len(), 2);
         // Lined up on every sticker, the same pictures go with the sticker and its gap apart.
-        let lined = r.tspl(&TagSheet::new(&two, vec![qr_tag.clone(); 3]), tspl::Feed::Gaps { learn: false }).unwrap();
+        let lined = three.tspl(tspl::Feed::Gaps { learn: false }, tspl::Heat::DARK).unwrap();
         assert!(lined.starts_with(b"SIZE 104.6 mm,27.4 mm\r\nGAP 3.4 mm,0 mm\r\n"), "{}", String::from_utf8_lossy(&lined[..45]));
         assert_eq!(tspl::decode(&lined).unwrap(), rows);
         assert!(rows.iter().all(|b| b.width >= 832 && (b.height as i64 - 219).abs() <= 1 && b.bits.iter().any(|x| *x != 0)), "{}x{}", rows[0].width, rows[0].height);

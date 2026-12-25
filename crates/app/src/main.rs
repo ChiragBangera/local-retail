@@ -47,6 +47,8 @@ mod test_bill;
 mod timing;
 mod upi;
 mod update;
+#[cfg(any(windows, test))]
+mod winprint;
 mod year_pack;
 
 use std::path::PathBuf;

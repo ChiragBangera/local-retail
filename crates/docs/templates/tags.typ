@@ -12,19 +12,23 @@
 #set text(font: sans, size: 6.5pt * k)
 #set par(leading: 0.25em, justify: false)
 
+// Small words are heavier than plain text, whose strokes are one dot wide at these sizes and
+// print faint (the user, 2026-12-25). The code's font has one weight and stays as it is: an
+// outline round it fills the zeros, which then read as eights.
+#let small(size, body) = text(size: size, weight: "semibold", body)
 #let mono(body) = text(size: 5pt * k, font: ("DejaVu Sans Mono",), body)
 
 // Beside a QR code: one line each, top to bottom, at `f` times the base sizes. The code as
 // text sits above the QR code instead (the user, 2026-11-22).
 #let words(t, f) = {
   let lines = ()
-  if s.shop and t.shop_name != "" { lines.push(text(size: 5pt * f, t.shop_name)) }
+  if s.shop and t.shop_name != "" { lines.push(small(5pt * f, t.shop_name)) }
   if s.brand and t.brand != "" { lines.push(text(size: 6pt * f, weight: "bold", t.brand)) }
   if s.name { lines.push(text(size: 6.5pt * f, weight: "bold", t.name)) }
-  if s.detail and t.detail != "" { lines.push(text(size: 6.5pt * f, t.detail)) }
-  if t.at("extra", default: "") != "" { lines.push(text(size: 6pt * f, t.extra)) }
+  if s.detail and t.detail != "" { lines.push(small(6.5pt * f, t.detail)) }
+  if t.at("extra", default: "") != "" { lines.push(small(6pt * f, t.extra)) }
   if s.price { lines.push(text(size: 9pt * f, weight: "bold", t.price)) }
-  if s.mrp and t.mrp != "" { lines.push(text(size: 5.5pt * f, t.mrp)) }
+  if s.mrp and t.mrp != "" { lines.push(small(5.5pt * f, t.mrp)) }
   stack(dir: ttb, spacing: 0.7mm * f, ..lines)
 }
 
@@ -67,15 +71,16 @@
   let detail = s.detail and t.detail != ""
   let mrp = s.mrp and t.mrp != ""
   set text(size: 6.5pt * k * f)
-  if s.shop and t.shop_name != "" [#text(size: 5pt * k * f)[#t.shop_name] \ ]
+  if s.shop and t.shop_name != "" [#small(5pt * k * f, t.shop_name) \ ]
   if name != "" [#text(weight: "bold")[#name]]
   if s.price [#h(1fr) #text(size: 9pt * k * f, weight: "bold")[#t.price]]
   if (name != "" or s.price) and (detail or mrp) [ \ ]
-  if detail [#t.detail]
-  if mrp [#h(1fr) #text(size: 5.5pt * k * f)[#t.mrp]]
+  if detail [#small(6.5pt * k * f, t.detail)]
+  // As big as the details beside it: smaller, its nines fill up and read as eights.
+  if mrp [#h(1fr) #small(6.5pt * k * f, t.mrp)]
   if t.at("extra", default: "") != "" {
     if name != "" or s.price or detail or mrp [ \ ]
-    text(size: 6pt * k * f, t.extra)
+    small(6pt * k * f, t.extra)
   }
 }
 

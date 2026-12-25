@@ -103,7 +103,7 @@ pub fn print_secret_note(ctx: &Shared, note: retail_docs::NoteData, name: &'stat
         // the printer dots or page pictures sent) go after a minute.
         let file = match &sent {
             Ok(f) => f.clone(),
-            Err((f, _)) => f.clone(),
+            Err(u) => u.file.clone(),
         };
         if !file.as_os_str().is_empty() {
             slint::Timer::single_shot(std::time::Duration::from_secs(60), move || {
@@ -117,7 +117,8 @@ pub fn print_secret_note(ctx: &Shared, note: retail_docs::NoteData, name: &'stat
         }
         match sent {
             Ok(_) => c.toast(format!("Sent {what} to {}", if printer.is_empty() { "the default printer" } else { printer.as_str() }), "success"),
-            Err((_, e)) => c.toast(format!("Printing did not start ({e}). {fallback}"), "danger"),
+            Err(u) if u.trouble.started => c.toast(format!("It may not have printed fully ({}). {fallback}", u.trouble.why), "danger"),
+            Err(u) => c.toast(format!("Printing did not start ({}). {fallback}", u.trouble.why), "danger"),
         }
     });
 }

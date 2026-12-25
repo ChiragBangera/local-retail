@@ -35,6 +35,8 @@ base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 cargo-packager-updater = { version = "0.2.3", default-features = false, features = ["native-tls"] }
+# Sends printer dots to a printer's queue (winprint.rs). `OpenPrinterW` needs Gdi's types.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing"] }
 
 [target.'cfg(not(windows))'.dependencies]
 cargo-packager-updater = "0.2.3"

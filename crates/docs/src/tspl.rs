@@ -2,9 +2,8 @@
 //! printers (PRD §7.3, §18.2; 2026-11-21). The shop's old program sent TSPL to its label
 //! printer as RAW data; a label printer without a good driver prints these where pictures
 //! through a driver do not. Each row of labels is drawn by the same template as the PDF at the
-//! printer's 8 dots per millimetre and sent as one `BITMAP`, with the settings the old program
-//! used (speed 4, darkness 10, tear-off), turned half a turn so tags come out the way the old
-//! ones did.
+//! printer's 8 dots per millimetre and sent as one `BITMAP`, with how dark it prints ([`Heat`])
+//! and tear-off, turned half a turn so tags come out the way the old program's did.
 //! The printer gets to the next label in one of two ways ([`Feed`]). By steps, the size sent is
 //! a label and the gap after it (the shop's 24 mm stickers 27.4 mm apart), as the old program
 //! sent: the shop's printer steps exactly that far for each label, and a label size without the
@@ -24,10 +23,25 @@ pub enum Feed {
     Gaps { learn: bool },
 }
 
+/// How dark the printer prints: its heat (0 to 15) and its speed in inches a second. A slower
+/// roll takes more of the ribbon, so darker is both hotter and slower.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heat {
+    pub density: u8,
+    pub speed: u8,
+}
+
+impl Heat {
+    /// What the shop's old program used.
+    pub const NORMAL: Heat = Heat { density: 10, speed: 4 };
+    pub const DARK: Heat = Heat { density: 12, speed: 3 };
+    pub const DARKEST: Heat = Heat { density: 15, speed: 2 };
+}
+
 /// The commands for `rows` (one bitmap per row of labels across the roll) on a roll whose row
 /// is `width_mm` × `height_mm` with `gap_mm` to the next row. A roll without gaps has no edges
 /// to find, so it always goes by steps.
-pub fn job(rows: &[Bitmap], width_mm: f64, height_mm: f64, gap_mm: f64, feed: Feed) -> Vec<u8> {
+pub fn job(rows: &[Bitmap], width_mm: f64, height_mm: f64, gap_mm: f64, feed: Feed, heat: Heat) -> Vec<u8> {
     let find = matches!(feed, Feed::Gaps { .. }) && gap_mm > 0.0;
     // The gap is always sent, so the printer never goes by one it was given before. 0,0 is a
     // roll without gaps: it steps the size alone.
@@ -38,8 +52,9 @@ pub fn job(rows: &[Bitmap], width_mm: f64, height_mm: f64, gap_mm: f64, feed: Fe
     };
     // Measuring may change the size and gap the printer holds, so both are sent again after it.
     let learn = if find && feed == (Feed::Gaps { learn: true }) { format!("{size}GAPDETECT\r\n") } else { String::new() };
+    let Heat { density, speed } = heat;
     let mut out = format!(
-        "{learn}{size}SPEED 4\r\nDENSITY 10\r\nDIRECTION 0,0\r\nREFERENCE 0,0\r\nOFFSET 0 mm\r\nSHIFT 0\r\nSET PEEL OFF\r\nSET CUTTER OFF\r\nSET TEAR ON\r\n"
+        "{learn}{size}SPEED {speed}\r\nDENSITY {density}\r\nDIRECTION 0,0\r\nREFERENCE 0,0\r\nOFFSET 0 mm\r\nSHIFT 0\r\nSET PEEL OFF\r\nSET CUTTER OFF\r\nSET TEAR ON\r\n"
     )
     .into_bytes();
     // Turned half a turn, the label's top is the far end of the step: the gap comes first. From
@@ -102,7 +117,7 @@ mod tests {
     fn rows_print_as_bitmaps_with_the_old_programs_settings() {
         let row = Bitmap { width: 16, height: 2, bits: vec![0x80, 0x00, 0x00, 0x01] };
         // The shop's 24 mm stickers, 3.4 mm apart: a 27.4 mm step, the label after the gap.
-        let j = job(&[row.clone(), row.clone()], 50.8, 24.0, 3.4, Feed::Steps);
+        let j = job(&[row.clone(), row.clone()], 50.8, 24.0, 3.4, Feed::Steps, Heat::NORMAL);
         let text = String::from_utf8_lossy(&j);
         assert!(text.starts_with("SIZE 50.8 mm,27.4 mm\r\nGAP 0,0\r\nSPEED 4\r\nDENSITY 10\r\nDIRECTION 0,0\r\n"));
         assert_eq!(text.matches("PRINT 1,1").count(), 2);
@@ -110,12 +125,28 @@ mod tests {
         let at = find(&j, b"BITMAP 0,27,2,2,0,").unwrap() + 18;
         assert_eq!(&j[at..at + 4], &[0x7F, 0xFF, 0xFF, 0xFE]);
         let one = Bitmap { width: 16, height: 2, bits: vec![0x80, 0x00, 0x00, 0x00] };
-        let j = job(std::slice::from_ref(&one), 50.8, 25.0, 0.0, Feed::Steps);
+        let j = job(std::slice::from_ref(&one), 50.8, 25.0, 0.0, Feed::Steps, Heat::NORMAL);
         let at = find(&j, b"BITMAP 0,0,2,2,0,").unwrap() + 17;
         assert_eq!(&j[at..at + 4], &[0xFF, 0xFF, 0xFF, 0xFE]);
         assert_eq!(decode(&j).unwrap(), vec![one]);
-        assert_eq!(decode(&job(&[row.clone(), row.clone()], 50.8, 24.0, 3.4, Feed::Steps)).unwrap(), vec![row.clone(), row]);
+        assert_eq!(decode(&job(&[row.clone(), row.clone()], 50.8, 24.0, 3.4, Feed::Steps, Heat::NORMAL)).unwrap(), vec![row.clone(), row]);
         assert_eq!(mm(25.0), "25");
+    }
+
+    /// Each darkness sends its own heat and speed, once and after any measuring of the roll,
+    /// and the dots stay the same.
+    #[test]
+    fn darker_tags_are_hotter_and_slower() {
+        let row = Bitmap { width: 16, height: 2, bits: vec![0x80, 0x00, 0x00, 0x01] };
+        for feed in [Feed::Steps, Feed::Gaps { learn: true }] {
+            for (heat, lines) in [(Heat::NORMAL, "SPEED 4\r\nDENSITY 10\r\n"), (Heat::DARK, "SPEED 3\r\nDENSITY 12\r\n"), (Heat::DARKEST, "SPEED 2\r\nDENSITY 15\r\n")] {
+                let j = job(std::slice::from_ref(&row), 50.8, 24.0, 3.4, feed, heat);
+                let text = String::from_utf8_lossy(&j);
+                assert!(text.matches("SPEED").count() == 1 && text.matches("DENSITY").count() == 1, "{text}");
+                assert!(text.find(lines) > text.find("GAPDETECT"), "{text}");
+                assert_eq!(decode(&j).unwrap(), vec![row.clone()]);
+            }
+        }
     }
 
     /// Lined up on every label (2026-12-19): the label and its gap go apart, the label starts at
@@ -124,16 +155,16 @@ mod tests {
     fn the_sensor_finds_every_label() {
         let row = Bitmap { width: 16, height: 2, bits: vec![0x80, 0x00, 0x00, 0x01] };
         let rows = [row.clone(), row.clone(), row];
-        let print = job(&rows, 50.8, 24.0, 3.4, Feed::Gaps { learn: false });
+        let print = job(&rows, 50.8, 24.0, 3.4, Feed::Gaps { learn: false }, Heat::NORMAL);
         let text = String::from_utf8_lossy(&print);
         assert!(text.starts_with("SIZE 50.8 mm,24 mm\r\nGAP 3.4 mm,0 mm\r\nSPEED 4\r\n"), "{text}");
         assert!(!text.contains("GAPDETECT"));
         assert_eq!(text.matches("BITMAP 0,0,2,2,0,").count(), 3);
         assert_eq!(decode(&print).unwrap(), rows);
         // The test sticker: the size and gap, the measuring, then the same job from the top.
-        let test = job(&rows, 50.8, 24.0, 3.4, Feed::Gaps { learn: true });
+        let test = job(&rows, 50.8, 24.0, 3.4, Feed::Gaps { learn: true }, Heat::NORMAL);
         assert_eq!(test.strip_prefix(b"SIZE 50.8 mm,24 mm\r\nGAP 3.4 mm,0 mm\r\nGAPDETECT\r\n".as_slice()).unwrap(), print);
         // No gaps on the roll: nothing to find or measure, so it steps.
-        assert_eq!(job(&rows, 50.8, 24.0, 0.0, Feed::Gaps { learn: true }), job(&rows, 50.8, 24.0, 0.0, Feed::Steps));
+        assert_eq!(job(&rows, 50.8, 24.0, 0.0, Feed::Gaps { learn: true }, Heat::NORMAL), job(&rows, 50.8, 24.0, 0.0, Feed::Steps, Heat::NORMAL));
     }
 }

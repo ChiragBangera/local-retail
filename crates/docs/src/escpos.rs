@@ -17,6 +17,9 @@ pub const DOTS_PER_MM: f64 = 8.0;
 /// The most rows in one raster band.
 const BAND: usize = 48;
 
+/// A dot is black when it is at least half covered.
+pub const MIDDLE_GREY: u32 = 128;
+
 /// Black and white dots, row by row; each row is `width / 8` bytes, the leftmost dot in the
 /// highest bit, 1 for black.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,9 +40,9 @@ impl Bitmap {
     }
 
     /// From premultiplied RGBA pixels (as the renderer draws them), each dot black when the
-    /// pixel over white paper is darker than middle grey; the width is cut or padded to `width`
-    /// dots (a multiple of 8).
-    pub fn from_rgba(px_width: u32, px_height: u32, rgba: &[u8], width: u32) -> Bitmap {
+    /// pixel over white paper is darker than `cut`, out of 255 ([`MIDDLE_GREY`], or lighter for
+    /// small words); the width is cut or padded to `width` dots (a multiple of 8).
+    pub fn from_rgba(px_width: u32, px_height: u32, rgba: &[u8], width: u32, cut: u32) -> Bitmap {
         let width = width / 8 * 8;
         let n = width as usize / 8;
         let mut bits = vec![0u8; n * px_height as usize];
@@ -50,7 +53,7 @@ impl Bitmap {
                 // Over white: premultiplied colour plus the white showing through.
                 let over = |c: u8| c as u32 + (255 - a);
                 let lum = (over(rgba[i]) * 299 + over(rgba[i + 1]) * 587 + over(rgba[i + 2]) * 114) / 1000;
-                if lum < 128 {
+                if lum < cut {
                     bits[y * n + x / 8] |= 0x80 >> (x % 8);
                 }
             }
@@ -162,7 +165,7 @@ mod tests {
     fn pixels_over_white_become_dots() {
         // Black, white, mid grey, and transparent (white paper) pixels.
         let rgba = [0, 0, 0, 255, 255, 255, 255, 255, 100, 100, 100, 255, 0, 0, 0, 0];
-        let b = Bitmap::from_rgba(4, 1, &rgba, 8);
+        let b = Bitmap::from_rgba(4, 1, &rgba, 8, MIDDLE_GREY);
         assert_eq!(b.bits, [0b1010_0000]);
     }
 }
