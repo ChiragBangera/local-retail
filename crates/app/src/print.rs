@@ -47,11 +47,14 @@ pub fn upi_qr(store: &Store, upi_id: Option<i64>, amount: Paise, note: &str, ref
 
 /// The QR a bill paid by UPI was paid with, marked paid: all its UPI parts, on the UPI ID
 /// the last one went to, with the bill's own note and reference, so it is the same QR a bill
-/// printed with a QR carried (UPI QR PRD §5.4). `None` when no UPI was taken.
+/// printed with a QR carried (UPI QR PRD §5.4). A bill the owner edited counts the UPI it was
+/// paid with before the change. `None` when no UPI was taken.
 fn paid_upi_qr(store: &Store, inv: &retail_store::sales::InvoiceDoc, stitching: bool) -> Option<retail_docs::UpiQr> {
-    let upi: Vec<_> = inv.parts.iter().filter(|p| p.mode == PaymentMode::Upi).collect();
-    let amount = Paise(upi.iter().map(|p| p.amount.0).sum());
-    let mut upi_id = upi.last()?.upi_id;
+    // The latest first: this version's own payments, then what earlier versions carried.
+    let own = inv.parts.iter().rev().map(|p| (p.mode, p.upi_id, p.amount));
+    let upi: Vec<_> = own.chain(inv.carried.iter().copied()).filter(|p| p.0 == PaymentMode::Upi).collect();
+    let amount = upi.iter().map(|p| p.2).sum();
+    let mut upi_id = upi.first()?.1;
     if stitching && upi_id.is_none() {
         upi_id = store.tailoring_upi().ok().flatten();
     }
@@ -319,11 +322,18 @@ pub(crate) fn credit_lines(store: &Store, invoice_id: i64, advance: retail_domai
         .collect();
     let rest = advance - credits.iter().map(|c| c.used).sum::<retail_domain::Paise>();
     if rest.0 > 0 {
-        out.push(if credits.is_empty() && store.bill_edits(invoice_id).map(|e| e.is_empty()).unwrap_or(true) {
-            format!("Advance paid earlier {}", rest.format_inr())
-        } else {
-            format!("Paid before this bill was changed {}", rest.format_inr())
-        });
+        // An edited bill says how each part was paid.
+        let mut carried: Vec<(PaymentMode, retail_domain::Paise)> = Vec::new();
+        for (mode, _, amount) in store.invoice(invoice_id).map(|d| d.carried).unwrap_or_default() {
+            match carried.iter_mut().find(|(m, _)| *m == mode) {
+                Some((_, a)) => *a += amount,
+                None => carried.push((mode, amount)),
+            }
+        }
+        if carried.is_empty() {
+            out.push(format!("Advance paid earlier {}", rest.format_inr()));
+        }
+        out.extend(carried.iter().map(|(mode, amount)| format!("Paid earlier by {} {}", mode.label(), amount.format_inr())));
     }
     out
 }

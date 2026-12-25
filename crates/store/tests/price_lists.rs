@@ -137,3 +137,22 @@ fn a_customer_on_a_price_list_gets_its_price_safely() {
     let (stock, inv) = s.stock_reconciles().unwrap();
     assert_eq!(stock, inv);
 }
+
+#[test]
+fn editing_a_price_list_bill_does_not_take_the_list_off_twice() {
+    let mut s = Store::open_in_memory().unwrap();
+    let owner = s
+        .create_company(&CompanySetup { name: "T".into(), gst_registered: true, gstin: "29AAAAA0000A1ZY".into(), state_code: "29".into(), owner_name: "O".into(), owner_pin: "4826".into(), ..Default::default() })
+        .unwrap();
+    let kurti = product(&mut s, &owner, "Kurti", "Biba", 1_000, Some(500));
+    let customer = s.save_customer(&owner, None, &CustomerInput { name: "Ravi Traders".into(), phone: "9876500001".into(), ..Default::default() }).unwrap();
+    let wholesale = s.add_price_list(&owner, "Wholesale", 1_000).unwrap();
+    s.set_customer_price_list(&owner, customer, Some(wholesale)).unwrap();
+    // ₹1,000 less the list's 10%, less ₹20 by hand.
+    let c = cart(&s, Some(customer), &[(kurti, CartDiscount::Amount(rs(20).0))]);
+    assert_eq!(s.preview_sale(&c).unwrap().totals.grand_total, rs(880));
+    let invoice = sell(&mut s, &owner, &c);
+    let edit = s.cart_for_edit(invoice).unwrap();
+    assert_eq!(edit.lines[0].discount, CartDiscount::Amount(rs(20).0), "only the hand discount is carried");
+    assert_eq!(s.preview_sale(&edit).unwrap().totals.grand_total, rs(880), "opened for editing, the bill costs what it did");
+}

@@ -312,6 +312,9 @@ pub struct InvoiceDoc {
     /// Each payment in full, in the order they came in: what a copy of the bill prints and
     /// what the owner can take back when UPI marked received never arrived.
     pub parts: Vec<PaidPart>,
+    /// For a bill the owner edited, what was paid on its earlier versions and still counts:
+    /// how, the UPI ID, and how much, the latest first.
+    pub carried: Vec<(PaymentMode, Option<i64>, Paise)>,
     /// UPI printed on the bill as a QR and still waiting.
     pub upi_waiting: Paise,
     pub cashier: String,
@@ -753,6 +756,7 @@ impl Store {
                     payments: Vec::new(),
                     paid_to: Vec::new(),
                     parts: Vec::new(),
+                    carried: Vec::new(),
                     upi_waiting: Paise::ZERO,
                     cashier,
                     status,
@@ -814,6 +818,7 @@ impl Store {
                 doc.parts.push(PaidPart { id: pid, mode: m, amount: Paise(a), to, date, utr, upi_id });
             }
         }
+        doc.carried = crate::cancel::paid_parts(self.conn(), id)?.into_iter().filter(|p| p.4).map(|(mode, _, upi_id, amount, _)| (mode, upi_id, amount)).collect();
         doc.upi_waiting = Paise(self.conn().query_row(
             "SELECT COALESCE(SUM(left_to_settle), 0) FROM upi_waits WHERE invoice_id = ?1 AND status = 'waiting'",
             [id],

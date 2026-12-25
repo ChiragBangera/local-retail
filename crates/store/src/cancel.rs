@@ -120,25 +120,40 @@ fn carried(conn: &Connection, invoice_id: i64) -> StoreResult<Paise> {
     )?))
 }
 
+/// Money given back when an earlier edit made the bill cheaper, by the way it went.
+fn money_back(conn: &Connection, invoice_id: i64) -> StoreResult<Vec<(PaymentMode, String, Option<i64>, Paise)>> {
+    let mut st = conn.prepare("SELECT mode, COALESCE(account_code, ''), upi_id, amount FROM payments WHERE doc_type = 'sale_edit' AND doc_id = ?1 AND direction = 'out' ORDER BY id")?;
+    let rows: Vec<(String, String, Option<i64>, i64)> = st.query_map([invoice_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    Ok(rows.into_iter().filter_map(|(m, a, u, amt)| PaymentMode::parse(&m).map(|m| (m, a, u, Paise(amt)))).collect())
+}
+
 /// All the money received for a bill: what came in on it, then (for an edited
-/// bill) what was paid on its earlier versions and carried over, by the way it came in.
-/// The last field is true for a carried part.
-fn paid_parts(conn: &Connection, invoice_id: i64) -> StoreResult<Vec<(PaymentMode, String, Option<i64>, Paise, bool)>> {
+/// bill) what was paid on its earlier versions and carried over, by the way it came in,
+/// less what each edit already gave back. The last field is true for a carried part.
+pub(crate) fn paid_parts(conn: &Connection, invoice_id: i64) -> StoreResult<Vec<(PaymentMode, String, Option<i64>, Paise, bool)>> {
     let mut out: Vec<_> = money_in(conn, invoice_id)?.into_iter().map(|(m, a, u, amt)| (m, a, u, amt, false)).collect();
     let mut left = carried(conn, invoice_id)?;
-    let mut at: Option<i64> = conn.query_row("SELECT edit_of FROM sales_invoices WHERE id = ?1", [invoice_id], |r| r.get(0))?;
+    let before = |at: i64| -> StoreResult<Option<i64>> { Ok(conn.query_row("SELECT edit_of FROM sales_invoices WHERE id = ?1", [at], |r| r.get(0))?) };
+    let mut earlier = Vec::new();
+    let mut back = money_back(conn, invoice_id)?;
+    let mut at = before(invoice_id)?;
     while let Some(old) = at {
-        if left.0 <= 0 {
-            break;
+        earlier.extend(money_in(conn, old)?.into_iter().rev());
+        back.extend(money_back(conn, old)?);
+        at = before(old)?;
+    }
+    for (m, a, u, amt) in earlier {
+        let mut amt = amt;
+        for b in back.iter_mut().filter(|b| b.0 == m && b.1 == a && b.2 == u) {
+            let gone = amt.min(b.3);
+            amt -= gone;
+            b.3 -= gone;
         }
-        for (m, a, u, amt) in money_in(conn, old)?.into_iter().rev() {
-            let take = amt.min(left);
-            if take.0 > 0 {
-                out.push((m, a, u, take, true));
-                left -= take;
-            }
+        let take = amt.min(left);
+        if take.0 > 0 {
+            out.push((m, a, u, take, true));
+            left -= take;
         }
-        at = conn.query_row("SELECT edit_of FROM sales_invoices WHERE id = ?1", [old], |r| r.get(0))?;
     }
     if left.0 > 0 {
         // Nothing says how it came in: cash.
@@ -305,7 +320,7 @@ fn cart_of(c: &Connection, invoice_id: i64, cancelled_only: bool) -> StoreResult
             return crate::invalid(format!("Bill {number} is not cancelled. Cancel it first, then make it again"));
         }
         let mut st = c.prepare(
-            "SELECT variant_id, description, hsn, is_service, unit_price, qty, line_discount - campaign_discount, bill_share, rate_bps FROM sales_lines WHERE invoice_id = ?1 ORDER BY line_no",
+            "SELECT variant_id, description, hsn, is_service, unit_price, qty, line_discount - campaign_discount - price_list_discount, bill_share, rate_bps FROM sales_lines WHERE invoice_id = ?1 ORDER BY line_no",
         )?;
         let mut bill_discount = 0i64;
         let lines = st

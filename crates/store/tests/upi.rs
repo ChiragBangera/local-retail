@@ -457,6 +457,50 @@ fn a_qr_bill_is_edited_once_its_upi_is_in() {
 }
 
 #[test]
+fn an_edited_bill_remembers_the_upi_it_was_paid_with() {
+    let Shop { mut s, owner, vid, upi_sbi, .. } = shop();
+    let off = |s: &Store, id: i64, rupees: i64| Cart { bill_discount: rs(rupees).0, discount_reason: "Customer negotiation".into(), ..s.cart_for_edit(id).unwrap() };
+    let nothing = || checkout(vec![], None, Paise::ZERO);
+
+    // Paid by UPI, then ₹30 taken off: the copy still knows the UPI and what is left of it.
+    let sale = s.finalize_sale(&owner, &cart(&s, vid, 1, None), &checkout(vec![(PaymentMode::Upi, rs(1_499))], None, Paise::ZERO)).unwrap();
+    assert!(s.invoice(sale.invoice_id).unwrap().carried.is_empty(), "nothing is carried on a bill never edited");
+    let edit = off(&s, sale.invoice_id, 30);
+    let r = s.edit_bill(&owner, sale.invoice_id, &edit, &nothing(), "").unwrap();
+    let doc = s.invoice(r.sale.invoice_id).unwrap();
+    assert_eq!((doc.carried.clone(), doc.parts.len()), (vec![(PaymentMode::Upi, Some(upi_sbi), rs(1_469))], 0));
+    healthy(&s);
+
+    // Changed again: still the UPI, less what went back both times.
+    let edit = off(&s, r.sale.invoice_id, 50);
+    let r = s.edit_bill(&owner, r.sale.invoice_id, &edit, &nothing(), "").unwrap();
+    assert_eq!(s.invoice(r.sale.invoice_id).unwrap().carried, vec![(PaymentMode::Upi, Some(upi_sbi), rs(1_449))]);
+    assert_eq!(bal(&s, acct::BANK), rs(1_449));
+    healthy(&s);
+}
+
+#[test]
+fn money_given_back_on_one_edit_is_not_given_back_again_on_the_next() {
+    let Shop { mut s, owner, vid, upi_sbi, .. } = shop();
+    // One kurti by UPI, a second added and paid in cash, then the second taken off again.
+    let sale = s.finalize_sale(&owner, &cart(&s, vid, 1, None), &checkout(vec![(PaymentMode::Upi, rs(1_499))], None, Paise::ZERO)).unwrap();
+    let mut edit = s.cart_for_edit(sale.invoice_id).unwrap();
+    edit.lines[0].qty = Qty::units(2).0;
+    let r = s.edit_bill(&owner, sale.invoice_id, &edit, &checkout(vec![(PaymentMode::Cash, rs(1_499))], None, Paise::ZERO), "").unwrap();
+    let mut edit = s.cart_for_edit(r.sale.invoice_id).unwrap();
+    edit.lines[0].qty = Qty::ONE.0;
+    let r = s.edit_bill(&owner, r.sale.invoice_id, &edit, &checkout(vec![], None, Paise::ZERO), "").unwrap();
+    assert_eq!(r.given_back, vec![(PaymentMode::Cash, rs(1_499))]);
+    // The cash went back, so what is left on the bill is the UPI.
+    assert_eq!(s.invoice(r.sale.invoice_id).unwrap().carried, vec![(PaymentMode::Upi, Some(upi_sbi), rs(1_499))]);
+    // Cancelled now, the UPI goes back from the bank, and the cash drawer is left alone.
+    let why = retail_store::sales::OwnerOverride { owner: owner.clone(), reason: "Test".into() };
+    s.cancel_bill(&owner, r.sale.invoice_id, &why).unwrap();
+    assert_eq!((bal(&s, acct::CASH), bal(&s, acct::BANK)), (Paise::ZERO, Paise::ZERO));
+    healthy(&s);
+}
+
+#[test]
 fn upi_marked_received_by_mistake_waits_again_with_its_qr() {
     let Shop { mut s, owner, cashier, vid, upi_sbi, .. } = shop();
     let why = |reason: &str| retail_store::sales::OwnerOverride { owner: owner.clone(), reason: reason.into() };

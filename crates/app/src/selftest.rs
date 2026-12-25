@@ -823,6 +823,29 @@ fn upi_qr(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String
             "once paid, its copy prints the same QR it was printed with, marked paid",
             f,
         );
+        // The owner takes ₹30 off and prints it again: the QR is still there, marked paid with
+        // what is left of the UPI (dad's report, 2026-12-25).
+        let bars = |id: i64| crate::print::invoice_data(&c.store.borrow(), id, "80", false).map(|d| d.bill_bars).unwrap_or_default();
+        let bars_before = bars(paid.id);
+        p.invoke_open_bill(paid.id as i32);
+        p.invoke_edit_bill();
+        check(b.get_pay_mode() == 1, "a UPI bill opens for editing with UPI chosen", f);
+        b.set_discount_open(true);
+        b.set_bill_discount("30".into());
+        b.invoke_apply_discount();
+        b.invoke_finish();
+        let edited = c.store.borrow().invoices("", None, None, 50).unwrap_or_default().into_iter().find(|x| x.number == paid.number);
+        let left = total - Paise::from_rupees(30);
+        for width in ["58", "80"] {
+            let d = edited.as_ref().and_then(|e| crate::print::invoice_data(&c.store.borrow(), e.id, width, false).ok());
+            check(
+                d.as_ref().is_some_and(|d| d.upi.as_ref().is_some_and(|q| q.mark.starts_with("PAID") && q.caption == format!("Paid {} by UPI", left.format_inr())) && d.payments.iter().any(|l| *l == format!("Paid earlier by UPI {}", left.format_inr()))),
+                "an edited UPI bill still prints its QR, marked paid",
+                f,
+            );
+        }
+        check(!bars_before.is_empty() && edited.as_ref().is_some_and(|e| bars(e.id) == bars_before), "an edited bill prints the same bill barcode", f);
+        b.invoke_new_bill();
         p.set_bd_open(false);
         go(c, "bill");
     }
@@ -866,6 +889,28 @@ fn customers_and_reminders(c: &Shared, m: &retail_store::catalog::VariantInfo, f
     b.set_split_card("".into());
     b.invoke_payment_changed();
     b.invoke_finish();
+    b.invoke_new_bill();
+    // The owner takes ₹30 off it: what is left to pay stays left to pay, and no cash is
+    // taken as received (dad's report, 2026-12-25).
+    let owed = || c.store.borrow().customer_by_phone("9811122233").ok().flatten().map(|x| x.dues).unwrap_or_default();
+    let cash = || c.store.borrow().account_balance(retail_domain::accounting::acct::CASH).unwrap_or_default();
+    let latest = || c.store.borrow().invoices("", None, None, 1).unwrap_or_default().into_iter().next().map_or(0, |x| x.id as i32);
+    let (owed_before, cash_before) = (owed(), cash());
+    p.invoke_open_bill(latest());
+    p.invoke_edit_bill();
+    check(b.get_pay_mode() == 3 && b.get_split_cash().is_empty() && b.get_due_text().contains(&owed_before.format_inr()), "a part-paid bill opens for editing with the rest still to pay", f);
+    b.set_discount_open(true);
+    b.set_bill_discount("30".into());
+    b.invoke_apply_discount();
+    b.invoke_finish();
+    check(owed_before - owed() == Paise::from_rupees(30) && cash() == cash_before, "₹30 off a part-paid bill comes off what is left, not into the cash drawer", f);
+    b.invoke_new_bill();
+    // Opened again, it shows the discount it has, so another is added knowingly.
+    p.invoke_open_bill(latest());
+    p.invoke_edit_bill();
+    check(b.get_discount_open() && b.get_bill_discount() == "₹30", "editing a bill shows the discount it already has", f);
+    b.invoke_stop_editing();
+    check(b.get_pay_mode() == 0 && !b.get_discount_open(), "leaving the edit leaves nothing of it on the next bill", f);
     let asha = c.store.borrow().customer_by_phone("9811122233").ok().flatten();
     let Some(asha) = asha else { return check(false, "a customer is saved from the bill", f) };
     let number = c.store.borrow().customer_bills(asha.id).ok().and_then(|v| v.first().map(|x| x.1.clone())).unwrap_or_default();
@@ -3629,7 +3674,7 @@ fn exchange_and_edit(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut
         f,
     );
     let printed = now.and_then(|n| crate::print::invoice_data(&c.store.borrow(), n.id, "80", false).ok());
-    check(printed.is_some_and(|d| d.payments.iter().any(|p| p.starts_with("Paid before this bill was changed"))), "the edited bill prints what was paid before", f);
+    check(printed.is_some_and(|d| d.payments.iter().any(|p| p.starts_with("Paid earlier by Cash"))), "the edited bill prints what was paid before", f);
     b.invoke_new_bill();
 
     // Returns & exchanges lists what was done before, and a row opens the bill it came from;

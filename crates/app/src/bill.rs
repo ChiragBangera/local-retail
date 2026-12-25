@@ -1460,13 +1460,17 @@ pub fn load_cart(ctx: &Shared, st: &State, cart: retail_store::sales::Cart) -> b
     if held {
         let _ = ctx.store.borrow_mut().hold_bill(&ctx.actor(), "", &current);
     }
-    {
-        let mut s = st.borrow_mut();
-        s.cart = cart;
-        s.client_key = new_client_key();
-        s.focus_tick += 1;
+    // Nothing typed for the bill before (its payment, its discount) is left on this one.
+    reset_inputs(ctx, st);
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    if cart.bill_discount > 0 {
+        b.set_bill_discount(discount_text(CartDiscount::Amount(cart.bill_discount)).into());
+        b.set_discount_open(true);
+        b.set_reason_index(DISCOUNT_REASONS.iter().position(|r| *r == cart.discount_reason).unwrap_or(0) as i32);
     }
-    ctx.ui().global::<Bill>().set_finished(false);
+    st.borrow_mut().cart = cart;
+    b.set_finished(false);
     refresh(ctx, st);
     held
 }
@@ -1536,14 +1540,28 @@ pub fn start_for_customer(ctx: &Shared, st: &State, customer_id: i64) -> Result<
 }
 
 /// Opens a bill on New bill for the owner to change; it keeps its number. A bill already being
-/// made is held first; returns whether one was.
+/// made is held first; returns whether one was. How it was paid is kept: money left to pay
+/// stays left to pay, never cash received, and a UPI bill keeps its UPI ID.
 pub fn start_edit(ctx: &Shared, st: &State, invoice_id: i64, owner: retail_store::setup::User) -> Result<bool, String> {
     let check = ctx.store.borrow().edit_check(invoice_id).map_err(|e| e.to_string())?;
     if let Some(why) = check.blocked {
         return Err(why);
     }
     let cart = ctx.store.borrow().cart_for_edit(invoice_id).map_err(|e| e.to_string())?;
+    let doc = ctx.store.borrow().invoice(invoice_id).map_err(|e| e.to_string())?;
     let held = load_cart(ctx, st, cart);
+    let last = doc.parts.last().map(|p| (p.mode, p.upi_id)).or_else(|| doc.carried.first().map(|c| (c.0, c.1)));
+    let ui = ctx.ui();
+    let b = ui.global::<Bill>();
+    match last {
+        _ if doc.due.0 > 0 => b.set_pay_mode(3),
+        Some((PaymentMode::Upi, id)) => {
+            b.set_pay_mode(1);
+            let i = id.and_then(|id| st.borrow().upi_ids.iter().position(|x| *x == id));
+            b.set_upi_index(i.unwrap_or(0) as i32);
+        }
+        _ => {}
+    }
     st.borrow_mut().editing = Some(Editing { invoice_id, number: check.number, paid_before: check.paid_before, owner });
     refresh(ctx, st);
     Ok(held)

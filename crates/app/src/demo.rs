@@ -1728,7 +1728,8 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
         }
         // A bill paid by UPI from its printed QR, seen with the money in (its UPI reference on
         // the copy), the owner taking back UPI that never came, and the bill waiting again.
-        ("bills", "upi") | ("bills", "upiprinted") | ("bills", "upinotcame") | ("bills", "upiagain") | ("bills", "upilist") => {
+        // "upiediting": the owner has it open to take ₹30 more off; "upiedited": its new copy.
+        ("bills", "upiediting") | ("bills", "upiedited") | ("bills", "upi") | ("bills", "upiprinted") | ("bills", "upinotcame") | ("bills", "upiagain") | ("bills", "upilist") => {
             let owner = ctx.actor();
             let found = ctx.store.borrow().search_variants("kurti teal", 1).unwrap_or_default().into_iter().next();
             if let Some(v) = found {
@@ -1752,13 +1753,26 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                             let _ = ctx.store.borrow_mut().upi_not_arrived(&owner, &ok, pid);
                         }
                     }
+                    let mut sale = sale;
+                    if extra == "upiedited" || extra == "upiediting" {
+                        let cart = ctx.store.borrow().cart_for_edit(sale.invoice_id).ok().map(|c| Cart { bill_discount: 3_000, discount_reason: "Regular customer".into(), ..c });
+                        let co = Checkout { upi_id: None, upi_waiting: Paise::ZERO, payments: vec![], client_key: new_client_key(), stock_override: None, tailoring_order_id: None, advance_applied: Paise::ZERO };
+                        if let Some(r) = cart.and_then(|cart| ctx.store.borrow_mut().edit_bill(&owner, sale.invoice_id, &cart, &co, "").ok()) {
+                            sale = r.sale;
+                        }
+                    }
                     let p = ui.global::<crate::People>();
+                    if extra == "upiediting" {
+                        p.invoke_open_bill(sale.invoice_id as i32);
+                        p.invoke_edit_bill();
+                        return;
+                    }
                     p.invoke_bills_changed();
                     crate::upi::refresh_waiting(ctx);
                     if extra != "upilist" {
                         p.invoke_open_bill(sale.invoice_id as i32);
                     }
-                    if extra == "upiprinted" || extra == "upiagain" {
+                    if matches!(extra, "upiprinted" | "upiagain" | "upiedited") {
                         p.set_bd_view(1);
                         p.invoke_bd_view_changed();
                     }
