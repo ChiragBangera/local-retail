@@ -1406,38 +1406,42 @@ impl Store {
     pub fn dues_ageing(&self, vendors: bool, as_of: Date) -> StoreResult<Vec<AgeingRow>> {
         self.books_open()?;
         let c = self.conn();
-        let (charges_sql, credits_sql, names_sql) = if vendors {
-            (
-                "SELECT vendor_id, bill_date, total FROM purchase_bills WHERE status = 'posted' AND bill_date <= ?1
-                 UNION ALL SELECT party_id, date, amount FROM opening_balances WHERE party_type = 'vendor' AND date <= ?1
-                 ORDER BY 2",
-                "SELECT pid, SUM(a) FROM (
-                    SELECT party_id AS pid, amount AS a FROM payments WHERE party_type = 'vendor' AND date <= ?1
-                    UNION ALL SELECT vendor_id, total FROM purchase_returns WHERE settlement = 'reduce_payable' AND date <= ?1
-                    UNION ALL SELECT vendor_id, amount FROM sale_funding_claims WHERE date <= ?1)
-                 GROUP BY pid",
-                "SELECT id, name, phone FROM vendors",
-            )
-        } else {
-            (
-                "SELECT customer_id, date, due FROM sales_invoices WHERE status = 'final' AND tailoring_book = 0 AND due > 0 AND customer_id IS NOT NULL AND date <= ?1
-                 UNION ALL SELECT party_id, date, amount FROM opening_balances WHERE party_type = 'customer' AND date <= ?1
-                 ORDER BY 2",
-                "SELECT party_id, SUM(amount) FROM payments WHERE party_type = 'customer' AND doc_type = 'due_receipt' AND date <= ?1 GROUP BY party_id",
-                "SELECT id, name, COALESCE(phone, '') FROM customers",
-            )
-        };
         let day = fmt_date(as_of);
-        let mut credits: std::collections::HashMap<i64, i64> = c.prepare(credits_sql)?.query_map([&day], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        let names_sql = if vendors { "SELECT id, name, phone FROM vendors" } else { "SELECT id, name, COALESCE(phone, '') FROM customers" };
+        // (who, the day of the bill or old dues, what is left on it), oldest first.
+        let left: Vec<(i64, String, i64)> = if vendors {
+            let mut credits: std::collections::HashMap<i64, i64> = c
+                .prepare(
+                    "SELECT pid, SUM(a) FROM (
+                        SELECT party_id AS pid, amount AS a FROM payments WHERE party_type = 'vendor' AND date <= ?1
+                        UNION ALL SELECT vendor_id, total FROM purchase_returns WHERE settlement = 'reduce_payable' AND date <= ?1
+                        UNION ALL SELECT vendor_id, amount FROM sale_funding_claims WHERE date <= ?1)
+                     GROUP BY pid",
+                )?
+                .query_map([&day], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            let mut bills: Vec<(i64, String, i64)> = c
+                .prepare(
+                    "SELECT vendor_id, bill_date, total FROM purchase_bills WHERE status = 'posted' AND bill_date <= ?1
+                     UNION ALL SELECT party_id, date, amount FROM opening_balances WHERE party_type = 'vendor' AND date <= ?1
+                     ORDER BY 2",
+                )?
+                .query_map([&day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            // Payments clear the oldest vendor bills first.
+            for (pid, _, amount) in &mut bills {
+                let credit = credits.entry(*pid).or_insert(0);
+                let used = (*credit).min(*amount).max(0);
+                *credit -= used;
+                *amount -= used;
+            }
+            bills
+        } else {
+            crate::dues::charges(c, crate::dues::Of::Everyone, Some(as_of))?.into_iter().map(|x| (x.customer_id, x.date, x.left)).collect()
+        };
         let names: std::collections::HashMap<i64, (String, String)> = c.prepare(names_sql)?.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<Result<_, _>>()?;
-        let charges: Vec<(i64, String, i64)> = c.prepare(charges_sql)?.query_map([&day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
         let mut rows: std::collections::HashMap<i64, AgeingRow> = std::collections::HashMap::new();
-        for (pid, date, amount) in charges {
-            // Payments clear the oldest bills first.
-            let credit = credits.entry(pid).or_insert(0);
-            let used = (*credit).min(amount).max(0);
-            *credit -= used;
-            let left = amount - used;
+        for (pid, date, left) in left {
             if left <= 0 {
                 continue;
             }

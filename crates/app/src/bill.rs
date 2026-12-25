@@ -64,6 +64,8 @@ pub struct Editing {
     pub invoice_id: i64,
     pub number: String,
     pub paid_before: Paise,
+    /// The UPI the old bill's QR asks for and nobody has paid yet.
+    pub waiting: Paise,
     pub owner: retail_store::setup::User,
 }
 
@@ -145,6 +147,9 @@ pub fn parse_discount(text: &str) -> Result<CartDiscount, String> {
 #[derive(Clone)]
 struct Form {
     mode: i32,
+    /// Part of the bill is paid later: ticked, with what is paid now.
+    part_paid: bool,
+    paid_now: SharedString,
     cash: SharedString,
     split_cash: SharedString,
     split_upi: SharedString,
@@ -162,7 +167,7 @@ impl Form {
         let ui = ctx.ui();
         let b = ui.global::<Bill>();
         Self {
-            mode: b.get_pay_mode(), cash: b.get_cash_given(),
+            mode: b.get_pay_mode(), part_paid: b.get_part_paid(), paid_now: b.get_paid_now(), cash: b.get_cash_given(),
             split_cash: b.get_split_cash(), split_upi: b.get_split_upi(), split_card: b.get_split_card(),
             upi_id: chosen_upi(ctx, st), bill_discount: b.get_bill_discount(),
             discount_open: b.get_discount_open(), reason: b.get_reason_index(),
@@ -175,6 +180,8 @@ impl Form {
         let b = ui.global::<Bill>();
         st.borrow_mut().client_key = self.key;
         b.set_pay_mode(self.mode);
+        b.set_part_paid(self.part_paid);
+        b.set_paid_now(self.paid_now);
         b.set_cash_given(self.cash);
         b.set_split_cash(self.split_cash);
         b.set_split_upi(self.split_upi);
@@ -188,35 +195,49 @@ impl Form {
     }
 }
 
+/// How a bill is paid: the payments applied, the change to give, and the amount left to pay
+/// later. Money is left only when Part paid is ticked; it is never ticked by itself, so a
+/// number typed wrong never becomes something a customer owes.
 fn payments(form: &Form, total: Paise) -> Result<(Vec<(PaymentMode, Paise)>, Paise, Paise), String> {
-    // Returns (payments applied, change to give, amount left due).
-    match form.mode {
-        0 => {
-            let given = &form.cash;
-            if given.trim().is_empty() {
-                return Ok((vec![(PaymentMode::Cash, total)], Paise::ZERO, Paise::ZERO));
-            }
-            let g = Paise::parse(given).map_err(|e| e.to_string())?;
-            if g < total {
-                return Err(format!("Cash received is less than {}. Use Split / later to leave the rest due.", total.format_inr()));
-            }
-            Ok((vec![(PaymentMode::Cash, total)], g - total, Paise::ZERO))
+    let parse = |s: &str| -> Result<Paise, String> {
+        if s.trim().is_empty() {
+            return Ok(Paise::ZERO);
         }
-        1 => Ok((vec![(PaymentMode::Upi, total)], Paise::ZERO, Paise::ZERO)),
-        2 => Ok((vec![(PaymentMode::Card, total)], Paise::ZERO, Paise::ZERO)),
-        _ => {
-            let parse = |s: &str| -> Result<Paise, String> { if s.trim().is_empty() { Ok(Paise::ZERO) } else { Paise::parse(s).map_err(|e| e.to_string()) } };
-            let cash = parse(&form.split_cash)?;
-            let upi = parse(&form.split_upi)?;
-            let card = parse(&form.split_card)?;
-            let paid = cash + upi + card;
-            if paid > total {
-                return Err(format!("The payments add up to more than {}", total.format_inr()));
-            }
-            let pays = vec![(PaymentMode::Cash, cash), (PaymentMode::Upi, upi), (PaymentMode::Card, card)].into_iter().filter(|(_, a)| a.0 > 0).collect();
-            Ok((pays, Paise::ZERO, total - paid))
+        let amount = Paise::parse(s).map_err(|e| e.to_string())?;
+        if amount.is_negative() { Err("An amount cannot be below zero".into()) } else { Ok(amount) }
+    };
+    let left = |paid: Paise| format!("{} is left to pay. Tick Part paid if they pay it later.", (total - paid).format_inr());
+    let mode = match form.mode {
+        1 => PaymentMode::Upi,
+        2 => PaymentMode::Card,
+        _ => PaymentMode::Cash,
+    };
+    if form.mode == 3 {
+        let parts = [(PaymentMode::Cash, parse(&form.split_cash)?), (PaymentMode::Upi, parse(&form.split_upi)?), (PaymentMode::Card, parse(&form.split_card)?)];
+        let paid = parts.iter().map(|(_, a)| *a).sum::<Paise>();
+        if paid > total {
+            return Err(format!("The payments add up to more than {}", total.format_inr()));
         }
+        if paid < total && !form.part_paid {
+            return Err(left(paid));
+        }
+        return Ok((parts.into_iter().filter(|(_, a)| a.0 > 0).collect(), Paise::ZERO, total - paid));
     }
+    if form.part_paid {
+        let paid = parse(&form.paid_now)?;
+        if paid > total {
+            return Err(format!("Paid now is more than {}. Take the tick off Part paid if they pay it all.", total.format_inr()));
+        }
+        return Ok((if paid.0 > 0 { vec![(mode, paid)] } else { vec![] }, Paise::ZERO, total - paid));
+    }
+    if mode == PaymentMode::Cash && !form.cash.trim().is_empty() {
+        let given = parse(&form.cash)?;
+        if given < total {
+            return Err(left(given));
+        }
+        return Ok((vec![(mode, total)], given - total, Paise::ZERO));
+    }
+    Ok((vec![(mode, total)], Paise::ZERO, Paise::ZERO))
 }
 
 /// The UPI IDs this person may take money on, for the counter's "UPI to" menu.
@@ -335,6 +356,8 @@ pub fn refresh(ctx: &Shared, st: &State) {
     let ui = ctx.ui();
     let b = ui.global::<Bill>();
     b.set_upi_part(false);
+    b.set_left_to_pay("".into());
+    b.set_payer_missing(0);
     {
         let mut state = st.borrow_mut();
         if state.grant.as_ref().is_some_and(|g| g.expired() || !g.matches(&state.cart)) { state.grant = None; }
@@ -465,7 +488,7 @@ pub fn refresh(ctx: &Shared, st: &State) {
             b.set_total(fmt::money_short(to_pay));
             b.set_new_items_total(fmt::money_short(t.grand_total));
             b.set_credit_applied(if credit.0 > 0 { format!("−{}", credit.format_inr()).into() } else { "".into() });
-            b.set_paid_before(if s.editing.is_some() { format!("−{}", before.format_inr()).into() } else { "".into() });
+            b.set_paid_before(if before.0 > 0 { format!("−{}", before.format_inr()).into() } else { "".into() });
             let available: Paise = bill_credits(ctx, &s.cart).iter().map(|c| c.left()).sum();
             let left = available - credit;
             let named = retail_store::sales::names_customer(&s.cart);
@@ -497,17 +520,19 @@ pub fn refresh(ctx: &Shared, st: &State) {
                     } else {
                         "".into()
                     });
-                    b.set_due_text(if due.0 > 0 { format!("{} will be due", due.format_inr()).into() } else { "".into() });
-                    if due.0 > 0 && s.cart.customer.is_none() {
-                        message = "To leave money due, add the customer's name and mobile number first.".into();
-                        can_finish = false;
-                    }
+                    b.set_left_to_pay(if due.0 > 0 { fmt::money_short(due) } else { "".into() });
+                    // Finish asks who pays the rest: a saved customer, or a name and mobile.
+                    b.set_payer_missing(match &s.cart.customer {
+                        _ if due.0 <= 0 => 0,
+                        None => 1,
+                        Some(c) if c.id.is_none() && (c.name.trim().is_empty() || normalize_phone(&c.phone).len() != 10) => 2,
+                        Some(_) => 0,
+                    });
                 }
                 Err(e) => {
                     message = e;
                     can_finish = false;
                     b.set_change_text("".into());
-                    b.set_due_text("".into());
                 }
             }
         }
@@ -522,7 +547,6 @@ pub fn refresh(ctx: &Shared, st: &State) {
             b.set_discount("–".into());
             b.set_total("₹0".into());
             b.set_change_text("".into());
-            b.set_due_text("".into());
             b.set_inter_state(false);
         }
     }
@@ -573,7 +597,9 @@ pub fn refresh(ctx: &Shared, st: &State) {
     if s.editing.is_none() || s.cart.is_empty() {
         b.set_paid_before("".into());
     }
-    b.set_editing(s.editing.as_ref().map(|e| format!("Editing bill {} · {} paid on it already", e.number, e.paid_before.format_inr())).unwrap_or_default().into());
+    b.set_editing(s.editing.as_ref().map(|e| if e.paid_before.0 > 0 { format!("Editing bill {} · {} paid on it already", e.number, e.paid_before.format_inr()) } else { format!("Editing bill {}", e.number) }).unwrap_or_default().into());
+    // The old bill's QR still asks for its old amount, so that paper must not stay out.
+    b.set_editing_waiting(s.editing.as_ref().filter(|e| e.waiting.0 > 0).map(|e| fmt::money_short(e.waiting)).unwrap_or_default());
     // The customer's own credit from an earlier exchange, not yet on this bill.
     let theirs: Vec<_> = if s.editing.is_some() {
         vec![]
@@ -680,6 +706,8 @@ fn reset_inputs(ctx: &Shared, st: &State) {
     let b = ui.global::<Bill>();
     b.set_scan_text("".into());
     b.set_results(fmt::model(vec![]));
+    b.set_part_paid(false);
+    b.set_paid_now("".into());
     b.set_cash_given("".into());
     b.set_split_cash("".into());
     b.set_split_upi("".into());
@@ -728,8 +756,10 @@ fn all_digits(t: &str) -> bool {
 
 /// Puts the customer in Bill's cust- boxes on the bill (the details window, the customer
 /// bar's pick and its new customer): their name is needed, the mobile is 10 digits or none,
-/// and a GSTIN gives their state. False with the reason in `cust-error`.
-fn use_customer(ctx: &Shared, st: &State) -> bool {
+/// and a GSTIN gives their state. `saved` is the customer picked or already on the bill, kept
+/// when no mobile says otherwise: a saved customer may have none, and is still that customer.
+/// False with the reason in `cust-error`.
+fn use_customer(ctx: &Shared, st: &State, saved: Option<i64>) -> bool {
     let ui = ctx.ui();
     let b = ui.global::<Bill>();
     let phone = normalize_phone(&b.get_cust_phone());
@@ -755,7 +785,8 @@ fn use_customer(ctx: &Shared, st: &State) -> bool {
         }
     };
     let existing = if phone.len() == 10 { ctx.store.borrow().customer_by_phone(&phone).ok().flatten() } else { None };
-    st.borrow_mut().cart.customer = Some(CartCustomer { id: existing.map(|e| e.id), name, phone, gstin, state_code: state });
+    let id = existing.map(|e| e.id).or(saved);
+    st.borrow_mut().cart.customer = Some(CartCustomer { id, name, phone, gstin, state_code: state });
     b.set_customer_open(false);
     clear_customer_box(&b, st);
     b.set_walk_in(false);
@@ -773,7 +804,7 @@ fn pick_customer(ctx: &Shared, st: &State, c: &retail_store::parties::Customer) 
     b.set_cust_phone(c.phone.clone().into());
     b.set_cust_name(c.name.clone().into());
     b.set_cust_gstin(c.gstin.clone().into());
-    use_customer(ctx, st);
+    use_customer(ctx, st, Some(c.id));
 }
 
 fn checkout(ctx: &Shared, st: &State, cart: &Cart, with_qr: bool) -> Result<(Checkout, Paise), String> {
@@ -834,7 +865,7 @@ fn finalize(ctx: &Shared, st: &State, stock_override: Option<OwnerOverride>, wit
             b.set_done_number(format!("Bill number {}", sale.number).into());
             b.set_done_total(fmt::money_short(sale.total));
             b.set_done_change(if change.0 > 0 { format!("Give back {}", change.format_inr()).into() } else { "".into() });
-            b.set_done_due(if sale.due.0 > 0 { format!("{} is due", sale.due.format_inr()).into() } else { "".into() });
+            b.set_done_due(if sale.due.0 > 0 { format!("{} left to pay", sale.due.format_inr()).into() } else { "".into() });
             match crate::upi::wait_for_invoice(ctx, sale.invoice_id) {
                 Some(w) => {
                     b.set_done_wait_id(w.id as i32);
@@ -1106,6 +1137,19 @@ pub fn wire(ctx: &Shared) -> State {
         refresh(&c, &s);
     });
 
+    // Cash typed below the total is what is paid now, so ticking Part paid keeps it, and
+    // taking the tick off puts it back.
+    let c = ctx.clone();
+    b.on_part_paid_changed(move || {
+        let ui = c.ui();
+        let b = ui.global::<Bill>();
+        let (on, mode) = (b.get_part_paid(), b.get_pay_mode());
+        let typed = if on { b.get_cash_given() } else { b.get_paid_now() };
+        b.set_paid_now(if on && mode == 0 { typed.clone() } else { "".into() });
+        b.set_cash_given(if !on && mode == 0 { typed } else { "".into() });
+        b.invoke_payment_changed();
+    });
+
     // The whole-bill discount counts as it is typed, with no Apply button (the user,
     // 2026-12-07: "it should apply automatically when value is added"); a mistake is said
     // on Enter or on leaving the box, and Enter takes the keyboard back to the scan box.
@@ -1200,6 +1244,9 @@ pub fn wire(ctx: &Shared) -> State {
         b.set_cust_error("".into());
         b.set_cust_found("".into());
         b.set_customer_open(true);
+        if b.get_payer_missing() == 2 {
+            b.set_cust_error(format!("{} is left to pay. Their mobile number is needed.", b.get_left_to_pay()).into());
+        }
     });
 
     let c = ctx.clone();
@@ -1227,7 +1274,12 @@ pub fn wire(ctx: &Shared) -> State {
 
     let (c, s) = (ctx.clone(), st.clone());
     b.on_customer_save(move || {
-        use_customer(&c, &s);
+        // The same person with a detail changed, unless the name says it is someone else.
+        let ui = c.ui();
+        let name = ui.global::<Bill>().get_cust_name();
+        let saved = s.borrow().cart.customer.as_ref().filter(|x| x.name.trim().eq_ignore_ascii_case(name.trim())).and_then(|x| x.id);
+        let saved = saved.filter(|id| c.store.borrow().customer(*id).is_ok_and(|x| x.phone.is_empty()));
+        use_customer(&c, &s, saved);
     });
 
     // The customer bar (the user, 2026-12-01): typing finds customers by mobile or name; a
@@ -1319,7 +1371,7 @@ pub fn wire(ctx: &Shared) -> State {
 
     let (c, s) = (ctx.clone(), st.clone());
     b.on_customer_add(move || {
-        use_customer(&c, &s);
+        use_customer(&c, &s, None);
     });
 
     let (c, s) = (ctx.clone(), st.clone());
@@ -1541,7 +1593,8 @@ pub fn start_for_customer(ctx: &Shared, st: &State, customer_id: i64) -> Result<
 
 /// Opens a bill on New bill for the owner to change; it keeps its number. A bill already being
 /// made is held first; returns whether one was. How it was paid is kept: money left to pay
-/// stays left to pay, never cash received, and a UPI bill keeps its UPI ID.
+/// stays left to pay, never cash received, and a UPI bill keeps its UPI ID. A bill whose QR
+/// nobody has paid yet opens with that UPI chosen again, to print a new QR.
 pub fn start_edit(ctx: &Shared, st: &State, invoice_id: i64, owner: retail_store::setup::User) -> Result<bool, String> {
     let check = ctx.store.borrow().edit_check(invoice_id).map_err(|e| e.to_string())?;
     if let Some(why) = check.blocked {
@@ -1553,16 +1606,18 @@ pub fn start_edit(ctx: &Shared, st: &State, invoice_id: i64, owner: retail_store
     let last = doc.parts.last().map(|p| (p.mode, p.upi_id)).or_else(|| doc.carried.first().map(|c| (c.0, c.1)));
     let ui = ctx.ui();
     let b = ui.global::<Bill>();
-    match last {
-        _ if doc.due.0 > 0 => b.set_pay_mode(3),
-        Some((PaymentMode::Upi, id)) => {
-            b.set_pay_mode(1);
-            let i = id.and_then(|id| st.borrow().upi_ids.iter().position(|x| *x == id));
-            b.set_upi_index(i.unwrap_or(0) as i32);
-        }
-        _ => {}
+    let last = if check.waiting.0 > 0 { Some((PaymentMode::Upi, check.waiting_upi)) } else { last };
+    if let Some((PaymentMode::Upi, id)) = last {
+        b.set_pay_mode(1);
+        let i = id.and_then(|id| st.borrow().upi_ids.iter().position(|x| *x == id));
+        b.set_upi_index(i.unwrap_or(0) as i32);
     }
-    st.borrow_mut().editing = Some(Editing { invoice_id, number: check.number, paid_before: check.paid_before, owner });
+    if doc.due.0 > 0 {
+        b.set_part_paid(true);
+        // Its QR's amount is asked for again; the rest stays left.
+        b.set_paid_now(if check.waiting.0 > 0 { check.waiting.to_plain() } else { String::new() }.into());
+    }
+    st.borrow_mut().editing = Some(Editing { invoice_id, number: check.number, paid_before: check.paid_before, waiting: check.waiting, owner });
     refresh(ctx, st);
     Ok(held)
 }
@@ -1604,4 +1659,33 @@ pub fn wire_credit(ctx: &Shared, st: &State) {
         reset(&c, &s);
         c.toast(format!("Bill {number} stays as it was"), "info");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(mode: i32, part_paid: bool, paid_now: &str, cash: &str, split: [&str; 3]) -> Form {
+        let [c, u, k] = split;
+        Form {
+            mode, part_paid, paid_now: paid_now.into(), cash: cash.into(), split_cash: c.into(), split_upi: u.into(), split_card: k.into(),
+            upi_id: None, bill_discount: "".into(), discount_open: false, reason: 0, walk_in: false, key: "k".into(),
+        }
+    }
+
+    /// Money is left only with the tick, never more than the bill, and an amount below zero is
+    /// refused in every box: it would show more left than the bill comes to.
+    #[test]
+    fn what_is_paid_and_left_never_passes_the_bill() {
+        let rs = Paise::from_rupees;
+        let pay = |f: Form| payments(&f, rs(1_000));
+        assert_eq!(pay(form(0, true, "500", "", ["", "", ""])), Ok((vec![(PaymentMode::Cash, rs(500))], Paise::ZERO, rs(500))));
+        assert_eq!(pay(form(1, true, "", "", ["", "", ""])), Ok((vec![], Paise::ZERO, rs(1_000))));
+        assert_eq!(pay(form(0, false, "", "1200", ["", "", ""])), Ok((vec![(PaymentMode::Cash, rs(1_000))], rs(200), Paise::ZERO)));
+        assert!(pay(form(0, false, "", "500", ["", "", ""])).is_err_and(|e| e.contains("Tick Part paid")));
+        assert!(pay(form(2, true, "1001", "", ["", "", ""])).is_err());
+        for below_zero in [form(0, true, "-500", "", ["", "", ""]), form(0, false, "", "-5", ["", "", ""]), form(3, true, "", "", ["-200", "", "700"])] {
+            assert_eq!(pay(below_zero), Err("An amount cannot be below zero".into()));
+        }
+    }
 }

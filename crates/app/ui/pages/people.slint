@@ -189,6 +189,13 @@ export global People {
     in property <[BillLineView]> bd-lines;
     in property <[SumRow]> bd-sums;
     in property <[string]> bd-pays;
+    // What was paid, what is left to pay now ("" on a bill never left unpaid), what it says
+    // once nothing is, and whether the rest may be collected here.
+    in property <string> bd-paid;
+    in property <string> bd-left;
+    in property <string> bd-settled;
+    in property <bool> bd-can-collect;
+    callback bd-collect();
     // UPI marked received that never reached the shop (UPI QR PRD §5.4): the bill's UPI
     // payments, one of which the owner takes back so the bill waits and prints with its QR.
     in property <[string]> bd-upi-parts;
@@ -224,6 +231,10 @@ export global People {
     in property <string> collect-title;
     in-out property <string> collect-amount;
     in-out property <int> collect-mode: 0;
+    // On one bill: who it is and what is left; and the UPI IDs to choose from.
+    in property <string> collect-note;
+    in property <[string]> collect-upis;
+    in-out property <int> collect-upi;
     callback save-collect();
     in-out property <bool> customer-open;
     in-out property <string> c-name;
@@ -339,6 +350,44 @@ export global People {
     in-out property <int> vc-range: 0;
     in property <string> vc-summary;
     in property <[ListRow]> vc-rows;
+}
+
+// What is left to pay, in figures read from across the counter, or that it is paid in full:
+// on a bill and on a stitching order.
+export component LeftFigure inherits VerticalLayout {
+    in property <string> word;
+    in property <string> value;
+    in property <string> kind;
+    property <color> ink: root.kind == "success" ? Theme.success : root.kind == "warning" ? Theme.warning : Theme.text-primary;
+    accessible-role: text;
+    accessible-label: root.word + " " + root.value;
+    alignment: start;
+    if root.word != "": Text { text: root.word; font-size: Theme.fs-sub; font-weight: 600; color: root.kind == "warning" ? root.ink : Theme.text-secondary; accessible-role: none; }
+    if root.word != "": Text { text: root.value; font-size: Theme.fs-amount; font-weight: 700; color: root.ink; accessible-role: none; }
+    if root.word == "": HorizontalLayout {
+        spacing: Theme.s2;
+        alignment: start;
+        if root.kind == "success": VerticalLayout { alignment: center; Icon { source: Icons.circle-check; width: 28px * Theme.scale; height: 28px * Theme.scale; colorize: root.ink; } }
+        Text { text: root.value; font-size: Theme.fs-title; font-weight: 700; color: root.ink; vertical-alignment: center; accessible-role: none; }
+    }
+}
+
+// Money a customer brings for what they owe: on their account, or on one bill. The one window
+// for both, wherever it is opened from.
+export component CollectWindow inherits Dialog {
+    title: People.collect-title;
+    close => { People.collect-open = false; }
+    if People.collect-note != "": Muted { text: People.collect-note; wrap: word-wrap; }
+    Field { label: "Amount received ₹"; input-type: InputType.decimal; text <=> People.collect-amount; init => { self.focus-input(); self.select-all(); } }
+    Segmented { label: "Paid by"; options: ["Cash", "UPI", "Card", "Bank"]; current <=> People.collect-mode; }
+    if People.collect-mode == 1 && People.collect-upis.length > 1: Select { label: "UPI to"; options: People.collect-upis; current-index <=> People.collect-upi; }
+    if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.s2;
+        Button { text: "Cancel"; kind: "subtle"; clicked => { People.collect-open = false; } }
+        Button { text: "Save payment"; kind: "primary"; clicked => { People.save-collect(); } }
+    }
 }
 
 component StatementDialog inherits Dialog {
@@ -590,7 +639,7 @@ export component BillsPage inherits Rectangle {
             drill: true;
             h-title: "Bill";
             h-a: "Items";
-            h-b: People.bill-range == 4 ? "Discount" : "Due";
+            h-b: People.bill-range == 4 ? "Discount" : "Left to pay";
             h-c: "Total";
             h-tag: People.bill-range == 4 ? "Status" : "Paid by";
             // Room for the customer and the date.
@@ -690,12 +739,35 @@ export component BillsPage inherits Rectangle {
                             }
                         }
                     }
+                    // Between how it was paid and its totals, so the items keep their room.
+                    if People.bd-left != "" || People.bd-settled != "": VerticalLayout {
+                        width: 220px * Theme.scale;
+                        alignment: start;
+                        spacing: Theme.s2;
+                        LeftFigure {
+                            word: People.bd-left != "" ? "Left to pay" : "";
+                            value: People.bd-left != "" ? People.bd-left : People.bd-settled;
+                            kind: People.bd-left != "" ? "warning" : "success";
+                        }
+                        if People.bd-can-collect && App.can-collect-dues && !App.is-accountant: Button {
+                            text: "Collect " + People.bd-left;
+                            kind: "primary";
+                            large: true;
+                            has-icon: true;
+                            icon: Icons.banknote;
+                            clicked => { People.bd-collect(); }
+                        }
+                    }
                     VerticalLayout {
-                        width: 300px;
+                        width: 270px;
                         spacing: 2px;
                         for r in People.bd-sums: HorizontalLayout {
                             Text { text: r.label; font-size: r.strong ? Theme.fs-body + 2px : Theme.fs-table; font-weight: r.strong ? 700 : 400; color: Theme.text-primary; horizontal-stretch: 1; }
                             Text { text: r.value; font-size: r.strong ? Theme.fs-body + 2px : Theme.fs-table; font-weight: r.strong ? 700 : 400; color: Theme.text-primary; horizontal-alignment: right; }
+                        }
+                        if People.bd-paid != "": HorizontalLayout {
+                            Text { text: "Paid"; font-size: Theme.fs-body + 2px; font-weight: 700; color: Theme.text-primary; horizontal-stretch: 1; }
+                            Text { text: People.bd-paid; font-size: Theme.fs-body + 2px; font-weight: 700; color: Theme.text-primary; horizontal-alignment: right; }
                         }
                     }
                 }
@@ -728,7 +800,7 @@ export component BillsPage inherits Rectangle {
             if People.bd-can-return && !App.is-accountant: Button { text: "Return or exchange"; kind: "secondary"; has-icon: true; icon: Icons.rotate; clicked => { People.return-bill(); } }
             // Always there on a standing bill, so the owner knows where editing is; greyed out
             // with the reason below when this bill cannot be edited (the user, 2026-11-27).
-            if People.bd-cancelled == "" && !App.is-accountant: Button { text: App.is-owner ? "Edit bill" : "Edit bill (owner)"; kind: "primary"; enabled: People.bd-can-edit; has-icon: true; icon: Icons.pencil; clicked => { People.edit-bill(); } }
+            if People.bd-cancelled == "" && !App.is-accountant: Button { text: App.is-owner ? "Edit bill" : "Edit bill (owner)"; kind: People.bd-can-collect ? "secondary" : "primary"; enabled: People.bd-can-edit; has-icon: true; icon: Icons.pencil; clicked => { People.edit-bill(); } }
         }
         if !People.bd-can-edit && People.bd-cancelled == "" && People.bd-edit-blocked != "" && !App.is-accountant: Muted { text: People.bd-edit-blocked; wrap: word-wrap; }
         if People.bd-cancelled == "": Divider { }
@@ -860,20 +932,6 @@ export component CustomersPage inherits Rectangle {
     }
 
     if People.st-open: StatementDialog { }
-
-    if People.collect-open: Dialog {
-        title: People.collect-title;
-        close => { People.collect-open = false; }
-        Field { label: "Amount received ₹"; input-type: InputType.decimal; text <=> People.collect-amount; init => { self.focus-input(); } }
-        Segmented { label: "Paid by"; options: ["Cash", "UPI", "Card", "Bank"]; current <=> People.collect-mode; }
-        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
-        HorizontalLayout {
-            alignment: end;
-            spacing: Theme.s2;
-            Button { text: "Cancel"; kind: "subtle"; clicked => { People.collect-open = false; } }
-            Button { text: "Save payment"; kind: "primary"; clicked => { People.save-collect(); } }
-        }
-    }
 
     if People.pi-open: PartyImportDialog { }
 
@@ -1101,7 +1159,7 @@ export component CustomerDetailPage inherits Rectangle {
                 min-height: 160px;
                 rows: People.cd-bills;
                 h-title: "Bill";
-                h-b: "Due";
+                h-b: "Left to pay";
                 h-c: "Total";
                 h-tag: "Paid by";
                 action: "Receipt";
@@ -1116,20 +1174,6 @@ export component CustomerDetailPage inherits Rectangle {
     }
 
     if People.st-open: StatementDialog { }
-
-    if People.collect-open: Dialog {
-        title: People.collect-title;
-        close => { People.collect-open = false; }
-        Field { label: "Amount received ₹"; input-type: InputType.decimal; text <=> People.collect-amount; init => { self.focus-input(); } }
-        Segmented { label: "Paid by"; options: ["Cash", "UPI", "Card", "Bank"]; current <=> People.collect-mode; }
-        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
-        HorizontalLayout {
-            alignment: end;
-            spacing: Theme.s2;
-            Button { text: "Cancel"; kind: "subtle"; clicked => { People.collect-open = false; } }
-            Button { text: "Save payment"; kind: "primary"; clicked => { People.save-collect(); } }
-        }
-    }
 
     if People.od-open: Dialog {
         title: People.od-title;

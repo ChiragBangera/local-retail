@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.36 |
+| Version | 0.37 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -307,7 +307,7 @@ stock exceptions.
 - Advanced filters remain available without blocking ordinary access.
 - The lists of one page never repeat each other under another name. Each holds one
   thing, its count is in its name when something waits in it, and money owed is called
-  money, never "dues" next to "due today". A list with dates has the When row of §5.6,
+  money, or on a bill "Left to pay", never "dues" next to "due today". A list with dates has the When row of §5.6,
   goes by one day that its column shows, and is in that day's order. A search looks
   through every list at once.
 
@@ -328,6 +328,11 @@ Use for one product, vendor, customer, sale, purchase, return, or journal.
 - Where money is still to be collected, that amount is the largest figure on the page
   and in the window that takes it (§7.1, amount to collect), beside the total and every
   payment with its day and how it was paid. The printed copies carry the same figures.
+- A bill that had money left to pay shows Paid, a large **Left to pay**, and one button
+  with the amount, "Collect ₹500", which takes money for that bill. Collecting money is
+  one window everywhere (`CollectWindow`). The bill's copies print the box a stitching
+  slip has: total, each payment with its day, and LEFT TO PAY or PAID IN FULL (NOTHING
+  LEFT when goods brought back cleared it). Bills paid at once look and print as before.
 - Related sections use tabs or anchored headings based on depth.
 - Actions live in one consistent header/command location.
 - Audit, accounting, and technical details use progressive disclosure.
@@ -422,6 +427,16 @@ Behavior:
   every line into an analytics panel.
 - Keep the amount to pay in one accent-tinted band, outlined in high contrast.
   Keep totals and the finish action visible while the cashier reviews the cart.
+- Payment is Cash, UPI, Card or Split, with a **Part paid** tick under it. The tick is
+  never on by itself: an amount below the total says how much is left and to tick Part
+  paid, so a slip of the keyboard never becomes something a customer owes. Ticked, one
+  box asks for Paid now (empty is nothing; cash already typed moves into it), or the
+  Split boxes stay, and a strip under To pay says **Left to pay** in the warning color.
+- Money left to pay needs someone to pay it: Finish asks who, for a name and a mobile
+  number. A saved customer without a mobile is still that customer.
+- A bill opened for editing with money left has Part paid ticked and Paid now empty. If
+  its printed QR was never paid, UPI is chosen and the banner says to take the old bill
+  back, with the amount its QR asks for.
 - Show F4 beside the customer field. When search results appear, show the keys
   to select, add and clear where the window has room.
 - Who the bill is for leads the bill workspace (decided 2026-12-01: the owner's
@@ -1337,7 +1352,8 @@ app's version in small grey text at the bottom.
 
 | Date | Version | Change |
 | --- | --- | --- |
-| 2026-12-25 | 0.36 | Price tags, from the user (they came out faint): a Darkness choice in Settings → Printers, tried by the test sticker before it is saved, heavier small words on tags, and no second print by itself of anything that may be partly on paper (§6.3). |
+| 2026-12-25 | 0.37 | Price tags, from the user (they came out faint): a Darkness choice in Settings → Printers, tried by the test sticker before it is saved, heavier small words on tags, and no second print by itself of anything that may be partly on paper (§6.3). |
+| 2026-12-25 | 0.36 | Bills paid in part, from the user: a Part paid tick on New bill in place of "Split / later", what is left in a strip under To pay, and Finish asking who pays the rest (§6.2); the bill window shows Paid and Left to pay and collects the rest on that bill, with one Collect window for the whole app and the money box on its copies (§5.5). |
 | 2026-12-23 | 0.35 | The phone app updates itself (§18.22), from the user, so that it is installed by hand only once more. |
 | 2026-12-22 | 0.34 | The vendor bill's lines, from the user's photo of the shop's screen (the bottom edge of every box was missing, and choosing One code for all put another box under each line, "very ugly and unusable"): frames drawn over their boxes, and their code scanned in a window and shown in the Tags box (§8.1). |
 | 2026-12-22 | 0.33 | The phone app, from the user (send any bill on WhatsApp, see bills of any day and products on request, and "it should look new and modern"): one blue panel and round pieces in place of the flat bordered look (§18.2); Counter, Bills, and Products along the bottom (§18.12, §18.20); sending a bill (§18.21). On the PC the menu always shows the page that is open, a key held down presses a button once, and Enter on a saved bill prints, then starts the next (§8.6). |

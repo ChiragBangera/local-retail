@@ -1369,6 +1369,82 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 a.invoke_close_day();
             }
         }
+        // Part paid: cash below the total, ticked, asking who pays the rest, split, saved, and
+        // the bill open again; "qrediting" is a bill whose QR nobody has paid yet. On Bills:
+        // the list, the bill with money left, Collect, and all of it paid.
+        ("bill", "partcash" | "partpaid" | "partwho" | "partsplit" | "partdone" | "partediting" | "qrediting") | ("bills", "partlist" | "part" | "collect" | "partprinted" | "partfull" | "partfullprinted") => {
+            let Some(state) = ctx.bill_state.borrow().clone() else { return };
+            crate::ctx::go(ctx, "bill");
+            for q in ["kurti teal", "saree red"] {
+                if let Some(v) = ctx.store.borrow().search_variants(q, 1).unwrap_or_default().first() {
+                    crate::bill::add_after_new_product(ctx, &state, v.variant_id);
+                }
+            }
+            let b = ui.global::<crate::Bill>();
+            let p = ui.global::<crate::People>();
+            let newest = || ctx.store.borrow().invoices("", None, None, 1).ok().and_then(|v| v.first().map(|i| i.id as i32)).unwrap_or(0);
+            if extra == "qrediting" {
+                b.set_walk_in(true);
+                b.set_pay_mode(1);
+                b.invoke_payment_changed();
+                b.invoke_print_with_qr();
+                b.invoke_new_bill();
+                p.invoke_open_bill(newest());
+                return p.invoke_edit_bill();
+            }
+            if extra != "partwho" {
+                b.set_cust_phone("9845012345".into());
+                b.invoke_customer_phone_changed("9845012345".into());
+                b.invoke_customer_save();
+            }
+            b.set_cash_given("500".into());
+            b.invoke_cash_changed();
+            if extra == "partcash" {
+                return;
+            }
+            b.set_part_paid(true);
+            b.invoke_part_paid_changed();
+            if extra == "partsplit" {
+                b.set_pay_mode(3);
+                b.set_split_cash("300".into());
+                b.set_split_card("200".into());
+                b.invoke_payment_changed();
+            }
+            if extra == "partwho" {
+                b.set_ask_who(true);
+                ui.global::<crate::Nav>().invoke_go("bill-customer".into());
+            }
+            if matches!(extra, "partpaid" | "partwho" | "partsplit") {
+                return;
+            }
+            b.invoke_finish();
+            if extra == "partdone" {
+                return;
+            }
+            b.invoke_new_bill();
+            let id = newest();
+            if extra == "partediting" {
+                p.invoke_open_bill(id);
+                return p.invoke_edit_bill();
+            }
+            crate::ctx::go(ctx, "bills");
+            p.invoke_bills_changed();
+            if extra == "partlist" {
+                return;
+            }
+            p.invoke_open_bill(id);
+            if extra != "part" && extra != "partprinted" {
+                p.invoke_bd_collect();
+            }
+            if extra.starts_with("partfull") {
+                p.set_collect_mode(1);
+                p.invoke_save_collect();
+            }
+            if extra.ends_with("printed") {
+                p.set_bd_view(1);
+                p.invoke_bd_view_changed();
+            }
+        }
         ("bill", "upi") | ("bill", "qr") | ("bill", "qrdone") => {
             // Three items paid by UPI: the QR on screen, or the bill printed with a QR and
             // waiting for the money.
@@ -2500,10 +2576,8 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                     b.set_cust_phone("9844400112".into());
                     b.invoke_customer_phone_changed("9844400112".into());
                     b.invoke_customer_save();
-                    b.set_pay_mode(3);
-                    b.set_split_cash("200".into());
-                    b.set_split_upi("".into());
-                    b.set_split_card("".into());
+                    b.set_part_paid(true);
+                    b.set_paid_now("200".into());
                     b.invoke_payment_changed();
                     if extra == "overlimit" {
                         b.invoke_finish();

@@ -226,7 +226,7 @@ pub struct InvoiceSummary {
     pub date: String,
     pub customer_name: String,
     pub total: Paise,
-    /// Left due on the bill, less what its returns took off the dues.
+    /// What is left to pay on the bill now.
     pub due: Paise,
     pub status: String,
     /// Pieces on the bill (2 of one shirt is 2), not lines (the user, 2026-11-26).
@@ -315,6 +315,14 @@ pub struct InvoiceDoc {
     /// For a bill the owner edited, what was paid on its earlier versions and still counts:
     /// how, the UPI ID, and how much, the latest first.
     pub carried: Vec<(PaymentMode, Option<i64>, Paise)>,
+    /// What is left to pay now (`due` is what was left when the bill was made).
+    pub left: Paise,
+    /// Payments made later on this bill, for what was left.
+    pub later: Vec<PaidPart>,
+    /// What returns took off what was left; no money moved.
+    pub off_by_returns: Paise,
+    /// What money paid on the customer's account, on no one bill, cleared of this one.
+    pub on_account: Paise,
     /// UPI printed on the bill as a QR and still waiting.
     pub upi_waiting: Paise,
     pub cashier: String,
@@ -660,26 +668,28 @@ pub(crate) fn invoice_rows(conn: &Connection, search: &str, from: Option<Date>, 
     {
         let (like, typed) = bill_search(search);
         let mut st = conn.prepare(&format!(
-            "SELECT i.id, i.number, i.date, i.customer_name, i.total, MAX(i.due - {off}, 0), i.status, (SELECT COALESCE(SUM(l.qty), 0) FROM sales_lines l WHERE l.invoice_id = i.id),
+            "SELECT i.id, i.number, i.date, i.customer_name, i.total, i.due, i.status, (SELECT COALESCE(SUM(l.qty), 0) FROM sales_lines l WHERE l.invoice_id = i.id),
                     EXISTS(SELECT 1 FROM sales_returns r WHERE r.invoice_id = i.id AND r.undone_at IS NULL),
                     (EXISTS(SELECT 1 FROM store_credit_uses u WHERE u.invoice_id = i.id) OR (i.advance_applied > 0 AND i.edit_of IS NULL AND i.tailoring_order_id IS NULL)),
                     {full},
                     (SELECT COALESCE(SUM(r.total), 0) FROM sales_returns r WHERE r.invoice_id = i.id),
                     (WITH RECURSIVE v(id) AS (SELECT i.id UNION ALL SELECT s.edit_of FROM sales_invoices s JOIN v ON s.id = v.id WHERE s.edit_of IS NOT NULL)
-                     SELECT COALESCE(GROUP_CONCAT(DISTINCT p.mode), '') FROM payments p WHERE p.doc_type = 'sale' AND p.direction = 'in' AND p.doc_id IN (SELECT id FROM v)),
+                     SELECT COALESCE(GROUP_CONCAT(DISTINCT m.mode), '') FROM (SELECT p.mode FROM payments p WHERE p.doc_type = 'sale' AND p.direction = 'in' AND p.doc_id IN (SELECT id FROM v)
+                        UNION ALL SELECT p.mode FROM payments p WHERE p.bill_id = i.id) m),
                     EXISTS(SELECT 1 FROM upi_waits w WHERE w.invoice_id = i.id AND w.status = 'waiting'),
-                    substr(i.created_at, 12, 5)
+                    substr(i.created_at, 12, 5),
+                    CASE WHEN i.status = 'final' AND i.tailoring_book = 0 AND i.due > 0 THEN i.customer_id END
              FROM sales_invoices i
              WHERE i.edited_into IS NULL AND (i.tailoring_order_id IS NOT NULL) = ?7 AND (lower(i.number || ' ' || i.customer_name || ' ' || i.customer_phone) LIKE ?1
                     OR lower(i.number || ' ' || i.customer_name || ' ' || i.customer_phone) LIKE ?6)
                AND (?2 IS NULL OR i.date >= ?2) AND (?3 IS NULL OR i.date <= ?3)
                AND (?5 IS NULL OR i.cashier_id = ?5) AND (?8 IS NULL OR i.customer_id = ?8) AND (?9 IS NULL OR i.id < ?9)
              ORDER BY i.id DESC LIMIT ?4",
-            full = returned_in_full("i"),
-            off = dues_off_by_returns("i")
+            full = returned_in_full("i")
         ))?;
+        let owes = |r: &rusqlite::Row| r.get::<_, Option<i64>>(15);
         let rows = st.query_map(params![like, from.map(fmt_date), to.map(fmt_date), limit, cashier, typed, stitching, customer, before], |r| {
-            Ok(InvoiceSummary {
+            Ok((owes(r)?, InvoiceSummary {
                 id: r.get(0)?,
                 number: r.get(1)?,
                 date: r.get(2)?,
@@ -699,9 +709,18 @@ pub(crate) fn invoice_rows(conn: &Connection, search: &str, from: Option<Date>, 
                 },
                 upi_waiting: r.get(13)?,
                 time: r.get(14)?,
-            })
+            }))
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut rows: Vec<(Option<i64>, InvoiceSummary)> = rows.collect::<Result<_, _>>()?;
+        // What is left now on the bills not paid at once, worked out together for the list.
+        let mut who: Vec<i64> = rows.iter().filter_map(|(c, _)| *c).collect();
+        who.sort_unstable();
+        who.dedup();
+        let left = crate::dues::left_on_bills(conn, &who)?;
+        for (_, b) in rows.iter_mut().filter(|(c, _)| c.is_some()) {
+            b.due = left.get(&b.id).copied().unwrap_or(Paise::ZERO);
+        }
+        Ok(rows.into_iter().map(|(_, b)| b).collect())
     }
 }
 
@@ -757,6 +776,10 @@ impl Store {
                     paid_to: Vec::new(),
                     parts: Vec::new(),
                     carried: Vec::new(),
+                    left: Paise::ZERO,
+                    later: Vec::new(),
+                    off_by_returns: Paise::ZERO,
+                    on_account: Paise::ZERO,
                     upi_waiting: Paise::ZERO,
                     cashier,
                     status,
@@ -798,25 +821,22 @@ impl Store {
                 })
             })?
             .collect::<Result<_, _>>()?;
-        let mut st = self.conn().prepare(
-            "SELECT p.mode, p.amount, COALESCE(b.name, ''), p.id, p.date, p.utr, p.upi_id FROM payments p LEFT JOIN bank_accounts b ON b.account_code = p.account_code
-               OR b.account_code = (SELECT ba.account_code FROM upi_ids u JOIN bank_accounts ba ON ba.id = u.bank_account_id WHERE u.id = p.upi_id)
-             WHERE p.doc_type = 'sale' AND p.doc_id = ?1 AND p.direction = 'in' GROUP BY p.id ORDER BY p.id",
-        )?;
-        #[allow(clippy::type_complexity)]
-        let rows: Vec<(String, i64, String, i64, String, String, Option<i64>)> =
-            st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect::<Result<_, _>>()?;
         let banks: i64 = self.conn().query_row("SELECT COUNT(*) FROM bank_accounts WHERE active = 1", [], |r| r.get(0))?;
         let any_upi: bool = self.conn().query_row("SELECT EXISTS(SELECT 1 FROM upi_ids WHERE active = 1)", [], |r| r.get(0))?;
-        for (m, a, bank, pid, date, utr, upi_id) in rows {
-            if let Some(m) = PaymentMode::parse(&m) {
-                doc.payments.push((m, Paise(a)));
-                // Name the account when the shop has bank accounts set up for UPI or more than one.
-                let named = matches!(m, PaymentMode::Upi | PaymentMode::Bank) && (banks > 1 || any_upi);
-                let to = if named { bank } else { String::new() };
-                doc.paid_to.push(to.clone());
-                doc.parts.push(PaidPart { id: pid, mode: m, amount: Paise(a), to, date, utr, upi_id });
-            }
+        // Name the account when the shop has bank accounts set up for UPI or more than one.
+        let named = banks > 1 || any_upi;
+        doc.parts = paid_parts_where(self.conn(), "p.doc_type = 'sale' AND p.doc_id = ?1 AND p.direction = 'in'", id, named)?;
+        doc.later = paid_parts_where(self.conn(), "p.bill_id = ?1", id, named)?;
+        doc.payments = doc.parts.iter().map(|p| (p.mode, p.amount)).collect();
+        doc.paid_to = doc.parts.iter().map(|p| p.to.clone()).collect();
+        doc.left = crate::dues::left_on_bill(self.conn(), id)?;
+        let (stitching, off): (bool, i64) =
+            self.conn().query_row(&format!("SELECT tailoring_book = 1, {} FROM sales_invoices i WHERE i.id = ?1", dues_off_by_returns("i")), [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if doc.status == "final" && !stitching {
+            // What cleared the rest: payments on the bill, then returns, then the account.
+            let cleared = doc.due - doc.left - doc.later.iter().map(|p| p.amount).sum::<Paise>();
+            doc.off_by_returns = Paise(off).min(cleared).max(Paise::ZERO);
+            doc.on_account = (cleared - doc.off_by_returns).max(Paise::ZERO);
         }
         doc.carried = crate::cancel::paid_parts(self.conn(), id)?.into_iter().filter(|p| p.4).map(|(mode, _, upi_id, amount, _)| (mode, upi_id, amount)).collect();
         doc.upi_waiting = Paise(self.conn().query_row(
@@ -827,6 +847,29 @@ impl Store {
         let _ = state_name;
         Ok(doc)
     }
+}
+
+/// Payments matching `filter` (`?1` is the bill), in the order they came in, each with the
+/// bank account it went to when accounts are `named`.
+fn paid_parts_where(conn: &Connection, filter: &str, invoice_id: i64, named: bool) -> StoreResult<Vec<PaidPart>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT p.mode, p.amount, COALESCE(b.name, ''), p.id, p.date, p.utr, p.upi_id FROM payments p LEFT JOIN bank_accounts b ON b.account_code = p.account_code
+           OR b.account_code = (SELECT ba.account_code FROM upi_ids u JOIN bank_accounts ba ON ba.id = u.bank_account_id WHERE u.id = p.upi_id)
+         WHERE {filter} GROUP BY p.id ORDER BY p.id"
+    ))?;
+    let rows = st.query_map([invoice_id], |r| {
+        let to = r.get(2)?;
+        Ok((r.get::<_, String>(0)?, PaidPart { id: r.get(3)?, mode: PaymentMode::Cash, amount: Paise(r.get(1)?), to, date: r.get(4)?, utr: r.get(5)?, upi_id: r.get(6)? }))
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        let (mode, part) = r?;
+        if let Some(mode) = PaymentMode::parse(&mode) {
+            let to = if named && matches!(mode, PaymentMode::Upi | PaymentMode::Bank) { part.to } else { String::new() };
+            out.push(PaidPart { mode, to, ..part });
+        }
+    }
+    Ok(out)
 }
 
 fn find_by_key(conn: &Connection, key: &str) -> StoreResult<Option<FinalizedSale>> {
@@ -1026,7 +1069,17 @@ pub(crate) fn write_sale_as(tx: &Connection, cashier: &User, cart: &Cart, co: &C
     let total = result.totals.grand_total;
     let has_customer = customer.id.is_some() || !customer.name.trim().is_empty();
     let customer_id = match customer.id {
-        Some(id) => Some(id),
+        Some(id) => {
+            // A mobile given for a saved customer who had none is kept for them, unless it is
+            // someone else's.
+            if phone.len() == 10 {
+                tx.execute(
+                    "UPDATE customers SET phone = ?1 WHERE id = ?2 AND COALESCE(phone, '') = '' AND NOT EXISTS (SELECT 1 FROM customers WHERE phone = ?1)",
+                    params![phone, id],
+                )?;
+            }
+            Some(id)
+        }
         None if !customer.name.trim().is_empty() && phone.len() == 10 => {
             let existing: Option<i64> = tx.query_row("SELECT id FROM customers WHERE phone = ?1", [phone], |r| r.get(0)).optional()?;
             match existing {

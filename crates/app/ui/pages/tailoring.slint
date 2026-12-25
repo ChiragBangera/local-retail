@@ -6,7 +6,7 @@ import { ScrollView, ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { TextBox, DateField, Button, IconButton, Field, Select, Segmented, Check, Banner, Pill, Muted, Icons, Icon, Divider, VDivider, Panel, EmptyState, TableHeader, Th, Td, Dialog, DialogBody, PageTitle, SectionTitle, FieldLabel, Kpi, KpiBand, RowButton } from "../components.slint";
 import { App, ListRow } from "../state.slint";
-import { ListTable } from "people.slint";
+import { ListTable, LeftFigure } from "people.slint";
 
 export struct OrderRow {
     id: int,
@@ -306,23 +306,6 @@ component DaysRow inherits FlexboxLayout {
     @children
 }
 
-// What is still to pay, in figures read from across the counter (the user, 2026-12-20: "how
-// much to collect … in big letters").
-component LeftFigure inherits VerticalLayout {
-    property <color> ink: Tailor.d-left-kind == "success" ? Theme.success : Tailor.d-left-kind == "warning" ? Theme.warning : Theme.text-primary;
-    accessible-role: text;
-    accessible-label: Tailor.d-left-word + " " + Tailor.d-left;
-    alignment: start;
-    if Tailor.d-left-word != "": Text { text: Tailor.d-left-word; font-size: Theme.fs-sub; font-weight: 600; color: Tailor.d-left-kind == "warning" ? root.ink : Theme.text-secondary; accessible-role: none; }
-    if Tailor.d-left-word != "": Text { text: Tailor.d-left; font-size: Theme.fs-amount; font-weight: 700; color: root.ink; accessible-role: none; }
-    if Tailor.d-left-word == "": HorizontalLayout {
-        spacing: Theme.s2;
-        alignment: start;
-        if Tailor.d-left-kind == "success": VerticalLayout { alignment: center; Icon { source: Icons.circle-check; width: 28px * Theme.scale; height: 28px * Theme.scale; colorize: root.ink; } }
-        Text { text: Tailor.d-left; font-size: Theme.fs-title; font-weight: 700; color: root.ink; vertical-alignment: center; accessible-role: none; }
-    }
-}
-
 component PaidRow inherits HorizontalLayout {
     in property <string> what;
     in property <string> when;
@@ -350,7 +333,8 @@ component PaidLines inherits VerticalLayout {
 // Both side by side: on the order's page, and in the window that takes the money.
 component MoneyShown inherits HorizontalLayout {
     spacing: Theme.s5;
-    LeftFigure { width: 220px * Theme.scale; }
+    // What is still to pay, large (the user, 2026-12-20: "how much to collect … in big letters").
+    LeftFigure { width: 220px * Theme.scale; word: Tailor.d-left-word; value: Tailor.d-left; kind: Tailor.d-left-kind; }
     VDivider { }
     PaidLines { horizontal-stretch: 1; }
 }

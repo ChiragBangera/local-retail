@@ -10,7 +10,7 @@ import { HomePage } from "pages/home.slint";
 import { BillPage, Bill, BillRow, SearchRow } from "pages/bill.slint";
 import { StockListPage, StockEditPage, StockReturnPage, Stock, PurchaseRow, StockLine, BillFileRow } from "pages/stock.slint";
 import { TailoringPage, TailoringNewPage, TailoringDetailPage, Tailor, OrderRow, PaidLine, JobKind, Measure, JobForm, JobView, EventRow } from "pages/tailoring.slint";
-import { BillsPage, CustomersPage, CustomerDetailPage, VendorsPage, People, ListTable, BillLineView, SumRow } from "pages/people.slint";
+import { BillsPage, CustomersPage, CustomerDetailPage, VendorsPage, CollectWindow, People, ListTable, BillLineView, SumRow } from "pages/people.slint";
 import { MoneyPage, ReportsPage, BackupPage, SettingsPage, OwnUsePage, OffersPage, Admin, KeptFilter } from "pages/admin.slint";
 import { ReturnsPage, Returns, ReturnLine } from "pages/returns.slint";
 import { StockCountPage, Count, CountRow, FullRow } from "pages/count.slint";
@@ -371,20 +371,9 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Dues collected at the counter, from the bill's customer card (Users and Access PRD §6.1).
-    if App.page == "bill" && People.collect-open: Dialog {
-        title: People.collect-title;
-        close => { People.collect-open = false; }
-        Field { label: "Amount received ₹"; input-type: InputType.decimal; text <=> People.collect-amount; init => { self.focus-input(); } }
-        Segmented { label: "Paid by"; options: ["Cash", "UPI", "Card", "Bank"]; current <=> People.collect-mode; }
-        if People.dialog-error != "": Banner { kind: "danger"; text: People.dialog-error; }
-        HorizontalLayout {
-            alignment: end;
-            spacing: Theme.s2;
-            Button { text: "Cancel"; kind: "subtle"; clicked => { People.collect-open = false; } }
-            Button { text: "Save payment"; kind: "primary"; clicked => { People.save-collect(); } }
-        }
-    }
+    // Money left to pay, collected from a customer's page, their card on New bill, or a bill
+    // (Users and Access PRD §6.1).
+    if People.collect-open: CollectWindow { }
 
     // Choosing a PIN (Users and Access PRD §8).
     if App.cp-open: Dialog {

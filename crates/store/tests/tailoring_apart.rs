@@ -103,7 +103,7 @@ fn tailoring_keeps_its_own_book() {
     assert!(s.tailoring_orders(OrderList::Owed, None, "").unwrap().is_empty());
     assert!(s.collect_stitching_due(&owner, oid, PaymentMode::Cash, rs(1), None).is_err(), "nothing is owed any more");
     assert_eq!(s.tailoring_cash().unwrap(), rs(400));
-    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().0, Paise::ZERO);
+    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().for_qr(), Paise::ZERO);
 
     // The karigar is paid from the tailoring money, never more cash than is there.
     assert!(s.pay_worker(&owner, karigar, PaymentMode::Cash, rs(250), "").is_ok());

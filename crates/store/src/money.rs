@@ -56,29 +56,67 @@ pub struct PaymentRow {
 }
 
 impl Store {
-    /// Customer pays off part or all of their dues.
+    /// Customer pays off part or all of what they owe, on their account and not on one bill:
+    /// it clears the oldest bills first.
     pub fn receive_due(&mut self, user: &User, customer_id: i64, mode: PaymentMode, amount: Paise, note: &str) -> StoreResult<i64> {
         crate::people::require_allowed(self.conn(), user, crate::people::Allow::CollectDues)?;
-        if amount.0 <= 0 {
-            return invalid("Enter the amount received");
-        }
         let c = self.customer(customer_id)?;
         if amount > c.dues {
             return invalid(format!("{} owes {}. You entered more than that", c.name, c.dues.max(Paise::ZERO)));
         }
+        self.receive_owed(user, &c, None, mode, amount, None, note)
+    }
+
+    /// Customer pays part or all of what was left on one bill, by the UPI ID chosen when it is
+    /// UPI. Never more than is left on that bill.
+    pub fn receive_bill_due(&mut self, user: &User, invoice_id: i64, mode: PaymentMode, amount: Paise, upi_id: Option<i64>) -> StoreResult<i64> {
+        crate::people::require_allowed(self.conn(), user, crate::people::Allow::CollectDues)?;
+        let (number, status, customer_id, stitching): (String, String, Option<i64>, bool) = self
+            .conn()
+            .query_row("SELECT number, status, customer_id, tailoring_book = 1 FROM sales_invoices WHERE id = ?1", [invoice_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound("Bill".into()))?;
+        if status != "final" {
+            return invalid("This bill is cancelled, so nothing is left to pay on it");
+        }
+        if stitching {
+            return invalid("This is a stitching bill. Collect its money on the order in Tailoring");
+        }
+        let left = crate::dues::left_on_bill(self.conn(), invoice_id)?;
+        let Some(cid) = customer_id.filter(|_| left.0 > 0) else {
+            return invalid(format!("Nothing is left to pay on bill {number}"));
+        };
+        if amount > left {
+            return invalid(format!("Only {} is left to pay on bill {number}. You entered more than that", left.format_inr()));
+        }
+        let c = self.customer(cid)?;
+        self.receive_owed(user, &c, Some(invoice_id), mode, amount, upi_id, &format!("Bill {number}"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn receive_owed(&mut self, user: &User, c: &crate::parties::Customer, bill: Option<i64>, mode: PaymentMode, amount: Paise, upi_id: Option<i64>, note: &str) -> StoreResult<i64> {
+        if amount.0 <= 0 {
+            return invalid("Enter the amount received");
+        }
         let day = today();
         self.tx(|tx| {
-            let (account, upi) = money_account(tx, mode, None, true)?;
+            let (account, upi) = money_account(tx, mode, upi_id, true)?;
             let pid = record_payment(
                 tx,
-                &Pay { incoming: true, party_type: "customer", party_id: Some(customer_id), mode, account: &account, upi_id: upi, amount, date: day, doc_type: "due_receipt", doc_id: 0, note: note.trim(), user_id: user.id, utr: "" },
+                &Pay { incoming: true, party_type: "customer", party_id: Some(c.id), mode, account: &account, upi_id: upi, amount, date: day, doc_type: "due_receipt", doc_id: 0, note: note.trim(), user_id: user.id, utr: "" },
             )?;
-            tx.execute("UPDATE payments SET doc_id = id WHERE id = ?1", [pid])?;
-            let memo = format!("Dues received from {}", c.name);
+            tx.execute("UPDATE payments SET doc_id = id, bill_id = ?2 WHERE id = ?1", rusqlite::params![pid, bill])?;
+            let memo = match bill {
+                Some(_) => format!("Received from {} on {}", c.name, note.trim().to_lowercase()),
+                None => format!("Dues received from {}", c.name),
+            };
             let mut j = Journal::new();
             j.debit(&account, amount, &memo).credit(acct::RECEIVABLES, amount, &memo);
             post_journal(tx, day, "due_receipt", pid, &memo, Some(user.id), &j)?;
-            audit(tx, Some(user.id), "payment.receive_due", "customer", Some(customer_id), &amount.to_plain())?;
+            audit(tx, Some(user.id), "payment.receive_due", "customer", Some(c.id), &match bill {
+                Some(_) => format!("{} on {}", amount.to_plain(), note.trim().to_lowercase()),
+                None => amount.to_plain(),
+            })?;
             Ok(pid)
         })
     }

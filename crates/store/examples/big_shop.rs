@@ -130,7 +130,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let cart = Cart { lines, customer, discount_reason: "Regular".into(), ..Default::default() };
         let total: i64 = s.preview_sale(&cart).map(|p| p.totals.grand_total.0).unwrap_or(0);
         let mode = if dice.below(3) == 0 { PaymentMode::Bank } else { PaymentMode::Cash };
-        let co = Checkout { upi_id: None, upi_waiting: Paise::ZERO, payments: vec![(mode, Paise(total))], client_key: new_client_key(), stock_override: None, tailoring_order_id: None, advance_applied: Paise::ZERO };
+        // One named bill in five has half of it left to pay.
+        let paid = if cart.customer.is_some() && n % 5 == 0 { Paise(total / 2) } else { Paise(total) };
+        let co = Checkout { upi_id: None, upi_waiting: Paise::ZERO, payments: vec![(mode, paid)], client_key: new_client_key(), stock_override: None, tailoring_order_id: None, advance_applied: Paise::ZERO };
         if s.finalize_sale(&owner, &cart, &co).is_ok() {
             made += 1;
         }

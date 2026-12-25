@@ -117,8 +117,11 @@ pub struct InvoiceData {
     pub totals: Vec<(String, String)>,
     pub total: String,
     pub amount_words: String,
+    /// How a bill paid at once was paid, a line each. A bill with a money box has none.
     pub payments: Vec<String>,
-    pub due: String,
+    /// A bill that had money left to pay: its total, each payment with its day, and what is
+    /// left, in one box in place of the total and the payments. A stitching bill always.
+    pub money: Option<MoneyBox>,
     pub footer: String,
     /// e.g. "Return by 26 Nov 2026 · Exchange by 19 Dec 2026".
     pub policy: String,
@@ -134,27 +137,28 @@ pub struct InvoiceData {
     pub stitching: Option<StitchingPrint>,
 }
 
-/// The stitching order a tailoring bill is for. Its money prints in the box, in place of the
-/// bill's totals, payments and due.
+/// The stitching order a tailoring bill is for.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct StitchingPrint {
     /// e.g. "TO/2026-27/0004".
     pub order: String,
     pub booked: String,
-    pub money: MoneyBox,
 }
 
-/// What a stitching order comes to, what was paid on it, and what is left: the box on both
-/// copies of its slip and on its bill.
+/// What a stitching order or a bill not paid at once comes to, what was paid on it, and what
+/// is left: the box on both copies of the slip and on the bill.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MoneyBox {
     pub total: String,
     pub paid: Vec<PaidRow>,
     /// Still to pay; empty once it is paid in full.
     pub left: String,
+    /// What it says when nothing is left: "PAID IN FULL" when empty. Goods that came back
+    /// may have cleared it instead.
+    pub settled: String,
 }
 
-/// Money paid on a stitching order: "Advance paid ₹500".
+/// Money paid on it: "Advance paid ₹500".
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PaidRow {
     pub label: String,
@@ -1007,20 +1011,18 @@ mod tests {
             stitching: Some(StitchingPrint {
                 order: "TO/2026-27/0004".into(),
                 booked: "22 Nov 2026".into(),
-                money: MoneyBox {
-                    total: "₹700".into(),
-                    paid: vec![paid("Advance paid", "₹200", &["22 Nov 2026 · Cash"]), paid("Paid at hand over", "₹400", &["26 Nov 2026 · UPI"])],
-                    left: "₹100".into(),
-                },
+            }),
+            money: Some(MoneyBox {
+                total: "₹700".into(),
+                paid: vec![paid("Advance paid", "₹200", &["22 Nov 2026 · Cash"]), paid("Paid at hand over", "₹400", &["26 Nov 2026 · UPI"])],
+                left: "₹100".into(),
+                ..Default::default()
             }),
             ..Default::default()
         };
         let full = InvoiceData {
             upi: None,
-            stitching: bill.stitching.clone().map(|st| StitchingPrint {
-                money: MoneyBox { paid: vec![paid("Advance paid", "₹200", &["22 Nov 2026 · Cash"]), paid("Paid at hand over", "₹500", &["26 Nov 2026 · Cash"])], left: String::new(), ..st.money },
-                ..st
-            }),
+            money: bill.money.clone().map(|m| MoneyBox { paid: vec![paid("Advance paid", "₹200", &["22 Nov 2026 · Cash"]), paid("Paid at hand over", "₹500", &["26 Nov 2026 · Cash"])], left: String::new(), ..m }),
             ..bill.clone()
         };
         for (template, b) in [("receipt.typ", &bill), ("invoice.typ", &bill), ("receipt.typ", &full), ("invoice.typ", &full)] {
@@ -1034,6 +1036,59 @@ mod tests {
         if let Ok(dir) = std::env::var("DOCS_SAMPLE_DIR") {
             let narrow = InvoiceData { width: "58".into(), ..bill.clone() };
             for (name, doc, dpi) in [("stitching-a4", PrintDoc::InvoiceA4(&bill), 100.0), ("stitching-80", PrintDoc::Receipt(&bill), 203.2), ("stitching-58", PrintDoc::Receipt(&narrow), 203.2), ("stitching-paid", PrintDoc::Receipt(&full), 203.2)] {
+                std::fs::write(format!("{dir}/{name}.png"), &r.prepare(doc).unwrap().pngs(dpi).unwrap()[0]).unwrap();
+            }
+        }
+    }
+
+    /// A shop bill with money left to pay prints the stitching bill's box: the total, each
+    /// payment with its day, and what is left or that it is paid in full. A bill paid at once
+    /// has no box. `DOCS_SAMPLE_DIR` keeps the pictures.
+    #[test]
+    fn a_part_paid_bill_says_what_is_left_in_a_box() {
+        let r = Renderer::new();
+        let bill = InvoiceData {
+            shop_name: "Demo Silks".into(),
+            shop_address: "Main Road, Udupi".into(),
+            title: "Bill of supply".into(),
+            number: "INV/2026-27/0042".into(),
+            date: "24 Dec 2026".into(),
+            customer_name: "Asha Rao".into(),
+            customer_phone: "9845077665".into(),
+            lines: vec![InvoiceLine { no: "1".into(), description: "Shirt · Size M · Blue".into(), hsn: "620520".into(), qty: "1".into(), price: "₹1,100.00".into(), discount: "₹100.00".into(), amount: "₹1,000.00".into(), ..Default::default() }],
+            totals: vec![("Price before discount".into(), "₹1,100.00".into()), ("Discount".into(), "−₹100.00".into())],
+            total: "₹1,000.00".into(),
+            amount_words: "One thousand rupees only".into(),
+            footer: "Thank you for shopping with us.".into(),
+            policy: "Return by 31 Dec 2026 · Exchange by 23 Jan 2027".into(),
+            bill_bars: code128_bars("26270042").unwrap_or_default(),
+            width: "80".into(),
+            money: Some(MoneyBox { total: "₹1,000".into(), paid: vec![paid("Paid", "₹500", &["24 Dec 2026 · Cash"])], left: "₹500".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let none = InvoiceData { money: Some(MoneyBox { total: "₹1,000".into(), left: "₹1,000".into(), ..Default::default() }), ..bill.clone() };
+        let full = InvoiceData {
+            money: Some(MoneyBox { total: "₹1,000".into(), paid: vec![paid("Paid", "₹500", &["24 Dec 2026 · Cash"]), paid("Paid later", "₹500", &["2 Jan 2027 · UPI to SBI current account", "UPI ref 4123 4567 8901"])], left: String::new(), ..Default::default() }),
+            ..bill.clone()
+        };
+        let returned = InvoiceData { width: "58".into(), money: Some(MoneyBox { total: "₹1,000".into(), paid: vec![paid("Goods returned", "₹1,000", &[])], settled: "NOTHING LEFT".into(), ..Default::default() }), ..bill.clone() };
+        let at_once = InvoiceData { money: None, payments: vec!["Paid by Cash ₹1,000.00".into()], ..bill.clone() };
+        for template in ["receipt.typ", "invoice.typ"] {
+            let says = |b: &InvoiceData| text_of(&r, template, serde_json::to_string(b).unwrap());
+            let (left, nothing, paid_up, plain) = (says(&bill), says(&none), says(&full), says(&at_once));
+            for word in ["Price before discount", "Discount", "Total", "24 Dec 2026 · Cash", "LEFT TO PAY", "₹500"] {
+                assert!(left.contains(word), "{word} is not on {template}: {left}");
+            }
+            assert_eq!(left.matches("Total").count(), 1, "one total on {template}: {left}");
+            assert!(nothing.contains("Nothing paid yet") && nothing.contains("LEFT TO PAY") && !nothing.contains("advance"), "{nothing}");
+            assert!(paid_up.contains("PAID IN FULL") && paid_up.contains("Paid later") && paid_up.contains("UPI ref 4123 4567 8901") && !paid_up.contains("LEFT"), "{paid_up}");
+            let back = says(&returned);
+            assert!(back.contains("NOTHING LEFT") && !back.contains("PAID IN FULL"), "{back}");
+            assert!(!plain.contains("PAID IN FULL") && !plain.contains("LEFT") && plain.contains("Paid by Cash"), "{plain}");
+        }
+        if let Ok(dir) = std::env::var("DOCS_SAMPLE_DIR") {
+            let narrow = InvoiceData { width: "58".into(), ..bill.clone() };
+            for (name, doc, dpi) in [("part-paid-a4", PrintDoc::InvoiceA4(&bill), 100.0), ("part-paid-80", PrintDoc::Receipt(&bill), 203.2), ("part-paid-58", PrintDoc::Receipt(&narrow), 203.2), ("part-paid-full", PrintDoc::Receipt(&full), 203.2), ("part-paid-returned-58", PrintDoc::Receipt(&returned), 203.2)] {
                 std::fs::write(format!("{dir}/{name}.png"), &r.prepare(doc).unwrap().pngs(dpi).unwrap()[0]).unwrap();
             }
         }
@@ -1072,12 +1127,12 @@ mod tests {
                 },
                 SlipJob { job_type: "Saree Fall and Pico".into(), fabric: "Cloth from our shop".into(), charge: "₹150".into(), ..Default::default() },
             ],
-            money: Some(MoneyBox { total: "₹700".into(), paid: vec![paid("Advance paid", "₹350", &["26 Nov 2026 · Cash ₹200", "28 Nov 2026 · UPI ₹150"])], left: "₹350".into() }),
+            money: Some(MoneyBox { total: "₹700".into(), paid: vec![paid("Advance paid", "₹350", &["26 Nov 2026 · Cash ₹200", "28 Nov 2026 · UPI ₹150"])], left: "₹350".into(), ..Default::default() }),
             width: "80".into(),
             upi: Some(UpiQr::new(&req, false).unwrap()),
         };
         let none = SlipData { money: Some(MoneyBox { total: "₹12,500".into(), left: "₹12,500".into(), ..Default::default() }), customer_name: "Venkataramana Subrahmanya Bhat".into(), upi: None, ..slip.clone() };
-        let full = SlipData { money: Some(MoneyBox { total: "₹700".into(), paid: vec![paid("Advance paid", "₹700", &["26 Nov 2026 · Cash"])], left: String::new() }), upi: None, ..slip.clone() };
+        let full = SlipData { money: Some(MoneyBox { total: "₹700".into(), paid: vec![paid("Advance paid", "₹700", &["26 Nov 2026 · Cash"])], left: String::new(), ..Default::default() }), upi: None, ..slip.clone() };
         let free = SlipData { money: None, upi: None, ..slip.clone() };
         let pages = |d: &SlipData| -> Vec<String> { text_of(&r, "slip.typ", serde_json::to_string(d).unwrap()).split('\u{c}').map(String::from).collect() };
         let both = pages(&slip);

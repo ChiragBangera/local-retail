@@ -606,31 +606,6 @@ impl Store {
         Ok(upi.map(|u| u.request(amount, note, reference)))
     }
 
-    /// What is still to pay on a bill: its UPI still waiting plus what is left of its dues
-    /// after the customer's payments, which clear the oldest bills first. The UPI ID is the
-    /// one the waiting UPI was printed with. Cancelled bills owe nothing.
-    pub fn bill_still_to_pay(&self, invoice_id: i64) -> StoreResult<(Paise, Option<i64>)> {
-        let c = self.conn();
-        let (status, customer_id, due): (String, Option<i64>, i64) =
-            c.query_row("SELECT status, customer_id, due FROM sales_invoices WHERE id = ?1", [invoice_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        if status != "final" {
-            return Ok((Paise::ZERO, None));
-        }
-        let (waiting, upi): (i64, Option<i64>) = c.query_row(
-            "SELECT COALESCE(SUM(left_to_settle), 0), MAX(upi_id) FROM upi_waits WHERE invoice_id = ?1 AND status = 'waiting'",
-            [invoice_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let tailoring: bool = c.query_row("SELECT tailoring_book = 1 FROM sales_invoices WHERE id = ?1", [invoice_id], |r| r.get(0))?;
-        let dues_left = match (customer_id, due > 0) {
-            // A stitching bill's dues are the tailoring business's own, collected on the bill.
-            (_, true) if tailoring => crate::tailoring_money::due_left(c, invoice_id)?,
-            (Some(cid), true) => bill_dues_left(c, cid, invoice_id)?,
-            _ => Paise::ZERO,
-        };
-        Ok((Paise(waiting) + dues_left, upi))
-    }
-
     /// Bills printed with a UPI QR whose money is still waiting, oldest first.
     pub fn upi_waiting(&self) -> StoreResult<Vec<UpiWait>> {
         self.waits("w.status = 'waiting'", rusqlite::params![])
@@ -874,31 +849,6 @@ impl Store {
 enum Settle<'a> {
     Money { mode: PaymentMode, upi_id: Option<i64>, utr: &'a str },
     Dues { new_customer: Option<(String, String)> },
-}
-
-/// What is left of one bill's dues after the customer's payments, which clear the oldest
-/// bills and old dues first (as dues by age counts them).
-fn bill_dues_left(conn: &Connection, customer_id: i64, invoice_id: i64) -> StoreResult<Paise> {
-    let mut paid: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE party_type = 'customer' AND party_id = ?1 AND doc_type = 'due_receipt'",
-        [customer_id],
-        |r| r.get(0),
-    )?;
-    let mut st = conn.prepare(
-        "SELECT kind, id, amount FROM (
-            SELECT 1 AS kind, id, date, due AS amount FROM sales_invoices WHERE customer_id = ?1 AND status = 'final' AND tailoring_book = 0 AND due > 0
-            UNION ALL SELECT 0, id, date, amount FROM opening_balances WHERE party_type = 'customer' AND party_id = ?1)
-         ORDER BY date, kind, id",
-    )?;
-    let charges: Vec<(i64, i64, i64)> = st.query_map([customer_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
-    for (kind, id, amount) in charges {
-        let used = paid.min(amount).max(0);
-        paid -= used;
-        if kind == 1 && id == invoice_id {
-            return Ok(Paise(amount - used));
-        }
-    }
-    Ok(Paise::ZERO)
 }
 
 /// Bills still waiting for UPI, for checks such as end-of-day closing.

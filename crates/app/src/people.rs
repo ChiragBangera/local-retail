@@ -1,6 +1,6 @@
 //! Bills list, customers and dues, vendors and tailors.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use retail_domain::Paise;
@@ -31,7 +31,8 @@ pub(crate) fn bill_tag(b: &retail_store::sales::InvoiceSummary) -> &'static str 
 }
 
 /// How a bill was paid, in a few words for its row: "Cash + UPI", "Exchange credit + Cash",
-/// "UPI waiting", or "Not paid" when it is all dues.
+/// "UPI waiting", "On account" when only money on the customer's account cleared it, or "Not
+/// paid" when it is all left.
 pub(crate) fn paid_words(b: &retail_store::sales::InvoiceSummary) -> String {
     let mut ways: Vec<&str> = Vec::new();
     if b.exchange {
@@ -41,8 +42,15 @@ pub(crate) fn paid_words(b: &retail_store::sales::InvoiceSummary) -> String {
     if b.upi_waiting {
         ways.push("UPI waiting");
     }
-    if ways.is_empty() && b.due.0 > 0 && b.status == "final" {
-        return "Not paid".into();
+    if ways.is_empty() && b.status == "final" {
+        // No payment names this bill: what is no longer left, goods brought back apart, came
+        // off it from money paid on the account.
+        if !b.returned_in_full && b.due < b.total - b.returned_total {
+            return "On account".into();
+        }
+        if b.due.0 > 0 {
+            return "Not paid".into();
+        }
     }
     ways.join(" + ")
 }
@@ -185,9 +193,19 @@ fn show_bill_lines(ctx: &Shared, p: &People, doc: &retail_store::sales::InvoiceD
     if doc.upi_waiting.0 > 0 {
         pays.push(format!("To pay by UPI {}", doc.upi_waiting.format_inr()));
     }
-    if doc.due.0 > 0 {
-        pays.push(format!("Left due {}", doc.due.format_inr()));
+    for part in &doc.later {
+        pays.push(crate::print::paid_line(part, doc.date));
     }
+    if doc.on_account.0 > 0 {
+        pays.push(format!("Paid on account {}", doc.on_account.format_inr()));
+    }
+    // A bill that had money left to pay: what is paid of it and what is still left, large.
+    let owed = doc.due.0 > 0 && doc.status == "final";
+    let paid = doc.total - doc.left - doc.upi_waiting - doc.off_by_returns;
+    p.set_bd_paid(if owed { fmt::money_short(paid) } else { "".into() });
+    p.set_bd_left(if doc.left.0 > 0 { fmt::money_short(doc.left) } else { "".into() });
+    p.set_bd_settled(if owed && doc.left.is_zero() && doc.upi_waiting.is_zero() { if doc.off_by_returns.0 > 0 { "Nothing left" } else { "Paid in full" } } else { "" }.into());
+    p.set_bd_can_collect(doc.left.0 > 0);
     if let Some(r) = doc.return_by {
         pays.push(format!("Return by {}", retail_store::clock::display_date(r)));
     }
@@ -236,13 +254,7 @@ fn open_bill(ctx: &Shared, id: i64) {
     let p = ui.global::<People>();
     p.set_bd_id(id as i32);
     p.set_bd_number(doc.number.clone().into());
-    let mut info = vec![doc.customer_name.clone(), retail_store::clock::display_date(doc.date), doc.total.format_inr()];
-    // Less what its returns took off the dues (the unpaid part is cancelled first).
-    let off: Paise = ctx.store.borrow().returns_of_bill(id).unwrap_or_default().iter().filter(|r| !r.undone).map(|r| r.off_dues).sum();
-    if doc.due > off && doc.status == "final" {
-        info.push(format!("{} due", (doc.due - off).format_inr()));
-    }
-    info.push(format!("Made by {}", doc.cashier));
+    let info = [doc.customer_name.clone(), retail_store::clock::display_date(doc.date), doc.total.format_inr(), format!("Made by {}", doc.cashier)];
     p.set_bd_info(info.join(" · ").into());
     show_bill_lines(ctx, &p, &doc);
     let edit = ctx.store.borrow().edit_check(id);
@@ -324,6 +336,29 @@ fn upi_not_arrived(ctx: &Shared, owner: retail_store::setup::User, reason: Strin
             ctx.error(&e);
         }
     }
+}
+
+/// What the Collect window is taking money for.
+#[derive(Clone, Copy)]
+enum CollectFor {
+    /// What a customer owes in all.
+    Account(i64),
+    /// What is left on one bill.
+    Bill(i64),
+}
+
+/// Opens the Collect window with everything owed filled in, to change when they pay less.
+fn show_collect(ctx: &Shared, title: String, note: String, owed: Paise, upis: Vec<String>) {
+    let ui = ctx.ui();
+    let p = ui.global::<People>();
+    p.set_collect_title(title.into());
+    p.set_collect_note(note.into());
+    p.set_collect_amount(owed.to_plain().into());
+    p.set_collect_mode(0);
+    p.set_collect_upis(fmt::strings(upis));
+    p.set_collect_upi(0);
+    p.set_dialog_error("".into());
+    p.set_collect_open(true);
 }
 
 /// Puts a cancelled bill's items on New bill to be corrected and finished (PRD §13).
@@ -824,20 +859,31 @@ pub fn wire(ctx: &Shared) {
     let c = ctx.clone();
     p.on_customers_changed(move || refresh_customers(&c));
 
-    let target = Rc::new(Cell::new(0i64));
-    let (c, t) = (ctx.clone(), target.clone());
+    // One window collects on a customer's account and on one bill.
+    let target = Rc::new(Cell::new(CollectFor::Account(0)));
+    let upi_ids: Rc<RefCell<Vec<i64>>> = Rc::default();
+    let (c, t, ids) = (ctx.clone(), target.clone(), upi_ids.clone());
     p.on_collect(move |id| {
         let Ok(cust) = c.store.borrow().customer(id as i64) else { return };
-        let ui = c.ui();
-        let p = ui.global::<People>();
         if cust.dues.0 <= 0 {
             return c.toast(format!("{} does not owe anything", cust.name), "success");
         }
-        t.set(id as i64);
-        p.set_collect_title(format!("Collect from {} (owes {})", cust.name, cust.dues.format_inr()).into());
-        p.set_collect_amount(cust.dues.to_plain().into());
-        p.set_dialog_error("".into());
-        p.set_collect_open(true);
+        t.set(CollectFor::Account(cust.id));
+        ids.borrow_mut().clear();
+        show_collect(&c, format!("Collect from {}", cust.name), format!("Owes {}. It pays off the oldest bills first.", fmt::money_short(cust.dues)), cust.dues, vec![]);
+    });
+
+    let (c, t, ids) = (ctx.clone(), target.clone(), upi_ids.clone());
+    p.on_bd_collect(move || {
+        let id = c.ui().global::<People>().get_bd_id() as i64;
+        let Ok(doc) = c.store.borrow().invoice(id) else { return };
+        if doc.left.0 <= 0 {
+            return c.toast(format!("Nothing is left to pay on bill {}", doc.number), "success");
+        }
+        t.set(CollectFor::Bill(id));
+        let upis = c.user().and_then(|u| c.store.borrow().upi_choices(&u).ok()).unwrap_or_default();
+        *ids.borrow_mut() = upis.iter().map(|u| u.id).collect();
+        show_collect(&c, format!("Collect on bill {}", doc.number), format!("{} · {} left to pay", doc.customer_name, fmt::money_short(doc.left)), doc.left, upis.iter().map(|u| u.label()).collect());
     });
 
     let (c, t) = (ctx.clone(), target.clone());
@@ -850,21 +896,33 @@ pub fn wire(ctx: &Shared) {
         };
         let mode = PaymentMode::ALL[p.get_collect_mode().clamp(0, 3) as usize];
         let user = c.actor();
-        let r = c.store.borrow_mut().receive_due(&user, t.get(), mode, amount, "");
-        match r {
-            Ok(_) => {
-                p.set_collect_open(false);
+        let upi = upi_ids.borrow().get(p.get_collect_upi().max(0) as usize).copied().filter(|_| mode == PaymentMode::Upi);
+        let saved = match t.get() {
+            CollectFor::Account(id) => c.store.borrow_mut().receive_due(&user, id, mode, amount, ""),
+            CollectFor::Bill(id) => c.store.borrow_mut().receive_bill_due(&user, id, mode, amount, upi),
+        };
+        if let Err(e) = saved {
+            return p.set_dialog_error(e.to_string().into());
+        }
+        p.set_collect_open(false);
+        let page = ui.global::<crate::App>().get_page();
+        match t.get() {
+            CollectFor::Account(id) => {
                 refresh_customers(&c);
-                if c.ui().global::<crate::App>().get_page() == "customer-detail" {
-                    open_customer(&c, t.get());
+                if page == "customer-detail" {
+                    open_customer(&c, id);
                 }
-                if c.ui().global::<crate::App>().get_page() == "bill" {
+                if page == "bill" {
                     crate::bill::refresh_card_now(&c);
                 }
-                c.toast(format!("Received {}", amount.format_inr()), "success");
             }
-            Err(e) => p.set_dialog_error(e.to_string().into()),
+            // The bill stays open, saying what is left now, ready to print again.
+            CollectFor::Bill(id) => {
+                open_bill(&c, id);
+                refresh_bills(&c);
+            }
         }
+        c.toast(format!("Received {}", amount.format_inr()), "success");
     });
 
     let c = ctx.clone();

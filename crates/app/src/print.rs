@@ -47,7 +47,7 @@ pub fn warm_up() {
 /// What [`warm_up`] draws: every kind of text a receipt and a slip have.
 fn first_docs() -> [Doc; 2] {
     let word = || "Local Retail".to_string();
-    let money = || MoneyBox { total: "₹1".into(), paid: vec![PaidRow { label: word(), amount: "₹1".into(), when: vec![word()] }], left: "₹1".into() };
+    let money = || MoneyBox { total: "₹1".into(), paid: vec![PaidRow { label: word(), amount: "₹1".into(), when: vec![word()] }], left: "₹1".into(), ..Default::default() };
     let receipt = InvoiceData {
         shop_name: word(),
         title: word(),
@@ -82,8 +82,8 @@ pub fn upi_qr(store: &Store, upi_id: Option<i64>, amount: Paise, note: &str, ref
 /// printed with a QR carried (UPI QR PRD §5.4). A bill the owner edited counts the UPI it was
 /// paid with before the change. `None` when no UPI was taken.
 fn paid_upi_qr(store: &Store, inv: &retail_store::sales::InvoiceDoc, stitching: bool) -> Option<retail_docs::UpiQr> {
-    // The latest first: this version's own payments, then what earlier versions carried.
-    let own = inv.parts.iter().rev().map(|p| (p.mode, p.upi_id, p.amount));
+    // The latest first: what was paid later, this version's own payments, then what earlier versions carried.
+    let own = inv.later.iter().rev().chain(inv.parts.iter().rev()).map(|p| (p.mode, p.upi_id, p.amount));
     let upi: Vec<_> = own.chain(inv.carried.iter().copied()).filter(|p| p.0 == PaymentMode::Upi).collect();
     let amount = upi.iter().map(|p| p.2).sum();
     let mut upi_id = upi.first()?.1;
@@ -96,7 +96,7 @@ fn paid_upi_qr(store: &Store, inv: &retail_store::sales::InvoiceDoc, stitching: 
 
 pub(crate) fn invoice_data(store: &Store, invoice_id: i64, width: &str, shared: bool) -> Result<InvoiceData, String> {
     let inv = store.invoice(invoice_id).map_err(|e| e.to_string())?;
-    let (still_to_pay, upi_id) = store.bill_still_to_pay(invoice_id).map_err(|e| e.to_string())?;
+    let still = store.bill_still_to_pay(invoice_id).map_err(|e| e.to_string())?;
     let c = &inv.company;
     // A stitching bill belongs to the tailoring business (Tailoring module §9): its own name,
     // no GSTIN, the order it is for, and its money in one box, in whole rupees like its slip.
@@ -181,9 +181,11 @@ pub(crate) fn invoice_data(store: &Store, invoice_id: i64, width: &str, shared: 
     };
     let business = stitching.as_ref().map(|s| &s.business);
     let pick = |own: Option<&String>, shop: &String| own.filter(|x| !x.is_empty()).cloned().unwrap_or_else(|| shop.clone());
-    let due = match &stitching {
-        Some(s) => s.due_left,
-        None => inv.due,
+    // A bill with money left, then or now, says it in the box; one paid at once lists how.
+    let money = match &stitching {
+        Some(s) => Some(money_box(inv.total, &s.paid, s.due_left)),
+        None if inv.due.0 > 0 && cancelled.is_empty() => Some(bill_box(store, &inv)),
+        None => None,
     };
     Ok(InvoiceData {
         shop_name: pick(business.map(|b| &b.name), &c.name),
@@ -218,8 +220,8 @@ pub(crate) fn invoice_data(store: &Store, invoice_id: i64, width: &str, shared: 
         totals,
         total: inv.total.format_inr(),
         amount_words: amount_in_words(inv.total.0),
-        payments,
-        due: if due.0 > 0 { due.format_inr() } else { String::new() },
+        payments: if money.is_some() { Vec::new() } else { payments },
+        money,
         footer: match business {
             Some(b) => format!("Thank you for choosing {}.", pick(Some(&b.name), &c.name)),
             None if c.invoice_footer.is_empty() => "Thank you for shopping with us.".into(),
@@ -235,15 +237,15 @@ pub(crate) fn invoice_data(store: &Store, invoice_id: i64, width: &str, shared: 
         // The short all-digit code (scans on 58 mm paper); the full number for an odd one.
         bill_bars: if cancelled.is_empty() { retail_docs::code128_bars(&retail_domain::numbering::bill_scan_code(&inv.number).unwrap_or_else(|| inv.number.clone())).unwrap_or_default() } else { String::new() },
         width: width.into(),
-        // One QR per document: for exactly what is still to pay; on a bill fully paid with
+        // One QR per document: for the UPI it waits for, else what is left to pay; on a bill fully paid with
         // UPI in it, the same QR it was paid with, marked paid, so every copy prints the
         // bill as it was paid (the user, 2026-12-04); none on a cancelled bill.
         // A stitching bill's QR is on the tailoring business's own UPI ID.
         upi: if !cancelled.is_empty() {
             None
-        } else if still_to_pay.0 > 0 {
-            let upi_id = if stitching.is_some() { upi_id.or_else(|| store.tailoring_upi().ok().flatten()) } else { upi_id };
-            upi_qr(store, upi_id, still_to_pay, &format!("Bill {}", inv.number), &inv.number, shared)
+        } else if still.for_qr().0 > 0 {
+            let upi_id = if stitching.is_some() { still.upi_id.or_else(|| store.tailoring_upi().ok().flatten()) } else { still.upi_id };
+            upi_qr(store, upi_id, still.for_qr(), &format!("Bill {}", inv.number), &inv.number, shared)
         } else {
             paid_upi_qr(store, &inv, stitching.is_some())
         },
@@ -251,7 +253,6 @@ pub(crate) fn invoice_data(store: &Store, invoice_id: i64, width: &str, shared: 
         stitching: stitching.map(|s| retail_docs::StitchingPrint {
             order: s.order_number.clone(),
             booked: crate::fmt::date_text(&s.booked_on),
-            money: money_box(inv.total, &s.paid, s.due_left),
         }),
     })
 }
@@ -271,6 +272,51 @@ pub(crate) fn paid_line(p: &retail_store::sales::PaidPart, bill_day: time::Date)
 pub(crate) fn utr_text(utr: &str) -> String {
     let chars: Vec<char> = utr.chars().collect();
     chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
+}
+
+/// What a bill not paid at once comes to, everything paid on it with its day, and what is
+/// left. The lines add up to the total.
+pub(crate) fn bill_box(store: &Store, inv: &retail_store::sales::InvoiceDoc) -> MoneyBox {
+    let money = |p: Paise| -> String { crate::fmt::money_short(p).into() };
+    let row = |label: &str, amount: Paise, when: Vec<String>| PaidRow { label: label.into(), amount: money(amount), when };
+    let paid = |label: &str, p: &retail_store::sales::PaidPart| {
+        let to = if p.to.is_empty() { String::new() } else { format!(" to {}", p.to) };
+        let mut when = vec![format!("{} · {}{to}", crate::fmt::date_text(&p.date), p.mode.label())];
+        if !p.utr.is_empty() {
+            when.push(format!("UPI ref {}", utr_text(&p.utr)));
+        }
+        row(label, p.amount, when)
+    };
+    let mut rows = Vec::new();
+    let credits = store.credits_on_bill(inv.id).unwrap_or_default();
+    for c in &credits {
+        rows.push(row("Exchange credit", c.used, vec![c.items.clone()]));
+    }
+    // An edited bill keeps what was paid on it before, each way with its days.
+    for (mode, _, amount) in inv.carried.iter().rev() {
+        let days: Vec<String> = store.days_paid_before(inv.id, *mode).unwrap_or_default().iter().map(|d| crate::fmt::date_text(d)).collect();
+        rows.push(row("Paid", *amount, vec![if days.is_empty() { mode.label().to_string() } else { format!("{} · {}", days.join(", "), mode.label()) }]));
+    }
+    let before = inv.advance_applied - credits.iter().map(|c| c.used).sum::<Paise>() - inv.carried.iter().map(|c| c.2).sum::<Paise>();
+    if before.0 > 0 {
+        rows.push(row("Paid earlier", before, vec![]));
+    }
+    rows.extend(inv.parts.iter().map(|p| paid("Paid", p)));
+    rows.extend(inv.later.iter().map(|p| paid("Paid later", p)));
+    if inv.on_account.0 > 0 {
+        rows.push(row("Paid on account", inv.on_account, vec![]));
+    }
+    if inv.off_by_returns.0 > 0 {
+        rows.push(row("Goods returned", inv.off_by_returns, vec![]));
+    }
+    // UPI the bill still waits for is no payment yet: its own line beside what is left for
+    // later, or itself what is left.
+    if inv.left.0 > 0 && inv.upi_waiting.0 > 0 {
+        rows.push(row("To pay now by UPI", inv.upi_waiting, vec![]));
+    }
+    let left = if inv.left.0 > 0 { inv.left } else { inv.upi_waiting };
+    let settled = if inv.off_by_returns.0 > 0 { "NOTHING LEFT" } else { "PAID IN FULL" }.to_string();
+    MoneyBox { total: money(inv.total), paid: rows, left: if left.0 > 0 { money(left) } else { String::new() }, settled }
 }
 
 /// What a stitching order comes to, what was paid on it (each time with its day and way), and
@@ -300,6 +346,7 @@ fn money_box(total: Paise, paid: &[retail_store::tailoring_money::OrderPayment],
             })
             .collect(),
         left: if left.0 > 0 { crate::fmt::money_short(left).into() } else { String::new() },
+        ..Default::default()
     }
 }
 
@@ -1199,5 +1246,101 @@ mod picture_tests {
         for (doc, pages) in super::first_docs().iter().zip([1, 2]) {
             assert_eq!(r.prepare(doc.as_doc()).unwrap().pages(), pages, "{}", doc.kind());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retail_domain::Qty;
+    use retail_store::catalog::{ProductInput, ProductKind, VariantInput};
+    use retail_store::details::Detail;
+    use retail_store::returns::{Destination, ReturnRequest, Settlement};
+    use retail_store::sales::{Cart, CartCustomer, CartDiscount, CartLine, Checkout, new_client_key};
+    use retail_store::setup::CompanySetup;
+
+    fn rs(r: i64) -> Paise {
+        Paise::from_rupees(r)
+    }
+
+    fn checkout(cash: Paise, upi_waiting: Paise) -> Checkout {
+        let payments = if cash.0 > 0 { vec![(PaymentMode::Cash, cash)] } else { vec![] };
+        Checkout { payments, client_key: new_client_key(), stock_override: None, tailoring_order_id: None, advance_applied: Paise::ZERO, upi_id: None, upi_waiting }
+    }
+
+    /// The box on a bill's copy, its lines and what is left adding up to the total.
+    fn printed(s: &Store, id: i64) -> (Vec<String>, String) {
+        let d = invoice_data(s, id, "80", false).unwrap();
+        assert!(d.payments.is_empty(), "the box says how it was paid: {:?}", d.payments);
+        let m = d.money.expect("a money box");
+        let read = |x: &str| if x.is_empty() { Paise::ZERO } else { Paise::parse(x).unwrap() };
+        assert_eq!(m.paid.iter().map(|p| read(&p.amount)).sum::<Paise>() + read(&m.left), read(&m.total), "{:?}", m.paid);
+        (m.paid.iter().map(|p| format!("{} {}", p.label, p.amount)).collect(), m.left)
+    }
+
+    /// Whatever happens to a bill not paid at once, its box adds up: edited, collected on,
+    /// paid on the account, goods returned, or part of it waiting for UPI.
+    #[test]
+    fn the_box_on_a_part_paid_bill_adds_up() {
+        let mut s = Store::open_in_memory().unwrap();
+        let setup = CompanySetup { name: "Demo Silks".into(), gst_registered: true, gstin: "29AAAAA0000A1ZY".into(), state_code: "29".into(), owner_name: "O".into(), owner_pin: "4826".into(), ..Default::default() };
+        let owner = s.create_company(&setup).unwrap();
+        let bank = s.add_bank_account(&owner, &retail_store::bank::BankAccountInput { name: "SBI current account".into(), ..Default::default() }).unwrap();
+        s.add_upi_id(&owner, &retail_store::bank::UpiIdInput { upi_id: "demo@sbi".into(), payee_name: "Demo Silks".into(), bank_account_id: bank, business: true, direct: true, merchant_code: String::new(), cashier_allowed: true }).unwrap();
+        for (kind, value) in [(Detail::Item, "Shirt"), (Detail::Size, "M")] {
+            if s.listed_value(kind.clone(), value).unwrap().is_none() {
+                s.add_detail_value(&owner, kind, value).unwrap();
+            }
+        }
+        let pid = s
+            .create_product(&owner, &ProductInput { item: "Shirt".into(), kind: ProductKind::Garment, hsn: "620520".into(), unit: "PCS".into(), variants: vec![VariantInput { size: "M".into(), price: rs(1_000), mrp: rs(1_000), ..Default::default() }], ..Default::default() })
+            .unwrap();
+        let v = s.product_variants(pid).unwrap().remove(0);
+        s.post_opening_stock(&owner, v.variant_id, Qty::units(20), rs(600)).unwrap();
+        let cart = |bill_discount: i64| Cart {
+            lines: vec![CartLine { variant_id: Some(v.variant_id), description: v.display_name(), hsn: v.hsn.clone(), is_service: false, unit_price: v.price.0, qty: Qty::units(2).0, discount: CartDiscount::None, rate_override_bps: None }],
+            customer: Some(CartCustomer { name: "Asha Rao".into(), phone: "9845077665".into(), ..Default::default() }),
+            bill_discount,
+            discount_reason: "Regular customer".into(),
+            ..Default::default()
+        };
+
+        let sale = s.finalize_sale(&owner, &cart(0), &checkout(rs(500), Paise::ZERO)).unwrap();
+        assert_eq!(printed(&s, sale.invoice_id), (vec!["Paid ₹500".into()], "₹1,500".into()));
+        let id = s.edit_bill(&owner, sale.invoice_id, &cart(10_000), &checkout(rs(200), Paise::ZERO), "").unwrap().sale.invoice_id;
+        assert_eq!(printed(&s, id), (vec!["Paid ₹500".into(), "Paid ₹200".into()], "₹1,200".into()));
+        s.receive_bill_due(&owner, id, PaymentMode::Card, rs(100), None).unwrap();
+        let cid = s.customer_by_phone("9845077665").unwrap().unwrap().id;
+        s.receive_due(&owner, cid, PaymentMode::Cash, rs(50), "").unwrap();
+        let line = s.return_info(id).unwrap().lines[0].line_id;
+        let back = ReturnRequest {
+            invoice_id: id, lines: vec![(line, Qty::ONE)], reason: "Size does not fit".into(), destination: Destination::Available, settlement: Settlement::ReduceDues,
+            client_key: new_client_key(), late_override: None, condition: String::new(), responsibility: String::new(), claim: String::new(),
+        };
+        s.post_return(&owner, &back).unwrap();
+        let (rows, left) = printed(&s, id);
+        assert_eq!((rows, left), (vec!["Paid ₹500".into(), "Paid ₹200".into(), "Paid later ₹100".into(), "Paid on account ₹50".into(), "Goods returned ₹950".into()], "₹100".into()));
+        s.receive_bill_due(&owner, id, PaymentMode::Cash, rs(100), None).unwrap();
+        assert_eq!(printed(&s, id).1, "");
+
+        // UPI still waited for is never shown as paid.
+        let qr = s.finalize_sale(&owner, &cart(0), &checkout(rs(400), rs(600))).unwrap();
+        assert_eq!(printed(&s, qr.invoice_id), (vec!["Paid ₹400".into(), "To pay now by UPI ₹600".into()], "₹1,000".into()));
+        s.receive_bill_due(&owner, qr.invoice_id, PaymentMode::Cash, rs(1_000), None).unwrap();
+        assert_eq!(printed(&s, qr.invoice_id).1, "₹600", "not paid in full while UPI is waited for");
+
+        // Never paid and all of it brought back: nothing is left, but it was not paid in full.
+        let gone = s.finalize_sale(&owner, &cart(0), &checkout(Paise::ZERO, Paise::ZERO)).unwrap();
+        let line = s.return_info(gone.invoice_id).unwrap().lines[0].line_id;
+        s.post_return(&owner, &ReturnRequest { invoice_id: gone.invoice_id, lines: vec![(line, Qty::units(2))], settlement: Settlement::Refund(PaymentMode::Cash), client_key: new_client_key(), ..back }).unwrap();
+        assert_eq!(printed(&s, gone.invoice_id), (vec!["Goods returned ₹2,000".into()], "".into()));
+        assert_eq!(invoice_data(&s, gone.invoice_id, "80", false).unwrap().money.unwrap().settled, "NOTHING LEFT");
+        assert_eq!(invoice_data(&s, qr.invoice_id, "80", false).unwrap().money.unwrap().settled, "PAID IN FULL");
+
+        // Paid at once: as it always printed.
+        let once = s.finalize_sale(&owner, &cart(0), &checkout(rs(2_000), Paise::ZERO)).unwrap();
+        let d = invoice_data(&s, once.invoice_id, "80", false).unwrap();
+        assert!(d.money.is_none() && d.payments == ["Paid by Cash ₹2,000.00"], "{:?}", d.payments);
+        assert!(s.books_balance().unwrap());
     }
 }
