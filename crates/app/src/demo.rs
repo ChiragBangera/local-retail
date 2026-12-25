@@ -345,15 +345,28 @@ pub fn seed(s: &mut Store) -> StoreResult<()> {
         },
     )?;
     s.set_offers(&owner, lakshmi, true)?;
-    let suma = Cart {
-        lines: vec![line(s, kurti, 0, 1, CartDiscount::None)?, line(s, cotton, 1, 1, CartDiscount::None)?],
-        customer: Some(CartCustomer { name: "Suma Hegde".into(), phone: "9844400112".into(), ..Default::default() }),
-        ..Default::default()
-    };
-    let sale = s.finalize_sale(&owner, &suma, &co(vec![(PaymentMode::Cash, rs(500))]))?;
-    s.conn().execute("UPDATE sales_invoices SET date = date(date, '-21 day') WHERE id = ?1", [sale.invoice_id])?;
-    s.conn().execute("UPDATE journals SET date = date(date, '-21 day') WHERE doc_type = 'sale' AND doc_id = ?1", [sale.invoice_id])?;
-    s.conn().execute("UPDATE payments SET date = date(date, '-21 day') WHERE doc_type = 'sale' AND doc_id = ?1", [sale.invoice_id])?;
+    // Each bill: what was bought, what was paid, and how long ago. Ravi has two unpaid bills,
+    // Meena asked for no messages, and Kamala's dues are from before the app, without a mobile.
+    for (name, phone, pieces, paid, days) in [
+        ("Suma Hegde", "9844400112", vec![(kurti, 0), (cotton, 1)], 500, 21),
+        ("Ravi Kumar", "9844400113", vec![(cotton, 0)], 0, 64),
+        ("Ravi Kumar", "9844400113", vec![(kurti, 1)], 400, 9),
+        ("Meena Pai", "9844400114", vec![(kurti, 0)], 200, 3),
+    ] {
+        let owed = Cart {
+            lines: pieces.into_iter().map(|(pid, at)| line(s, pid, at, 1, CartDiscount::None)).collect::<StoreResult<_>>()?,
+            customer: Some(CartCustomer { name: name.into(), phone: phone.into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let sale = s.finalize_sale(&owner, &owed, &co(if paid > 0 { vec![(PaymentMode::Cash, rs(paid))] } else { vec![] }))?;
+        let ago = format!("-{days} day");
+        s.conn().execute("UPDATE sales_invoices SET date = date(date, ?2) WHERE id = ?1", (sale.invoice_id, &ago))?;
+        s.conn().execute("UPDATE journals SET date = date(date, ?2) WHERE doc_type = 'sale' AND doc_id = ?1", (sale.invoice_id, &ago))?;
+        s.conn().execute("UPDATE payments SET date = date(date, ?2) WHERE doc_type = 'sale' AND doc_id = ?1", (sale.invoice_id, &ago))?;
+    }
+    s.conn().execute("UPDATE customers SET no_messages = 1 WHERE phone = '9844400114'", [])?;
+    let kamala = s.save_customer(&owner, None, &retail_store::parties::CustomerInput { name: "Kamala Bai".into(), ..Default::default() })?;
+    s.add_opening_balance(&owner, "customer", kamala, rs(1_200), "Old khata")?;
 
     // A yearly discount budget (PRD §12), far from its first warning.
     s.set_discount_budget(&owner, &retail_store::budget::DiscountBudget { amount: rs(60_000), ..Default::default() })?;

@@ -51,6 +51,7 @@ pub mod outcomes;
 pub mod ownuse;
 pub mod pairs;
 pub mod oversight;
+pub mod owing;
 pub mod owners;
 pub mod people;
 pub mod phones;

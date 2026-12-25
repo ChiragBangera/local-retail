@@ -458,7 +458,7 @@ private fun Approvals(model: LinkModel, open: (Opened) -> Unit, back: () -> Unit
 }
 
 @Composable
-private fun OpenBill(model: LinkModel, open: Opened, back: () -> Unit) {
+internal fun OpenBill(model: LinkModel, open: Opened, back: () -> Unit) {
     var answer by remember(open.key) { mutableStateOf<Answer<DayBills>?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     LaunchedEffect(open.key, retry) {
@@ -547,17 +547,24 @@ private fun SendBill(model: LinkModel, key: String) {
             c.send, c.onColour, Modifier.fillMaxWidth().semantics { contentDescription = "Send on WhatsApp" }, icon = R.drawable.ic_send, enabled = !busy,
         ) { Text(if (busy) "Getting bill…" else "WhatsApp") }
     }
-    if (choose) AlertDialog(
-        onDismissRequest = { choose = false },
+    if (choose) SendWith({ choose = false }) { choose = false; send(it) }
+}
+
+/** Both WhatsApp and WhatsApp Business are on the phone: which one to send with. */
+@Composable
+internal fun SendWith(close: () -> Unit, send: (WhatsApp) -> Unit) {
+    val c = colours
+    AlertDialog(
+        onDismissRequest = close,
         containerColor = c.surfaceRaised,
         title = { Text("Send with") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (app in WhatsApp.entries) {
-                    ActionButton({ choose = false; send(app) }, c.accentSoft, c.accent, Modifier.fillMaxWidth(), height = 56.dp) { Text(app.label, textAlign = TextAlign.Center) }
+                    ActionButton({ send(app) }, c.accentSoft, c.accent, Modifier.fillMaxWidth(), height = 56.dp) { Text(app.label, textAlign = TextAlign.Center) }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { choose = false }) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = close) { Text("Cancel") } },
     )
 }

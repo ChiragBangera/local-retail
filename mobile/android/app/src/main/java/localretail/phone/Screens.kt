@@ -97,6 +97,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -105,7 +106,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import localretail.core.Path
-import localretail.core.Question
 import localretail.phone.ui.ActionButton
 import localretail.phone.ui.ActionIcon
 import localretail.phone.ui.Figures
@@ -155,7 +155,10 @@ fun OwnerApp(model: LinkModel) {
                 onCode = model::useCode,
             )
         }
-        QuestionSheet(state.question, state.answering, onAnswer = model::answer)
+        AskSheet(
+            state.question?.let { Asking(it.id, R.drawable.ic_monitor, it.title, it.detail, "Refuse", "Approve") },
+            state.answering, onAnswer = model::answer,
+        )
     }
 }
 
@@ -535,9 +538,12 @@ private fun DoneRow(done: Done, shop: String) {
     }
 }
 
-/** The counter's question, rising from the bottom over whatever is on screen. */
+/** A question with two answers: `title` large, `detail` what it is about. */
+internal data class Asking(val id: Any, val icon: Int, val title: String, val detail: String, val no: String, val yes: String, val problem: String = "")
+
+/** The question, rising from the bottom over whatever is on screen. Only an answer closes it. */
 @Composable
-private fun QuestionSheet(question: Question?, answering: Boolean, onAnswer: (Boolean) -> Unit) {
+internal fun AskSheet(question: Asking?, answering: Boolean, titleStyle: TextStyle = MaterialTheme.typography.displaySmall, onAnswer: (Boolean) -> Unit) {
     val haptics = LocalHapticFeedback.current
     LaunchedEffect(question?.id) {
         if (question != null) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -566,15 +572,16 @@ private fun QuestionSheet(question: Question?, answering: Boolean, onAnswer: (Bo
                     .semantics { liveRegion = LiveRegionMode.Assertive },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                IconTile(R.drawable.ic_monitor, colours.accentSoft, colours.accent, size = 64.dp)
+                IconTile(q.icon, colours.accentSoft, colours.accent, size = 64.dp)
                 Spacer(Modifier.height(20.dp))
-                Text(q.title, style = MaterialTheme.typography.displaySmall.merge(Figures), textAlign = TextAlign.Center)
+                Text(q.title, style = titleStyle.merge(Figures), textAlign = TextAlign.Center)
                 Spacer(Modifier.height(4.dp))
                 Text(q.detail, style = MaterialTheme.typography.bodyLarge, color = colours.textSecondary, textAlign = TextAlign.Center)
+                if (q.problem.isNotEmpty()) Text(q.problem, Modifier.padding(top = 12.dp), color = colours.danger, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(36.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Answer(R.drawable.ic_x, "Refuse", colours.refuse, !answering) { onAnswer(false) }
-                    Answer(R.drawable.ic_check, "Approve", colours.approve, !answering) { onAnswer(true) }
+                    Answer(R.drawable.ic_x, q.no, colours.refuse, !answering) { onAnswer(false) }
+                    Answer(R.drawable.ic_check, q.yes, colours.approve, !answering) { onAnswer(true) }
                 }
             }
         }

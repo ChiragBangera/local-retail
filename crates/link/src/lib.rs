@@ -268,6 +268,7 @@ impl std::fmt::Debug for Subscription {
     }
 }
 
+type RemindedHandler = Box<dyn Fn(String, tokio::sync::oneshot::Sender<bool>) + Send + Sync>;
 type SubscriptionHandler = Box<dyn Fn(Option<Subscription>, tokio::sync::oneshot::Sender<bool>) + Send + Sync>;
 
 /// What the phone asks the PC, one request to a stream.
@@ -280,13 +281,15 @@ enum Request {
     Today { key: Option<String> },
     Review { version: String, action: ReviewAction },
     Look { question: books::Question },
+    /// The owner sent this customer a dues reminder on WhatsApp.
+    Reminded { key: String },
 }
 
 /// The PC's reply to a request.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Reply {
-    Welcome { shop: String, #[serde(default)] counter: bool, #[serde(default)] demo: bool, #[serde(default)] push: bool, #[serde(default)] books: bool },
+    Welcome { shop: String, #[serde(default)] counter: bool, #[serde(default)] demo: bool, #[serde(default)] push: bool, #[serde(default)] books: bool, #[serde(default)] dues: bool },
     Refused { why: String },
     Pong { n: u32 },
 }
@@ -487,6 +490,7 @@ struct Counter {
     reviews: AtomicBool,
     handler: OnceLock<ReviewHandler>,
     subscribe: OnceLock<SubscriptionHandler>,
+    reminded: OnceLock<RemindedHandler>,
     latest: watch::Sender<Option<Arc<LiveBill>>>,
 }
 
@@ -590,7 +594,7 @@ impl Shop {
         if let Some(keys) = saved {
             let _ = paired.set(keys.phone);
         }
-        let counter = Counter { demo, paired, reviews: AtomicBool::new(false), handler: OnceLock::new(), subscribe: OnceLock::new(), reader: OnceLock::new(), books: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
+        let counter = Counter { demo, paired, reviews: AtomicBool::new(false), handler: OnceLock::new(), subscribe: OnceLock::new(), reminded: OnceLock::new(), reader: OnceLock::new(), books: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
         Self::listen(shop, net, endpoint, Some(counter))
     }
 
@@ -643,17 +647,34 @@ impl Shop {
         }
     }
 
-    async fn subscribe(&self, conn: &Connection, subscription: Option<Subscription>) -> Option<bool> {
+    /// The active connection of the paired phone, at a counter that is not locked.
+    async fn may_write(&self, conn: &Connection) -> Option<&Counter> {
         let c = self.counter.as_ref()?;
-        if !self.allowed(conn) || (subscription.is_some() && self.net != Net::Internet)
-            || c.paired.get() != Some(conn.remote_id().as_bytes())
-            || c.active.lock().await.as_ref()?.stable_id() != conn.stable_id()
-            || c.latest.borrow().as_ref()?.state == "Locked"
-        {
-            return None;
-        }
+        (self.allowed(conn) && c.paired.get() == Some(conn.remote_id().as_bytes())
+            && c.active.lock().await.as_ref()?.stable_id() == conn.stable_id()
+            && c.latest.borrow().as_ref()?.state != "Locked").then_some(c)
+    }
+
+    async fn subscribe(&self, conn: &Connection, subscription: Option<Subscription>) -> Option<bool> {
+        if subscription.is_some() && self.net != Net::Internet { return None; }
+        let c = self.may_write(conn).await?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         c.subscribe.get()?(subscription, tx);
+        tokio::time::timeout(REPLY_TIME, rx).await.ok()?.ok()
+    }
+
+    /// Records a dues reminder the owner sent. Saying it twice must be safe: the reply can be
+    /// lost after it was saved.
+    pub fn on_reminded(&self, save: impl Fn(String, tokio::sync::oneshot::Sender<bool>) + Send + Sync + 'static) {
+        if let Some(c) = &self.counter {
+            let _ = c.reminded.set(Box::new(save));
+        }
+    }
+
+    async fn reminded(&self, conn: &Connection, key: String) -> Option<bool> {
+        let c = self.may_write(conn).await?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        c.reminded.get()?(key, tx);
         tokio::time::timeout(REPLY_TIME, rx).await.ok()?.ok()
     }
 
@@ -784,6 +805,7 @@ impl Shop {
             demo: self.counter.as_ref().is_some_and(|c| c.demo),
             push: self.counter.is_some() && self.net == Net::Internet && cfg!(feature = "push"),
             books: self.counter.is_some(),
+            dues: self.counter.is_some(),
         };
         if send(&mut send_s, &welcome).await.is_err() {
             if self.counter.is_some() && !resume { let _ = tx.send(Event::Gone { phone }); }
@@ -823,6 +845,10 @@ impl Shop {
                 }
                 Ok(Request::Alerts { subscription }) => {
                     let saved = self.subscribe(&conn, subscription).await.unwrap_or(false);
+                    let _ = send(&mut send_s, &saved).await;
+                }
+                Ok(Request::Reminded { key }) => {
+                    let saved = self.reminded(&conn, key).await.unwrap_or(false);
                     let _ = send(&mut send_s, &saved).await;
                 }
                 Ok(Request::Review { version, action }) => {
@@ -907,6 +933,8 @@ pub struct Phone {
     pub push: bool,
     /// The shop PC can look up older bills and products (not before 1.0.26).
     pub books: bool,
+    /// It can say who owes, and record a reminder (not before 1.0.28).
+    pub dues: bool,
     n: AtomicU32,
 }
 
@@ -950,10 +978,10 @@ impl Phone {
         let (mut send_s, mut recv_s) = conn.open_bi().await.map_err(lost)?;
         send(&mut send_s, &Request::Hello { code: invite.code.clone(), phone: phone.to_string(), counter: true, remember: true, reviews: true }).await?;
         match receive(&mut recv_s, REPLY_TIME).await? {
-            Reply::Welcome { shop, counter, demo, push, books } => {
+            Reply::Welcome { shop, counter, demo, push, books, dues } => {
                 if resume && !counter { return Err(lost("wrong counter")); }
                 let check = counter.then(|| check_number(conn.remote_id(), endpoint.id()));
-                Ok(Phone { endpoint, conn, shop, check, demo, push, books, saved_addr: invite.addr.clone(), n: AtomicU32::new(0) })
+                Ok(Phone { endpoint, conn, shop, check, demo, push, books, dues, saved_addr: invite.addr.clone(), n: AtomicU32::new(0) })
             }
             Reply::Refused { why } => Err(LinkError::Refused(why)),
             Reply::Pong { .. } => Err(lost("an unexpected reply")),
@@ -978,6 +1006,13 @@ impl Phone {
     pub async fn alerts(&self, subscription: Option<Subscription>) -> Result<bool, LinkError> {
         let (mut out, mut input) = self.conn.open_bi().await.map_err(lost)?;
         send(&mut out, &Request::Alerts { subscription }).await?;
+        receive(&mut input, REPLY_TIME).await
+    }
+
+    /// Tells the shop PC a dues reminder was sent; whether it was recorded. Safe to say again.
+    pub async fn reminded(&self, key: String) -> Result<bool, LinkError> {
+        let (mut out, mut input) = self.conn.open_bi().await.map_err(lost)?;
+        send(&mut out, &Request::Reminded { key }).await?;
         receive(&mut input, REPLY_TIME).await
     }
 
@@ -1137,6 +1172,63 @@ mod tests {
         assert_eq!(phone.look(share()).await.unwrap(), None, "a locked counter shows nothing");
         phone.close().await;
         shop.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reminder_is_recorded_only_for_the_paired_phone_at_an_open_counter() {
+        let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
+        let phone = Phone::connect(&shop.invite().await, "Reader", Net::LocalOnly).await.unwrap();
+        let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
+        assert!(phone.dues);
+        shop.on_reminded(|customer, tx| { let _ = tx.send(customer == "7"); });
+        assert!(!phone.reminded("7".into()).await.unwrap(), "not before the PC has let the phone in");
+        shop.remember(key);
+        assert!(!phone.reminded("7".into()).await.unwrap(), "not before the counter shows anything");
+        shop.publish(LiveBill { state: "Ready".into(), ..Default::default() });
+        assert!(phone.reminded("7".into()).await.unwrap(), "on the shop's own network too");
+        assert!(!phone.reminded("8".into()).await.unwrap(), "the PC says no");
+        shop.publish(LiveBill { state: "Locked".into(), ..Default::default() });
+        assert!(!phone.reminded("7".into()).await.unwrap(), "a locked counter records nothing");
+        phone.close().await;
+        shop.close().await;
+    }
+
+    /// Old and new, both ways round: a flag missing in the welcome is no, and a question this
+    /// PC does not know fails alone, without ending the link.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_older_pc_or_phone_keeps_its_link() {
+        let old = r#"{"t":"welcome","shop":"Demo","counter":true,"demo":false,"push":true,"books":true}"#;
+        assert!(matches!(serde_json::from_str(old).unwrap(), Reply::Welcome { books: true, dues: false, .. }));
+        // An older phone reads only the fields it knows.
+        #[derive(Deserialize)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum OldReply { Welcome { shop: String, #[serde(default)] books: bool } }
+        let new = serde_json::to_string(&Reply::Welcome { shop: "Demo".into(), counter: true, demo: false, push: false, books: true, dues: true }).unwrap();
+        let OldReply::Welcome { shop, books } = serde_json::from_str(&new).unwrap();
+        assert!(shop == "Demo" && books);
+
+        let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
+        let phone = Phone::connect(&shop.invite().await, "Reader", Net::LocalOnly).await.unwrap();
+        let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
+        shop.remember(key);
+        shop.publish(LiveBill { state: "Ready".into(), ..Default::default() });
+        for unknown in [r#"{"t":"look","question":{"q":"from_next_year"}}"#, r#"{"t":"from_next_year"}"#] {
+            let (mut out, mut input) = phone.conn.open_bi().await.unwrap();
+            out.write_all(unknown.as_bytes()).await.unwrap();
+            out.finish().unwrap();
+            assert!(receive::<bool>(&mut input, REPLY_TIME).await.is_err(), "no answer to {unknown}");
+        }
+        phone.ping().await.expect("the link is still there");
+        phone.close().await;
+        shop.close().await;
+    }
+
+    #[test]
+    fn a_reminder_shows_no_number_or_words_in_a_log() {
+        use crate::books::{Found, Reminder};
+        let r = Found::Reminder(Reminder { phone: "919800000000".into(), words: "Namaste Asha".into() });
+        let shown = format!("{r:?}");
+        assert!(!shown.contains("9800000000") && !shown.contains("Asha"), "{shown}");
     }
 
     #[tokio::test]

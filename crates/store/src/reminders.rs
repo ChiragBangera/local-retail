@@ -4,7 +4,7 @@
 //! app itself.
 
 use retail_domain::Paise;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use time::{Date, Duration};
 
 use crate::clock::{display_date, fmt_date, now_string, parse_date, today};
@@ -118,14 +118,14 @@ pub fn fill_message(template: &str, f: &MessageFields) -> String {
         ("{upi_id}", &f.upi_id),
         ("{pay_link}", &f.upi_id),
     ];
-    // Split into sentences after ". ", "! ", or "? ", keeping the ending.
+    // Split into sentences after ". ", "! ", "? ", or Hindi's "। ", keeping the ending.
     let mut sentences = Vec::new();
     let mut start = 0;
-    let bytes = template.as_bytes();
-    for i in 0..bytes.len() {
-        if matches!(bytes[i], b'.' | b'!' | b'?') && bytes.get(i + 1) == Some(&b' ') {
-            sentences.push(&template[start..=i]);
-            start = i + 2;
+    for (i, end) in template.char_indices().filter(|(_, c)| matches!(c, '.' | '!' | '?' | '।')) {
+        let next = i + end.len_utf8();
+        if template[next..].starts_with(' ') {
+            sentences.push(&template[start..next]);
+            start = next + 1;
         }
     }
     if start < template.len() {
@@ -143,6 +143,20 @@ pub fn fill_message(template: &str, f: &MessageFields) -> String {
         })
         .collect();
     kept.join(" ").trim().to_string()
+}
+
+/// A dues message. It names a bill only when all the money is on that one; `bill` is empty
+/// for several bills or old dues, and the words then ask for the whole amount.
+pub(crate) fn dues_words(template: &str, f: &MessageFields) -> String {
+    if !f.bill.is_empty() {
+        return fill_message(template, f);
+    }
+    let plain = |t: &str| fill_message(&t.replace(" from your bill {bill}", ""), f);
+    let words = plain(template);
+    // The owner's own words asked for the money in the sentence about the bill: without that
+    // sentence nobody would know what to pay.
+    let asks = template.contains("{amount}") || template.contains("{bill}");
+    if words.is_empty() || (asks && !words.contains(&f.amount)) { plain(default_message("dues")) } else { words }
 }
 
 /// One customer to remind today.
@@ -171,7 +185,25 @@ fn setting_i64(store: &Store, key: &str, default: i64) -> i64 {
     store.setting(key).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
+/// The name a message greets a customer by.
+fn first_name(name: &str) -> String {
+    name.split_whitespace().next().unwrap_or(name).to_string()
+}
+
 impl Store {
+    /// What a dues message to this customer says, from what is left on each of their charges.
+    pub(crate) fn dues_fields(&self, customer_id: i64, name: &str, shop: &str, unpaid: &[crate::dues::Charge]) -> StoreResult<MessageFields> {
+        let owed = Paise(unpaid.iter().map(|u| u.left).sum());
+        Ok(MessageFields {
+            name: first_name(name),
+            shop: shop.to_string(),
+            amount: owed.format_inr(),
+            bill: if let [one] = unpaid { one.number.clone() } else { String::new() },
+            upi_id: self.upi_request_for(None, owed, &format!("Dues at {shop}"), &format!("DUES{customer_id}"))?.map(|r| r.upi_id).unwrap_or_default(),
+            ..Default::default()
+        })
+    }
+
     pub fn reminder_days(&self) -> ReminderDays {
         let d = ReminderDays::default();
         ReminderDays {
@@ -264,7 +296,7 @@ impl Store {
             kind: kind.to_string(),
             ref_id: rid,
             can_message: phone.len() == 10 && !no_msg,
-            fields: MessageFields { name: name.split_whitespace().next().unwrap_or(name).to_string(), shop: shop.clone(), ..Default::default() },
+            fields: MessageFields { name: first_name(name), shop: shop.clone(), ..Default::default() },
             ..Default::default()
         };
         for (cid, name, phone, lang, offers, no_msg, birthday, anniversary) in &people {
@@ -287,7 +319,6 @@ impl Store {
                         None => true,
                     };
                     if count < days.dues_max && due_again {
-                        let bill = unpaid.iter().find(|u| u.invoice_id.is_some()).map(|u| u.number.clone());
                         let mut r = base(*cid, name, phone, lang, *no_msg, "dues", 0);
                         let reminded = match (count, last.as_deref().and_then(|l| parse_date(l).ok())) {
                             (0, _) | (_, None) => String::new(),
@@ -296,11 +327,7 @@ impl Store {
                         };
                         r.reason = format!("Owes {}, oldest bill {}{reminded}", owed.format_inr(), display_date(since));
                         r.amount = owed;
-                        r.fields.amount = owed.format_inr();
-                        r.fields.bill = bill.unwrap_or_else(|| "from before".into());
-                        if let Some(req) = self.upi_request_for(None, owed, &format!("Dues at {shop}"), &format!("DUES{cid}"))? {
-                            r.fields.upi_id = req.upi_id;
-                        }
+                        r.fields = self.dues_fields(*cid, name, &shop, unpaid)?;
                         all.push(r);
                     }
                 }
@@ -420,7 +447,7 @@ impl Store {
         }
         for r in &mut out {
             let template = if r.kind == "offer" { r.message.clone() } else { self.reminder_message(&r.kind, &r.language) };
-            r.message = fill_message(&template, &r.fields);
+            r.message = if r.kind == "dues" { dues_words(&template, &r.fields) } else { fill_message(&template, &r.fields) };
         }
         Ok(out)
     }
@@ -428,30 +455,7 @@ impl Store {
     /// Records that a reminder was sent on WhatsApp ("sent") or that the customer was
     /// called ("called"), today, by `user`, with an optional note ("Will pay Saturday").
     pub fn record_reminder(&mut self, user: &User, customer_id: i64, kind: &str, ref_id: i64, action: &str, note: &str, amount: Paise) -> StoreResult<()> {
-        if !KINDS.contains(&kind) {
-            return invalid("Unknown reminder");
-        }
-        if !matches!(action, "sent" | "called") {
-            return invalid("Unknown action");
-        }
-        if needs_consent(kind) && !user.is_owner() {
-            return Err(StoreError::NeedsApproval("birthday wishes and offers are the owner's to send".into()));
-        }
-        let (phone, no_msg, offers): (String, bool, String) =
-            self.conn().query_row("SELECT COALESCE(phone, ''), no_messages, offers FROM customers WHERE id = ?1 AND removed_at IS NULL", [customer_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?.ok_or_else(|| StoreError::NotFound("Customer".into()))?;
-        if action == "sent" && (no_msg || phone.len() != 10) {
-            return invalid(if no_msg { "This customer asked for no messages. Call instead" } else { "This customer has no mobile number" });
-        }
-        if needs_consent(kind) && action == "sent" && offers != "yes" {
-            return invalid("This customer has not agreed to offers and wishes");
-        }
-        self.tx(|tx| {
-            tx.execute(
-                "INSERT INTO reminders(customer_id, kind, ref, action, date, note, amount, created_at, created_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![customer_id, kind, ref_id, action, fmt_date(today()), note.trim(), amount.0, now_string(), user.id],
-            )?;
-            audit(tx, Some(user.id), &format!("reminder.{action}"), "customer", Some(customer_id), &format!("{} {}", kind_name(kind), note.trim()).trim().to_string())
-        })
+        self.tx(|tx| record(tx, user, customer_id, kind, ref_id, action, note, amount))
     }
 
     /// Hides a reminder until `until` (not shown before that day), with an optional reason.
@@ -470,6 +474,48 @@ impl Store {
             audit(tx, Some(user.id), "reminder.skip", "customer", Some(customer_id), &format!("{} until {}", kind_name(kind), fmt_date(until)))
         })
     }
+}
+
+/// [`Store::record_reminder`] inside a transaction. A dues message is kept once a day: a retry,
+/// or the phone and the computer both saying Sent, is one reminder; a new note goes on it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record(tx: &Transaction, user: &User, customer_id: i64, kind: &str, ref_id: i64, action: &str, note: &str, amount: Paise) -> StoreResult<()> {
+    if !KINDS.contains(&kind) {
+        return invalid("Unknown reminder");
+    }
+    if !matches!(action, "sent" | "called") {
+        return invalid("Unknown action");
+    }
+    if needs_consent(kind) && !user.is_owner() {
+        return Err(StoreError::NeedsApproval("birthday wishes and offers are the owner's to send".into()));
+    }
+    let (phone, no_msg, offers): (String, bool, String) =
+        tx.query_row("SELECT COALESCE(phone, ''), no_messages, offers FROM customers WHERE id = ?1 AND removed_at IS NULL", [customer_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?.ok_or_else(|| StoreError::NotFound("Customer".into()))?;
+    if action == "sent" && (no_msg || phone.len() != 10) {
+        return invalid(if no_msg { "This customer asked for no messages. Call instead" } else { "This customer has no mobile number" });
+    }
+    if needs_consent(kind) && action == "sent" && offers != "yes" {
+        return invalid("This customer has not agreed to offers and wishes");
+    }
+    let day = fmt_date(today());
+    if kind == "dues" && action == "sent" {
+        let already: Option<(i64, String)> = tx
+            .query_row("SELECT id, note FROM reminders WHERE customer_id = ?1 AND kind = 'dues' AND action = 'sent' AND date = ?2", params![customer_id, day], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((id, kept)) = already {
+            let note = note.trim();
+            if !note.is_empty() && !kept.contains(note) {
+                let both = if kept.is_empty() { note.to_string() } else { format!("{kept}; {note}") };
+                tx.execute("UPDATE reminders SET note = ?1 WHERE id = ?2", params![both, id])?;
+            }
+            return Ok(());
+        }
+    }
+    tx.execute(
+        "INSERT INTO reminders(customer_id, kind, ref, action, date, note, amount, created_at, created_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![customer_id, kind, ref_id, action, day, note.trim(), amount.0, now_string(), user.id],
+    )?;
+    audit(tx, Some(user.id), &format!("reminder.{action}"), "customer", Some(customer_id), &format!("{} {}", kind_name(kind), note.trim()).trim().to_string())
 }
 
 #[cfg(test)]

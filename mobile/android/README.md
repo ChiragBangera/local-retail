@@ -59,13 +59,31 @@ WhatsApp, Android's share sheet opens.
 first. Tap one to see the bill and reason as recorded at the time. The invoice number
 appears once the cashier uses the approval to complete the sale. History is read-only.
 
+## Dues
+
+**Dues** has the money still to come and who owes it, the longest unpaid first. Open a
+customer for what is left on each bill and any old dues, and tap a bill for its receipt.
+Stitching money is not included.
+
+**WhatsApp** opens the customer's chat with a reminder typed in, whether or not they are
+in the phone's contacts. Press send there. The words come from the PC (**Customers →
+Reminders today → Messages and days…**). Back in the app, answer **Reminder sent?**: only
+**Sent** is recorded on the PC, once a day for each customer, and shows in the customer's
+history. After more than five minutes in WhatsApp the app has locked itself, and asks
+once it is unlocked. If the connection dropped, tap **Reconnect** and it asks then.
+Customers without a mobile, or who asked for no messages, have no button.
+
+A customer's mobile number reaches the phone only when you tap **WhatsApp**. The app does
+not show or keep it.
+
 ## Products
 
 Pick an item or a brand, then narrow by the other one or by sub-item, or search by name,
 size, colour or code. Prices and pieces left are read from the PC each time.
 
 Bills of other days, WhatsApp and products need Local Retail 1.0.26 or later on the shop
-PC. Until it is updated the phone shows today's bills.
+PC. Until it is updated the phone shows today's bills. **Dues** needs a version newer
+than 1.0.27.
 
 Locking the till hides the bills until sign-in.
 
@@ -79,7 +97,7 @@ With it off, the PC accepts local network connections only.
 
 The PC must be on, online and running Local Retail. Open the phone app over Wi-Fi or
 mobile data, tap **Reconnect** and unlock. When the till is signed in, the
-same live bill, bills, products and discount reviews are available.
+same live bill, bills, dues, products and discount reviews are available.
 
 With remote access on, the counter and phone try direct routes and can
 use iroh's public relays by default. The PC publishes its relay location under the

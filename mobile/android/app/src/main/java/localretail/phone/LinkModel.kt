@@ -60,6 +60,8 @@ data class LinkState(
     val supportsPush: Boolean = false,
     /** The shop PC can look up older bills and products. */
     val supportsBooks: Boolean = false,
+    /** It can say who owes. */
+    val supportsDues: Boolean = false,
     val registering: Boolean = false,
     val alertsBlocked: Boolean = false,
     val lastContact: Long = 0,
@@ -106,6 +108,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
     fun visible(value: Boolean) {
         visible = value
         if (value) {
+            askIfSent()
             viewModelScope.launch(Dispatchers.IO) { BillFile.clear(appContext.cacheDir) }
             updates.look()
             alerts.pending(false)
@@ -231,6 +234,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
             return
         }
         lastCode = code
+        forgetReminder()
         _state.value = LinkState(step = Step.Connecting, shop = shop)
         work = listOf(viewModelScope.launch { connect(code) })
     }
@@ -243,6 +247,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
 
     fun forget() {
         if (_state.value.step != Step.Saved || _state.value.removing) return
+        forgetReminder()
         _state.value = LinkState(step = Step.Saved, removing = true, notice = "Removing…")
         viewModelScope.launch {
             try {
@@ -279,7 +284,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         val check = l.checkNumber()
         if (check != null) {
             lastCode = null
-            _state.value = LinkState(step = Step.Counter, check = check, returning = code == null, demo = l.isDemo(), path = l.path(), supportsPush = l.supportsPush(), supportsBooks = l.supportsBooks())
+            _state.value = LinkState(step = Step.Counter, check = check, returning = code == null, demo = l.isDemo(), path = l.path(), supportsPush = l.supportsPush(), supportsBooks = l.supportsBooks(), supportsDues = l.supportsDues())
             work = work + viewModelScope.launch { pingEvery(l) }
             return
         }
@@ -327,6 +332,42 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { BillFile.clear(appContext.cacheDir) }
         }
     }
+
+    /**
+     * The customer whose reminder opened in WhatsApp: a key, never a name or a number. It is
+     * kept in memory over a lock or a lost connection, so the question comes back after it.
+     */
+    private var opened: String? = null
+    private val _asking = MutableStateFlow<String?>(null)
+
+    /** The customer to ask "Reminder sent?" about. */
+    val asking: StateFlow<String?> = _asking
+
+    fun reminding(key: String) {
+        opened = key
+        viewModelScope.launch {
+            // On half the screen beside WhatsApp the app never leaves, so nothing brings it back.
+            delay(3_000)
+            if (visible) askIfSent()
+        }
+    }
+
+    private fun askIfSent() {
+        _asking.value = opened ?: return
+        opened = null
+    }
+
+    fun answered() {
+        _asking.value = null
+    }
+
+    private fun forgetReminder() {
+        opened = null
+        _asking.value = null
+    }
+
+    /** Tells the shop PC the reminder went. Saying it again is safe: it keeps one a day. */
+    suspend fun reminded(key: String): Boolean = (ask { reminded(key) } as? Answer.Here)?.value == true
 
     suspend fun review(version: String, action: ReviewAction): String {
         val current = link ?: return "Disconnected"

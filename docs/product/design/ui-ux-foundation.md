@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.37 |
+| Version | 0.39 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1219,13 +1219,15 @@ figures share a right edge. Use a dash for an unavailable percentage. Show
 the held count beside the cashier only when there are held bills. Their items
 and totals stay out of the current bill.
 
-### 18.12 Counter, Bills, and Products
+### 18.12 Counter, Bills, Dues, and Products
 
-The unlocked app has three places along the bottom, always in reach: Counter (the live
-bill), Bills, and Products. Tapping the place already open goes back to its first page.
-Leaving the app locks it and forgets the place; only sending a bill (§18.21) keeps it
-open, for five minutes. An approval request comes over whatever is open, and closes back
-onto it.
+The unlocked app has four places along the bottom, always in reach: Counter (the live
+bill), Bills, Dues, and Products, each a picture with one word. The words are all one
+size: the phone's own, or the largest at which the longest fits its place, so none is
+cut at 200%. Tapping the place already open goes back to its first page. Leaving the app
+locks it and forgets the place; only opening WhatsApp (§18.21, §18.23) keeps it open,
+for five minutes. An approval request comes over whatever is open, and closes back onto
+it.
 
 Bills opens on today, held bills first. Nothing else loads until it is asked for: 7 days,
 a range of dates, All, or a search by bill number or customer, each a page at a time with
@@ -1235,7 +1237,7 @@ and the total, with a word when it is due, returned, or cancelled. A tap opens t
 receipt with the live counter's rows; Back returns to the same position. At large font
 sizes amounts go below their label.
 
-A shop PC that has not been updated shows today's bills only, and Products says
+A shop PC that has not been updated shows today's bills only, and Dues and Products say
 "Update the shop PC".
 
 ### 18.13 Owner decisions
@@ -1333,12 +1335,13 @@ colour, "None left" in words as well as red, and pieces still at an older price 
 
 ### 18.21 Sending a bill on WhatsApp
 
-A finished bill's page ends with one green WhatsApp button. The shop PC makes the same A4
-PDF it prints, and the phone opens WhatsApp on the customer's chat with the PDF and one
-line of words; the owner presses send there. With both WhatsApp and WhatsApp Business the
-phone asks which, and with neither it opens Android's own share sheet. The customer's
-mobile number is never shown in the app and reaches the phone only for that tap. The
-phone's copy of the PDF is deleted afterwards. Cancelled and held bills have no button.
+A finished bill's page ends with one green WhatsApp button. The shop PC makes the same
+A4 PDF it prints, and the phone opens WhatsApp on the customer's chat with the PDF and
+one line of words; the owner presses send there. With both WhatsApp and WhatsApp
+Business the phone asks which, and with neither it opens Android's own share sheet. The
+customer's mobile number is never shown in the app and reaches the phone only for that
+tap, here and for a reminder (§18.23). The phone's copy of the PDF is deleted
+afterwards. Cancelled and held bills have no button.
 
 ### 18.22 Updating the phone app
 
@@ -1348,10 +1351,33 @@ when the app is up to date or there is no internet. It turns into "Downloading �
 Android asks. If it fails it says "Update failed · Try again". The first screen has the
 app's version in small grey text at the bottom.
 
+### 18.23 Dues and reminders
+
+Dues says how much is still to come and from whom. The panel has the total and the number
+of customers. A row has the customer with their letters, the amount, and how long the oldest
+of it has waited, in the warning colour once it is long enough for a reminder by the shop's
+own setting; "Reminded 12 Dec" goes under the name. The longest unpaid is first, and nobody
+leaves the list until they have paid, however often they were reminded. Stitching money
+belongs to the tailoring business and is not here.
+
+A customer's page has what is left on each unpaid bill, "of ₹2,000" when part of it is paid,
+and old dues. A bill opens its receipt. The page ends with one green WhatsApp button, which
+opens the customer's chat with the reminder typed in, in the same words the PC uses; the
+owner presses send there. The words name a bill only when all the money is on that one. A
+customer who asked for no messages shows "Call only" and one without a mobile "No mobile
+number", with no button. Someone reminded today is asked about first ("Reminded today",
+Send again). WhatsApp opens itself or not at all: a browser would keep the number and words.
+
+The app cannot see whether the message went, so it asks on the way back: "Reminder sent?",
+with Not sent on the left and Sent on the right, the same sheet as §18.6. Nothing else closes
+it, and it comes back after a lock or a lost connection. Only Sent is recorded, on the PC,
+once a day for each customer.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-25 | 0.39 | Dues on the phone, from the user ("track how much is left to come from a customer, which customer … always there in the mobile one", with a WhatsApp message straight to them): a fourth place along the bottom (§18.12), who owes with the longest unpaid first, each unpaid bill, and a reminder on WhatsApp that is recorded only when the owner says it went (§18.23). |
 | 2026-12-25 | 0.37 | Price tags, from the user (they came out faint): a Darkness choice in Settings → Printers, tried by the test sticker before it is saved, heavier small words on tags, and no second print by itself of anything that may be partly on paper (§6.3). |
 | 2026-12-25 | 0.36 | Bills paid in part, from the user: a Part paid tick on New bill in place of "Split / later", what is left in a strip under To pay, and Finish asking who pays the rest (§6.2); the bill window shows Paid and Left to pay and collects the rest on that bill, with one Collect window for the whole app and the money box on its copies (§5.5). |
 | 2026-12-23 | 0.35 | The phone app updates itself (§18.22), from the user, so that it is installed by hand only once more. |

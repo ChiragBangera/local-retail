@@ -347,6 +347,9 @@ fn pick_message(ctx: &Shared) {
         _ => "{name} {shop}",
     };
     let mut note = format!("The app fills in {fields}. A sentence whose fill-in is empty is left out, so a dues message has no UPI sentence when the shop has no UPI ID.");
+    if kind == "dues" {
+        note.push_str(" {bill} is filled in only when all the money is on one bill.");
+    }
     if lang != "en" && !store.reminder_message_written(kind, lang) {
         note.push_str(&format!(" {lang_name} starts from the English message until you write it here; have a native speaker check it."));
     }

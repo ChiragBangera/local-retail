@@ -5,8 +5,11 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.core.content.FileProvider
 import java.io.File
+import java.net.URLEncoder
+import localretail.core.DuesReminder
 import localretail.core.SharedBill
 
 /** WhatsApp and WhatsApp Business, by package. Also in the manifest's `queries`. */
@@ -44,6 +47,20 @@ internal object BillFile {
 internal fun chatOf(phone: String): String? =
     phone.takeIf { it.length == 12 && it.startsWith("91") && it.all(Char::isDigit) }?.plus("@s.whatsapp.net")
 
+/**
+ * The link that opens a customer's chat with the words typed in it; none without a whole number.
+ * Android writes the links an app opens into the phone's system log, and `logged` is how it
+ * writes one. Android 16 keeps a web link whole there, so WhatsApp's own address is used; older
+ * ones keep that one whole and shorten a web link to its host, so there it is wa.me.
+ */
+internal fun chatLink(phone: String, words: String, logged: (String) -> String): String? {
+    if (chatOf(phone) == null) return null
+    // A form's plus sign for a space would show in the message.
+    val text = URLEncoder.encode(words, "UTF-8").replace("+", "%20")
+    val own = "whatsapp://send?phone=$phone&text=$text"
+    return if (phone in logged(own)) "https://wa.me/$phone?text=$text" else own
+}
+
 internal fun installed(context: Context): List<WhatsApp> = WhatsApp.entries.filter {
     try {
         context.packageManager.getPackageInfo(it.id, 0)
@@ -72,6 +89,23 @@ internal fun openBill(context: Context, bill: SharedBill, file: File, app: Whats
     }
     return try {
         context.startActivity(if (app == null) Intent.createChooser(send, null) else send)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    }
+}
+
+/**
+ * Opens the customer's chat with the reminder typed in, saved in the phone's contacts or not;
+ * the owner presses send there. Only ever in WhatsApp itself: a browser would keep the number
+ * and the words.
+ */
+internal fun openChat(context: Context, reminder: DuesReminder, app: WhatsApp): Boolean {
+    fun view(link: String) = Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(app.id)
+    // An intent's own words are the ones Android logs.
+    val link = chatLink(reminder.phone, reminder.words) { view(it).toString() } ?: return false
+    return try {
+        context.startActivity(view(link))
         true
     } catch (_: ActivityNotFoundException) {
         false

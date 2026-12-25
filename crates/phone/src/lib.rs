@@ -269,6 +269,62 @@ pub struct ProductSheet {
     pub details: Vec<SummaryRow>,
 }
 
+/// Everyone who owes, the longest unpaid first, a page at a time.
+#[derive(uniffi::Record)]
+pub struct DuesPage {
+    /// Of everyone, not of this page.
+    pub total: String,
+    pub count: i64,
+    pub rows: Vec<DueRow>,
+}
+
+#[derive(uniffi::Record)]
+pub struct DueRow {
+    pub key: String,
+    pub name: String,
+    pub amount: String,
+    /// "45 days".
+    pub since: String,
+    /// "Today", "12 Dec", or empty when never.
+    pub reminded: String,
+    pub late: bool,
+}
+
+/// One customer who owes, with each unpaid bill.
+#[derive(uniffi::Record)]
+pub struct OwesSheet {
+    pub row: DueRow,
+    pub bills: Vec<DueBill>,
+    pub can_message: bool,
+    pub why_not: String,
+    pub reminded_today: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct DueBill {
+    /// Empty for old dues, which have no bill to open.
+    pub key: String,
+    pub title: String,
+    pub day: String,
+    pub left: String,
+    /// The whole bill, when part of it is paid; empty otherwise.
+    pub total: String,
+}
+
+/// A dues reminder and where to send it, for the tap on WhatsApp only. Never log it.
+#[derive(uniffi::Record)]
+pub struct DuesReminder {
+    /// The customer's mobile with the country code.
+    pub phone: String,
+    pub words: String,
+}
+
+impl From<books::DueRow> for DueRow {
+    fn from(r: books::DueRow) -> Self {
+        Self { key: r.key, name: r.name, amount: r.amount, since: r.since, reminded: r.reminded, late: r.late }
+    }
+}
+
 impl From<retail_link::Ticket> for BillTicket {
     fn from(t: retail_link::Ticket) -> Self {
         Self { key: t.key, held: t.held, title: t.title, subtitle: t.subtitle, total: t.total }
@@ -443,6 +499,40 @@ impl ShopLink {
             }).collect(),
             details: p.details.into_iter().map(|(label, amount)| SummaryRow { label, amount }).collect(),
         })
+    }
+
+    /// The shop PC can say who owes and record a reminder; an older one cannot.
+    pub fn supports_dues(&self) -> bool {
+        self.phone.dues
+    }
+
+    pub async fn dues(&self, skip: u32) -> Result<DuesPage, PhoneError> {
+        let Found::Dues(d) = self.look(books::Question::Dues { skip }).await? else { return Err(gone()) };
+        Ok(DuesPage { total: d.total, count: d.count, rows: d.rows.into_iter().map(Into::into).collect() })
+    }
+
+    /// One customer and their unpaid bills; not found once they have paid.
+    pub async fn owes(&self, key: String) -> Result<OwesSheet, PhoneError> {
+        let Found::Owes(o) = self.look(books::Question::Owes { key }).await? else { return Err(gone()) };
+        Ok(OwesSheet {
+            row: o.row.into(),
+            bills: o.bills.into_iter().map(|b| DueBill { key: b.key, title: b.title, day: b.day, left: b.left, total: b.total }).collect(),
+            can_message: o.can_message,
+            why_not: o.why_not,
+            reminded_today: o.reminded_today,
+        })
+    }
+
+    /// The customer's number and the words, asked for only when the owner taps WhatsApp.
+    pub async fn reminder(&self, key: String) -> Result<DuesReminder, PhoneError> {
+        let Found::Reminder(r) = self.look(books::Question::Reminder { key }).await? else { return Err(gone()) };
+        Ok(DuesReminder { phone: r.phone, words: r.words })
+    }
+
+    /// The owner says the reminder was sent; whether the shop PC recorded it. Safe to say again.
+    pub async fn reminded(&self, key: String) -> Result<bool, PhoneError> {
+        let phone = self.phone.clone();
+        Ok(on_runtime(async move { phone.reminded(key).await }).await??)
     }
 
     /// Sends a message and times the reply.

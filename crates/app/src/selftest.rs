@@ -1065,6 +1065,48 @@ fn part_paid(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
     check(store.books_balance().unwrap_or(false) && stock == inv, "the books balance after part-paid bills", f);
 }
 
+/// Money still to come on the owner's phone: who owes, one customer, and the reminder to send,
+/// with the words `said` on the computer.
+fn phone_dues(c: &Shared, asha: i64, said: &str, f: &mut Vec<String>) {
+    use retail_link::books::{Found, Question};
+    let ask = |q| crate::counter::books::answer(&c.store.borrow(), q).ok();
+    let key = asha.to_string();
+    let owed = c.store.borrow().customer(asha).map(|x| x.dues).unwrap_or_default();
+    let Some(Found::Dues(all)) = ask(Question::Dues { skip: 0 }) else { return check(false, "the phone lists who owes", f) };
+    let total = c.store.borrow().account_balance(retail_domain::accounting::acct::RECEIVABLES).unwrap_or_default();
+    let row = all.rows.iter().find(|r| r.key == key);
+    check(all.total == total.format_inr_short() && all.count as usize == all.rows.len(), "the phone's total to come is what customers owe the shop", f);
+    check(row.is_some_and(|r| r.amount == owed.format_inr_short() && r.since == "21 days" && r.late && r.reminded.is_empty()), "the phone says how much and for how long", f);
+    let Some(Found::Owes(page)) = ask(Question::Owes { key: key.clone() }) else { return check(false, "the phone opens a customer who owes", f) };
+    let unpaid = c.store.borrow().unpaid_charges(asha).unwrap_or_default();
+    check(page.bills.len() == unpaid.len() && page.bills[0].key == format!("bill/{}", unpaid[0].number) && page.can_message && !page.reminded_today, "a customer on the phone has each unpaid bill", f);
+    let opened = crate::counter::today::read(&c.store.borrow(), Some(&page.bills[0].key)).ok().and_then(|t| t.bill);
+    check(opened.is_some(), "an unpaid bill opens on the phone", f);
+    check(!format!("{all:?}{page:?}").contains("9811122233"), "no mobile number is in a list or a page", f);
+    let Some(Found::Reminder(r)) = ask(Question::Reminder { key: key.clone() }) else { return check(false, "the phone gets the reminder to send", f) };
+    check(r.phone == "919811122233" && r.words == said, "the reminder on the phone has the computer's words", f);
+    let block = |on: bool| { let _ = c.store.borrow().conn().execute("UPDATE customers SET no_messages = ?1 WHERE id = ?2", (on, asha)); };
+    block(true);
+    let quiet = ask(Question::Owes { key: key.clone() });
+    check(matches!(quiet, Some(Found::Owes(o)) if !o.can_message && o.why_not == "Call only") && ask(Question::Reminder { key: key.clone() }) == Some(Found::Nothing),
+        "no reminder and no number for a customer who asked for no messages", f);
+    block(false);
+    check(ask(Question::Owes { key: "0".into() }) == Some(Found::Nothing) && ask(Question::Reminder { key: "x".into() }) == Some(Found::Nothing), "nobody there, nothing owed", f);
+
+    // Sent, said twice, on the phone: one reminder, by the owner. Taken back for what follows.
+    let owner = c.actor();
+    let paired = { let made = c.store.borrow_mut().pair_phone(&owner, "Demo phone", 3219, &[9; 64], false); made.is_ok() };
+    let phone = c.store.borrow().paired_phones().unwrap_or_default().into_iter().next();
+    let count = || c.store.borrow().conn().query_row("SELECT COUNT(*) FROM reminders WHERE customer_id = ?1", [asha], |r| r.get::<_, i64>(0)).unwrap_or(-1);
+    let before = count();
+    let both = phone.is_some_and(|p| crate::counter::reminded(c, &p, &key) && crate::counter::reminded(c, &p, &key) && !crate::counter::reminded(c, &p, "x"));
+    check(both && count() == before + 1, "a reminder sent from the phone is recorded once", f);
+    let _ = c.store.borrow().conn().execute("DELETE FROM reminders WHERE customer_id = ?1", [asha]);
+    if paired {
+        let _ = c.store.borrow_mut().remove_phone(&owner, owner.id);
+    }
+}
+
 /// Customers and reminders (Customers PRD §11): a customer owing for three weeks is on
 /// Reminders with the amount, bill, and UPI pay link; Send on WhatsApp then Sent records it;
 /// details, offers, the counter card, merging, removing, and the messages.
@@ -1128,6 +1170,7 @@ fn customers_and_reminders(c: &Shared, m: &retail_store::catalog::VariantInfo, f
         "the dues message has the amount, the bill, and the shop's UPI ID as plain text",
         f,
     );
+    phone_dues(c, asha.id, &msg, f);
     crm.invoke_rm_whatsapp();
     check(crm.get_rm_opened(), "Send on WhatsApp opens WhatsApp with the message", f);
     crm.invoke_rm_sent();
@@ -1138,6 +1181,9 @@ fn customers_and_reminders(c: &Shared, m: &retail_store::catalog::VariantInfo, f
         "the customer's history records the reminder and who sent it",
         f,
     );
+
+    let owed = crate::counter::books::answer(&c.store.borrow(), retail_link::books::Question::Owes { key: asha.id.to_string() });
+    check(matches!(owed, Ok(retail_link::books::Found::Owes(o)) if o.reminded_today && o.row.reminded == "Today" && o.can_message), "the phone says she was reminded today", f);
 
     // The customer page: details, offers, and history.
     p.invoke_open_customer(asha.id as i32);

@@ -1,9 +1,10 @@
 //! What the owner's phone asks the shop PC to look up: bills of any days, one bill's PDF to
-//! send, and products. Each question is answered from the shop's data at that moment, a page
+//! send, products, and who owes. Each question is answered from the shop's data at that moment, a page
 //! at a time; the phone keeps none of it.
 //!
-//! No customer's mobile number crosses here except the one on the bill being sent, when the
-//! owner taps send ([`SharedBill::phone`]).
+//! A customer's mobile number crosses here only when the owner taps WhatsApp: the one on the
+//! bill being sent ([`SharedBill::phone`]), or the one of the customer being reminded
+//! ([`Reminder::phone`]). No list or page carries one.
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +50,13 @@ pub enum Question {
     Choices { by: Facet, pick: Pick },
     Products { pick: Pick, skip: u32 },
     Product { key: String },
+    /// Everyone who owes, the longest unpaid first. This and the two below only when the PC
+    /// said so in its welcome.
+    Dues { skip: u32 },
+    /// One customer who owes, and what for.
+    Owes { key: String },
+    /// The reminder to send them, asked for when the owner taps WhatsApp.
+    Reminder { key: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -59,6 +67,9 @@ pub enum Found {
     Choices(Choices),
     Products(Products),
     Product(Product),
+    Dues(Dues),
+    Owes(Owes),
+    Reminder(Reminder),
     /// It is not there any more.
     Nothing,
 }
@@ -167,4 +178,60 @@ pub struct SizeRow {
     pub none_left: bool,
     /// Pieces still at an older price.
     pub older: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Dues {
+    /// Of everyone who owes, not of this page.
+    pub total: String,
+    pub count: i64,
+    pub rows: Vec<DueRow>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DueRow {
+    pub key: String,
+    pub name: String,
+    pub amount: String,
+    /// How long the oldest of it has waited: "Today", "45 days".
+    pub since: String,
+    /// The day they were last reminded of it, "Today" or "12 Dec"; empty when never.
+    pub reminded: String,
+    /// Long enough for a reminder, by the shop's own setting.
+    pub late: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Owes {
+    pub row: DueRow,
+    /// Oldest first; what is left on them adds up to the row's amount.
+    pub bills: Vec<DueBill>,
+    pub can_message: bool,
+    /// Why not, in two or three words, when it cannot.
+    pub why_not: String,
+    pub reminded_today: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DueBill {
+    /// The bill, as its row in Bills has it; empty for old dues, which have no bill to open.
+    pub key: String,
+    pub title: String,
+    pub day: String,
+    pub left: String,
+    /// The whole bill, when part of it is paid; empty otherwise.
+    pub total: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Reminder {
+    /// The customer's mobile with the country code, digits only.
+    pub phone: String,
+    pub words: String,
+}
+
+impl std::fmt::Debug for Reminder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reminder(redacted)")
+    }
 }
