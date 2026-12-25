@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use time::{Date, Duration};
 
 use crate::clock::{display_date, fmt_date, now_string, parse_date, today};
-use crate::customers::{next_occurrence, oldest_unpaid, short_date};
+use crate::customers::{next_occurrence, short_date};
 use crate::posting::audit;
 use crate::setup::{User, require_owner};
 use crate::{Store, StoreError, StoreResult, invalid};
@@ -246,13 +246,9 @@ impl Store {
         };
         // Who can have a reminder of each kind, found once instead of customer by customer
         // (2026-11-28: with 800 customers this took 38 ms on every Home, most owing nothing):
-        // dues need a bill with something due or an opening balance, stitching an open order,
-        // an offer a list.
+        // dues need a bill or old dues with money left, stitching an open order, an offer a list.
         let ids = |sql: &str| -> StoreResult<std::collections::HashSet<i64>> { Ok(c.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?) };
-        let may_owe = ids(
-            "SELECT customer_id FROM sales_invoices WHERE customer_id IS NOT NULL AND status = 'final' AND tailoring_book = 0 AND due > 0
-             UNION SELECT party_id FROM opening_balances WHERE party_type = 'customer'",
-        )?;
+        let owing = crate::dues::owing(c, crate::dues::Of::Everyone)?;
         let stitching = ids("SELECT DISTINCT customer_id FROM tailoring_orders WHERE customer_id IS NOT NULL AND own_use = 0 AND status NOT IN ('delivered', 'cancelled')")?;
         let on_lists = ids("SELECT DISTINCT customer_id FROM offer_list_customers")?;
         let mut all: Vec<Reminder> = Vec::new();
@@ -276,9 +272,10 @@ impl Store {
                 continue;
             }
             // Dues.
-            let owing = if may_owe.contains(cid) { oldest_unpaid(c, *cid)? } else { None };
-            if let Some((oldest, owed)) = owing {
-                let since = parse_date(&oldest)?;
+            if let Some(unpaid) = owing.get(cid) {
+                let oldest = &unpaid[0].date;
+                let owed = Paise(unpaid.iter().map(|u| u.left).sum());
+                let since = parse_date(oldest)?;
                 if (t - since).whole_days() >= days.dues_after && !skipped(*cid, "dues", 0)? {
                     let (count, last): (i64, Option<String>) = c.query_row(
                         "SELECT COUNT(*), MAX(date) FROM reminders WHERE customer_id = ?1 AND kind = 'dues' AND action IN ('sent', 'called') AND date >= ?2",
@@ -290,13 +287,7 @@ impl Store {
                         None => true,
                     };
                     if count < days.dues_max && due_again {
-                        let bill: Option<String> = c
-                            .query_row(
-                                "SELECT number FROM sales_invoices WHERE customer_id = ?1 AND status = 'final' AND tailoring_book = 0 AND due > 0 AND date >= ?2 ORDER BY date, id LIMIT 1",
-                                params![cid, oldest],
-                                |r| r.get(0),
-                            )
-                            .optional()?;
+                        let bill = unpaid.iter().find(|u| u.invoice_id.is_some()).map(|u| u.number.clone());
                         let mut r = base(*cid, name, phone, lang, *no_msg, "dues", 0);
                         let reminded = match (count, last.as_deref().and_then(|l| parse_date(l).ok())) {
                             (0, _) | (_, None) => String::new(),
@@ -306,7 +297,7 @@ impl Store {
                         r.reason = format!("Owes {}, oldest bill {}{reminded}", owed.format_inr(), display_date(since));
                         r.amount = owed;
                         r.fields.amount = owed.format_inr();
-                        r.fields.bill = bill.clone().unwrap_or_else(|| "from before".into());
+                        r.fields.bill = bill.unwrap_or_else(|| "from before".into());
                         if let Some(req) = self.upi_request_for(None, owed, &format!("Dues at {shop}"), &format!("DUES{cid}"))? {
                             r.fields.upi_id = req.upi_id;
                         }

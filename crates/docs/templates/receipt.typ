@@ -34,14 +34,18 @@
 ]
 #if s != none [
   #v(1mm)
-  #money-box(s.money, fs, "LEFT TO PAY")
+  #money-box(d.money, fs, "LEFT TO PAY")
 ] else [
   #line(length: 100%, stroke: (dash: "dashed", thickness: 0.5pt))
   #for t in d.totals [#t.at(0) #h(1fr) #t.at(1) \ ]
-  #text(size: fs + 3pt, weight: "bold")[Total #h(1fr) #d.total] \
-  #pay-lines(d.payments, 0.4em)
-  #if d.payments.len() > 0 [#v(1.6mm)]
-  #if d.due != "" [*Due #h(1fr) #d.due* \ ]
+  #if d.money != none [
+    #v(1mm)
+    #money-box(d.money, fs, "LEFT TO PAY", unpaid: "Nothing paid yet")
+  ] else [
+    #text(size: fs + 3pt, weight: "bold")[Total #h(1fr) #d.total] \
+    #pay-lines(d.payments, 0.4em)
+    #if d.payments.len() > 0 [#v(1.6mm)]
+  ]
 ]
 #if d.upi != none [
   #line(length: 100%, stroke: (dash: "dashed", thickness: 0.5pt))

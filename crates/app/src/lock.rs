@@ -131,8 +131,10 @@ pub fn lock(ctx: &Shared, idle_minutes: Option<u32>) {
             (None, false) => String::new(),
         };
     }
-    // The owner's PIN window is never left open for the next person.
+    // The owner's PIN window is never left open for the next person, and Collect lies over
+    // every page, the sign-in screen too: nobody takes money there.
     app.set_pin_open(false);
+    ui.global::<crate::People>().set_collect_open(false);
     ctx.drop_pin_callback();
     ctx.product_by_owner.borrow_mut().take();
     app.set_cp_open(false);

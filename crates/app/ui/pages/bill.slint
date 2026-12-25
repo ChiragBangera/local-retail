@@ -71,6 +71,8 @@ export global Bill {
     in property <string> new-items-total;
     // The owner editing a bill: its number and what was paid on it already.
     in property <string> editing;
+    // What the old bill's QR asks for, when nobody has paid it yet: that paper is taken back.
+    in property <string> editing-waiting;
     // The computer's date is before the last bill's (PRD §24 R4): said here as well as on
     // Home, since the app opens on New bill (the user, 2026-12-12).
     in property <string> clock-note;
@@ -102,7 +104,13 @@ export global Bill {
     in-out property <string> split-upi;
     in-out property <string> split-card;
     in property <string> change-text;
-    in property <string> due-text;
+    // Part paid (never ticked by itself): what is paid now, what is left for later, and
+    // whether the bill still needs someone to owe it (1: no customer, 2: no mobile number).
+    in-out property <bool> part-paid;
+    in-out property <string> paid-now;
+    in property <string> left-to-pay;
+    in property <int> payer-missing;
+    callback part-paid-changed();
     in property <int> held-count;
     in-out property <bool> discount-open;
     in-out property <string> bill-discount;
@@ -362,7 +370,7 @@ component CustomerBar inherits Rectangle {
             padding-left: 40px + Theme.s3;
             spacing: Theme.s1;
             Icon { source: Icons.alert; colorize: Theme.warning; width: 16px; height: 16px; y: 2px; }
-            Text { text: "Who is this bill for? Type their mobile number, or choose Walk-in customer."; font-size: Theme.fs-table; font-weight: 600; color: Theme.warning; wrap: word-wrap; horizontal-stretch: 1; }
+            Text { text: Bill.payer-missing == 1 ? "Who will pay the rest? Type their mobile number." : "Who is this bill for? Type their mobile number, or choose Walk-in customer."; font-size: Theme.fs-table; font-weight: 600; color: Theme.warning; wrap: word-wrap; horizontal-stretch: 1; }
         }
         // What to know about them: dues, stitching, usual sizes, birthday; and whether to
         // ask about offers. Never blocks the bill.
@@ -421,8 +429,10 @@ export component BillPage inherits Rectangle {
         }
         return reject;
     }
-    // Below the last line (Nav): Cash received, or Finish bill when paid another way.
-    property <string> pay-box: Bill.pay-mode == 0 ? "bill-cash" : "bill-finish";
+    // Below the last line (Nav): the first box of the payment, or Finish bill without one.
+    property <string> pay-box: Bill.pay-mode == 3 ? "bill-split-cash" : Bill.part-paid ? "bill-paid-now" : Bill.pay-mode == 0 ? "bill-cash" : "bill-finish";
+    property <bool> just-ticked;
+    property <string> above-pay: Bill.rows.length > 0 ? "bill-qty-" + (Bill.rows.length - 1) : "bill-scan";
     property <int> nav-tick: Nav.tick;
     changed nav-tick => {
         if (Nav.target == "bill-scan") {
@@ -432,8 +442,15 @@ export component BillPage inherits Rectangle {
 
     // Finish only once the bill says who it is for: a customer, or Walk-in ticked (an edited
     // bill already has its own). Otherwise the customer bar asks and takes the keyboard.
+    // Money left to pay needs someone to pay it: a customer, with a mobile number.
     function finish-or-ask(how: string) {
-        if (Bill.has-customer || Bill.walk-in || Bill.editing != "") {
+        if (Bill.payer-missing == 1) {
+            Bill.walk-in = false;
+            Bill.ask-who = true;
+            Nav.go("bill-customer");
+        } else if (Bill.payer-missing == 2) {
+            Bill.open-customer();
+        } else if (Bill.has-customer || Bill.walk-in || Bill.editing != "") {
             if (how == "review") {
                 Bill.review("ask");
             } else if (how == "show-qr") {
@@ -595,7 +612,8 @@ export component BillPage inherits Rectangle {
                 if Bill.editing != "": Banner {
                     kind: "warning";
                     title: Bill.editing;
-                    text: "Change the items, prices or customer, then Save changes. The bill keeps its number; what was paid counts.";
+                    text: Bill.editing-waiting != "" ? "Take back the old bill: its QR asks for " + Bill.editing-waiting + ". Print the changed bill with a new QR."
+                        : "Change the items, prices or customer, then Save changes. The bill keeps its number; what was paid counts.";
                 }
                 if Bill.editing != "": HorizontalLayout {
                     alignment: start;
@@ -868,6 +886,21 @@ export component BillPage inherits Rectangle {
                                 Text { text: Bill.total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; horizontal-alignment: right; vertical-alignment: center; }
                             }
                         }
+                        if Bill.left-to-pay != "": Rectangle {
+                            height: Theme.control-lg;
+                            background: Theme.warning-soft;
+                            border-radius: Theme.radius;
+                            border-width: Theme.high-contrast ? Theme.border-width : 0px;
+                            border-color: Theme.warning;
+                            accessible-role: text;
+                            accessible-label: "Left to pay " + Bill.left-to-pay;
+                            HorizontalLayout {
+                                padding-left: Theme.s3;
+                                padding-right: Theme.s3;
+                                Text { text: "Left to pay"; font-size: Theme.fs-sub; font-weight: 600; color: Theme.warning; vertical-alignment: center; horizontal-stretch: 1; accessible-role: none; }
+                                Text { text: Bill.left-to-pay; font-size: Theme.fs-section; font-weight: 700; color: Theme.warning; horizontal-alignment: right; vertical-alignment: center; accessible-role: none; }
+                            }
+                        }
 
                         if !Bill.discount-open && Bill.exchanges.length == 0: Button {
                             text: "Discount on whole bill";
@@ -902,31 +935,60 @@ export component BillPage inherits Rectangle {
                             }
                         }
 
-                        Segmented {
-                            label: "Payment";
-                            options: ["Cash", "UPI", "Card", "Split / later"];
-                            current <=> Bill.pay-mode;
-                            changed => { Bill.payment-changed(); }
-                        }
-                        if Bill.pay-mode == 0: Field {
-                            label: "Cash received (optional)";
-                            placeholder: "Exact amount if empty";
-                            input-type: InputType.decimal;
-                            text <=> Bill.cash-given;
-                            // Enter: on to Finish bill, and Enter again finishes it (Nav).
-                            nav-name: "bill-cash";
-                            nav-next: "bill-finish";
-                            nav-down: "bill-finish";
-                            nav-up: Bill.rows.length > 0 ? "bill-qty-" + (Bill.rows.length - 1) : "bill-scan";
-                            edited => { Bill.cash-changed(); }
-                        }
-                        if Bill.pay-mode == 3: VerticalLayout {
-                            spacing: Theme.s2;
-                            HorizontalLayout {
+                        // Close together, so an edited bill's extra lines leave them in view.
+                        VerticalLayout {
+                            spacing: Theme.s1;
+                            Segmented {
+                                label: "Payment";
+                                options: ["Cash", "UPI", "Card", "Split"];
+                                current <=> Bill.pay-mode;
+                                changed => { Bill.payment-changed(); }
+                            }
+                            Check {
+                                text: "Part paid";
+                                enabled: Bill.rows.length > 0;
+                                checked <=> Bill.part-paid;
+                                toggled(on) => {
+                                    root.just-ticked = on && Bill.pay-mode != 3;
+                                    Bill.part-paid-changed();
+                                }
+                            }
+                            if Bill.part-paid && Bill.pay-mode != 3: Field {
+                                label: "Paid now";
+                                placeholder: "Nothing if empty";
+                                input-type: InputType.decimal;
+                                text <=> Bill.paid-now;
+                                nav-name: "bill-paid-now";
+                                nav-next: "bill-finish";
+                                nav-down: "bill-finish";
+                                nav-up: root.above-pay;
+                                edited => { Bill.payment-changed(); }
+                                // Ticking Part paid goes straight to what is paid now, selected to type over.
+                                init => {
+                                    if (root.just-ticked) {
+                                        root.just-ticked = false;
+                                        self.focus-input();
+                                        self.select-all();
+                                    }
+                                }
+                            }
+                            if Bill.pay-mode == 0 && !Bill.part-paid: Field {
+                                label: "Cash received (optional)";
+                                placeholder: "Exact amount if empty";
+                                input-type: InputType.decimal;
+                                text <=> Bill.cash-given;
+                                // Enter: on to Finish bill, and Enter again finishes it (Nav).
+                                nav-name: "bill-cash";
+                                nav-next: "bill-finish";
+                                nav-down: "bill-finish";
+                                nav-up: root.above-pay;
+                                edited => { Bill.cash-changed(); }
+                            }
+                            if Bill.pay-mode == 3: HorizontalLayout {
                                 spacing: Theme.s2;
-                                Field { label: "Cash"; horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; input-type: InputType.decimal; text <=> Bill.split-cash; edited => { Bill.payment-changed(); } }
-                                Field { label: "UPI"; horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; input-type: InputType.decimal; text <=> Bill.split-upi; edited => { Bill.payment-changed(); } }
-                                Field { label: "Card"; horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; input-type: InputType.decimal; text <=> Bill.split-card; edited => { Bill.payment-changed(); } }
+                                Field { label: "Cash"; horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; input-type: InputType.decimal; text <=> Bill.split-cash; nav-name: "bill-split-cash"; nav-next: "bill-split-upi"; nav-down: "bill-finish"; nav-up: root.above-pay; edited => { Bill.payment-changed(); } }
+                                Field { label: "UPI"; horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; input-type: InputType.decimal; text <=> Bill.split-upi; nav-name: "bill-split-upi"; nav-next: "bill-split-card"; nav-down: "bill-finish"; nav-up: root.above-pay; edited => { Bill.payment-changed(); } }
+                                Field { label: "Card"; horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; input-type: InputType.decimal; text <=> Bill.split-card; nav-name: "bill-split-card"; nav-next: "bill-finish"; nav-down: "bill-finish"; nav-up: root.above-pay; edited => { Bill.payment-changed(); } }
                             }
                         }
                         if Bill.upi-part && Bill.upi-ready && Bill.upi-choices.length > 1: Select {
@@ -941,7 +1003,6 @@ export component BillPage inherits Rectangle {
                             Button { text: "Print with QR"; has-icon: true; icon: Icons.printer; enabled: Bill.can-finish; horizontal-stretch: 1; clicked => { root.finish-or-ask("print-qr"); } }
                         }
                         if Bill.change-text != "": Pill { text: Bill.change-text; kind: "info"; }
-                        if Bill.due-text != "": Pill { text: Bill.due-text; kind: "warning"; }
 
                         Rectangle { vertical-stretch: 1; }
                     }
@@ -978,7 +1039,7 @@ export component BillPage inherits Rectangle {
                         Text { text: Bill.done-number; font-size: Theme.fs-body; color: Theme.text-secondary; }
                         Text { text: Bill.done-total; font-size: Theme.fs-total; font-weight: 700; color: Theme.text-primary; }
                         if Bill.done-change != "": Banner { kind: "info"; title: Bill.done-change; }
-                        if Bill.done-due != "": Banner { kind: "warning"; title: Bill.done-due; text: "Added to the customer's dues."; }
+                        if Bill.done-due != "": Banner { kind: "warning"; title: Bill.done-due; text: "Kept on the customer's account. Collect it on this bill, under Bills."; }
                         if Bill.done-waiting != "": Banner { kind: "warning"; title: Bill.done-waiting; text: "Check the shop's phone, not the customer's."; }
                         if Bill.done-waiting != "": HorizontalLayout {
                             spacing: Theme.s2;

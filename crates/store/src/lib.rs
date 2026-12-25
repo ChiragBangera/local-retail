@@ -26,6 +26,7 @@ pub mod customers;
 pub mod cuts;
 pub mod db;
 pub mod details;
+pub mod dues;
 pub mod full_count;
 pub mod funding;
 pub mod gst_export;

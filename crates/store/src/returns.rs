@@ -178,20 +178,6 @@ pub struct InvoiceMatch {
     pub hint: String,
 }
 
-/// The part of a bill not yet paid that a refund or an exchange cancels instead of paying
-/// back or giving as credit: the bill's due less what its earlier returns already took off,
-/// never more than the customer owes in all.
-fn unpaid_part(conn: &Connection, invoice_id: i64, customer_id: Option<i64>) -> StoreResult<Paise> {
-    let Some(cid) = customer_id else { return Ok(Paise::ZERO) };
-    let bill_due: i64 = conn.query_row(
-        &format!("SELECT i.due - {} FROM sales_invoices i WHERE i.id = ?1", crate::sales::dues_off_by_returns("i")),
-        [invoice_id],
-        |r| r.get(0),
-    )?;
-    let customer_dues: i64 = conn.query_row(&format!("SELECT {} FROM customers c WHERE c.id = ?1", crate::parties::CUSTOMER_DUES), [cid], |r| r.get(0))?;
-    Ok(Paise(bill_due.min(customer_dues).max(0)))
-}
-
 /// What one credit note took off the customer's dues (no money moved), as SQL for the
 /// return aliased `r`.
 pub(crate) fn off_dues_sql(r: &str) -> String {
@@ -353,8 +339,7 @@ impl Store {
     /// What is still unpaid on a bill: a refund takes it off the customer's dues first and
     /// pays back only the rest (returns module §12), so the screen can say so before.
     pub fn unpaid_on_bill(&self, invoice_id: i64) -> StoreResult<Paise> {
-        let customer: Option<i64> = self.conn().query_row("SELECT customer_id FROM sales_invoices WHERE id = ?1", [invoice_id], |r| r.get(0))?;
-        unpaid_part(self.conn(), invoice_id, customer)
+        crate::dues::left_on_bill(self.conn(), invoice_id)
     }
 
     /// Finds bills by bill number, customer mobile, or a product barcode/SKU sold in the
@@ -585,7 +570,7 @@ impl Store {
             // this bill are cancelled first (returns module §12).
             let mut dues_reduced = Paise::ZERO;
             if matches!(req.settlement, Settlement::Refund(_) | Settlement::ExchangeCredit) {
-                dues_reduced = unpaid_part(&tx, req.invoice_id, info.customer_id)?.min(amount);
+                dues_reduced = crate::dues::left_on_bill(&tx, req.invoice_id)?.min(amount);
             }
             if dues_reduced.0 > 0 {
                 record_off_dues(tx, info.customer_id, dues_reduced, day, rid, &format!("{memo} (unpaid part cancelled)"), user.id)?;

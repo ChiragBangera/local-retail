@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use time::{Date, Month};
 
 use crate::clock::{display_date, fmt_date, now_string, parse_date, today};
+use crate::dues::oldest_unpaid;
 use crate::parties::Customer;
 use crate::posting::audit;
 use crate::setup::{User, require_owner};
@@ -152,36 +153,6 @@ pub fn short_date(d: Date) -> String {
     format!("{} {}", &wd[..3], &full[..full.len() - 5])
 }
 
-/// The oldest bill or old dues not yet paid off (payments clear the oldest first), and the
-/// total owed. `None` when the customer owes nothing.
-pub(crate) fn oldest_unpaid(conn: &Connection, customer_id: i64) -> StoreResult<Option<(String, Paise)>> {
-    let mut paid: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE party_type = 'customer' AND party_id = ?1 AND doc_type = 'due_receipt'",
-        [customer_id],
-        |r| r.get(0),
-    )?;
-    let mut st = conn.prepare(
-        "SELECT date, amount FROM (
-            SELECT 1 AS kind, id, date, due AS amount FROM sales_invoices WHERE customer_id = ?1 AND status = 'final' AND tailoring_book = 0 AND due > 0
-            UNION ALL SELECT 0, id, date, amount FROM opening_balances WHERE party_type = 'customer' AND party_id = ?1)
-         ORDER BY date, kind, id",
-    )?;
-    let charges: Vec<(String, i64)> = st.query_map([customer_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-    let mut oldest = None;
-    let mut owed = 0;
-    for (date, amount) in charges {
-        let used = paid.min(amount).max(0);
-        paid -= used;
-        if amount - used > 0 {
-            owed += amount - used;
-            if oldest.is_none() {
-                oldest = Some(date);
-            }
-        }
-    }
-    Ok(oldest.map(|d| (d, Paise(owed))))
-}
-
 fn financial_year_start(conn: &Connection, day: Date) -> StoreResult<Date> {
     let m: u8 = conn.query_row("SELECT fy_start_month FROM company WHERE id = 1", [], |r| r.get(0)).optional()?.unwrap_or(4);
     Ok(retail_domain::numbering::financial_year(day, Month::try_from(m).unwrap_or(Month::April)).1)
@@ -290,7 +261,7 @@ impl Store {
         )?;
         (p.first_visit, p.last_visit, p.visits) = (first, last, visits);
         p.stitching_orders = c.query_row("SELECT COUNT(*) FROM tailoring_orders WHERE customer_id = ?1 AND status != 'cancelled'", [id], |r| r.get(0))?;
-        p.oldest_due = oldest_unpaid(c, id)?.map(|(d, _)| d);
+        p.oldest_due = oldest_unpaid(c, id)?;
 
         // What they kept: each bill line less what came back.
         let mut st = c.prepare(
@@ -392,10 +363,12 @@ impl Store {
         let c = self.conn();
         let mut out: Vec<(String, i64, HistoryEntry)> = Vec::new();
         let mut push = |key: String, order: i64, e: HistoryEntry| out.push((key, order, e));
-        let mut st = c.prepare("SELECT number, date, total, due, status, created_at FROM sales_invoices WHERE customer_id = ?1 AND tailoring_order_id IS NULL")?;
+        let left = crate::dues::left_on_bills(c, &[id])?;
+        let mut st = c.prepare("SELECT number, date, total, id, status, created_at FROM sales_invoices WHERE customer_id = ?1 AND tailoring_order_id IS NULL")?;
         for r in st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))? {
-            let (n, d, total, due, status, at) = r?;
-            let detail = if status == "cancelled" { "cancelled".to_string() } else if due > 0 { format!("{} left due", Paise(due).format_inr()) } else { String::new() };
+            let (n, d, total, bill, status, at) = r?;
+            let left = left.get(&bill).copied().unwrap_or(Paise::ZERO);
+            let detail = if status == "cancelled" { "cancelled".to_string() } else if left.0 > 0 { format!("{} left to pay", left.format_inr()) } else { String::new() };
             push(at, 1, HistoryEntry { date: d, what: format!("Bill {n}"), detail, amount: Paise(total) });
         }
         let mut st = c.prepare(
@@ -412,7 +385,7 @@ impl Store {
         for r in st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))? {
             let (d, mode, amount, note, at) = r?;
             let how = retail_domain::accounting::PaymentMode::parse(&mode).map(|m| m.label()).unwrap_or("");
-            push(at, 3, HistoryEntry { date: d, what: format!("Dues paid by {how}"), detail: note, amount: Paise(amount) });
+            push(at, 3, HistoryEntry { date: d, what: format!("Paid by {how}"), detail: note, amount: Paise(amount) });
         }
         let mut st = c.prepare("SELECT date, amount, note, created_at FROM opening_balances WHERE party_type = 'customer' AND party_id = ?1")?;
         for r in st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))? {
@@ -672,8 +645,11 @@ impl Store {
         };
         match q.kind {
             ListKind::Owes => {
+                let mut owing = crate::dues::owing(c, crate::dues::Of::Everyone)?;
                 for p in people {
-                    if let Some((since, owed)) = oldest_unpaid(c, p.id)? {
+                    if let Some(unpaid) = owing.remove(&p.id) {
+                        let since = unpaid[0].date.clone();
+                        let owed = Paise(unpaid.iter().map(|u| u.left).sum());
                         let d = parse_date(&since)?;
                         out.push((since.clone(), ListedCustomer { detail: match (t - d).whole_days() {
                             0 => "Owes since today".to_string(),

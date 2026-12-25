@@ -9,7 +9,7 @@ use slint::{ComponentHandle, Model};
 
 use crate::ctx::go;
 use crate::products::open_detail;
-use crate::{App, Bill, Onboard, People, Products, Returns, Shared, SignIn, Stock, Tailor};
+use crate::{App, Bill, fmt, Onboard, People, Products, Returns, Shared, SignIn, Stock, Tailor};
 
 /// Signs in as a person does at the sign-in screen: their name, then their PIN.
 fn sign_in_as(c: &Shared, name: &str, pin: &str) {
@@ -867,6 +867,204 @@ fn upi_qr(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String
     a.set_report(0);
 }
 
+/// Part paid on New bill, and the rest collected on the bill: the tick is never on by itself,
+/// Finish asks who pays the rest, a held bill keeps it, the copy says what is left, and a bill
+/// still waiting for its QR is edited and printed with a new one.
+fn part_paid(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String>) {
+    use retail_domain::accounting::acct;
+    eprintln!("selftest: part paid");
+    let ui = c.ui();
+    let b = ui.global::<Bill>();
+    let p = ui.global::<People>();
+    let u = ui.global::<crate::Upi>();
+    let rs = Paise::from_rupees;
+    let Some(st) = c.bill_state.borrow().clone() else { return check(false, "New bill is ready", f) };
+    let bal = |code| c.store.borrow().account_balance(code).unwrap_or_default();
+    let newest = || c.store.borrow().invoices("", None, None, 1).unwrap_or_default().into_iter().next();
+    let start = || {
+        go(c, "bill");
+        b.invoke_new_bill();
+        b.invoke_scan(m.barcode.clone().into());
+    };
+    let total = || Paise::parse(&b.get_total()).unwrap_or_default();
+    let in_stock = || c.store.borrow().variant(m.variant_id).map(|v| v.on_hand).unwrap_or_default();
+    let m_stock = in_stock();
+
+    // Cash below the total: how much is left and to tick Part paid; ticking keeps what was typed.
+    start();
+    let bill = total();
+    let rest = bill - rs(200);
+    b.set_cash_given("200".into());
+    b.invoke_cash_changed();
+    check(!b.get_part_paid() && !b.get_can_finish() && b.get_left_to_pay().is_empty() && b.get_message() == format!("{} is left to pay. Tick Part paid if they pay it later.", rest.format_inr()).as_str(), &format!("cash below the total says what is left and never ticks Part paid ({})", b.get_message()), f);
+    b.set_part_paid(true);
+    b.invoke_part_paid_changed();
+    check(b.get_paid_now() == "200" && b.get_cash_given().is_empty() && b.get_can_finish() && b.get_left_to_pay() == fmt::money_short(rest), "ticking Part paid keeps the cash typed and says what is left", f);
+    b.set_part_paid(false);
+    b.invoke_part_paid_changed();
+    check(b.get_cash_given() == "200" && b.get_paid_now().is_empty() && b.get_left_to_pay().is_empty(), "taking the tick off puts the cash back", f);
+    b.set_part_paid(true);
+    b.invoke_part_paid_changed();
+    b.set_paid_now((bill + rs(1)).to_plain().into());
+    b.invoke_payment_changed();
+    check(!b.get_can_finish() && b.get_message().starts_with("Paid now is more than"), "Paid now is never more than the bill", f);
+    // Split adds up to the bill, unless Part paid is ticked.
+    b.set_part_paid(false);
+    b.invoke_part_paid_changed();
+    b.set_pay_mode(3);
+    b.set_split_cash("100".into());
+    b.set_split_card("100".into());
+    b.invoke_payment_changed();
+    check(!b.get_can_finish() && b.get_message().contains("Tick Part paid"), "a split below the total asks for Part paid", f);
+    b.set_part_paid(true);
+    b.invoke_part_paid_changed();
+    check(b.get_can_finish() && b.get_left_to_pay() == fmt::money_short(rest), "a split with Part paid leaves the rest", f);
+    b.set_split_cash("".into());
+    b.set_split_card("".into());
+    b.set_pay_mode(0);
+    b.set_paid_now("200".into());
+    b.invoke_payment_changed();
+
+    // A held bill keeps it, and the next one starts without it.
+    b.invoke_hold();
+    check(!b.get_part_paid() && b.get_paid_now().is_empty(), "the next bill starts without Part paid", f);
+    let held = c.store.borrow().held_bills().unwrap_or_default().iter().map(|h| h.id).max().unwrap_or(0);
+    b.invoke_resume(held as i32);
+    check(b.get_part_paid() && b.get_paid_now() == "200" && b.get_left_to_pay() == fmt::money_short(rest), "a held bill keeps Part paid and what was paid", f);
+
+    // Finish asks who pays the rest: nobody chosen, then a name without a mobile.
+    b.set_walk_in(true);
+    b.invoke_payment_changed();
+    let before = newest().map_or(0, |x| x.id);
+    check(b.get_payer_missing() == 1 && b.get_can_finish(), "a walk-in bill with money left asks who will pay the rest", f);
+    b.set_cust_phone("".into());
+    b.set_cust_name("Selftest Meena".into());
+    b.invoke_customer_save();
+    check(b.get_payer_missing() == 2, "a name without a mobile is not enough", f);
+    b.invoke_open_customer();
+    check(b.get_customer_open() && b.get_cust_error().contains("mobile number is needed"), "the customer window says a mobile is needed", f);
+    check(newest().map_or(0, |x| x.id) == before, "nothing is saved before that", f);
+    b.set_customer_open(false);
+    // A saved customer without a mobile is still that customer.
+    let who = {
+        let owner = c.actor();
+        c.store.borrow_mut().save_customer(&owner, None, &retail_store::parties::CustomerInput { name: "Selftest Meena".into(), ..Default::default() }).unwrap_or(0)
+    };
+    st.borrow_mut().cart.customer = Some(retail_store::sales::CartCustomer { id: Some(who), name: "Selftest Meena".into(), ..Default::default() });
+    crate::bill::refresh(c, &st);
+    b.invoke_open_customer();
+    b.invoke_customer_save();
+    check(b.get_payer_missing() == 0 && st.borrow().cart.customer.as_ref().and_then(|x| x.id) == Some(who), "a saved customer without a mobile stays on the bill", f);
+    let cash = bal(acct::CASH);
+    b.invoke_finish();
+    check(b.get_finished() && b.get_done_due() == format!("{} left to pay", rest.format_inr()).as_str() && bal(acct::CASH) - cash == rs(200), "the bill is saved with ₹200 paid and the rest left", f);
+    let Some(sale) = newest() else { return check(false, "the part-paid bill is saved", f) };
+    check(c.store.borrow().customer(who).is_ok_and(|x| x.dues == rest), "the rest is on that customer's account", f);
+    b.invoke_new_bill();
+
+    // The bill window and the copy say what is left; Collect there takes it on this bill.
+    go(c, "bills");
+    let copy = || crate::print::invoice_data(&c.store.borrow(), sale.id, "80", false).ok();
+    p.invoke_open_bill(sale.id as i32);
+    check(p.get_bd_left() == fmt::money_short(rest) && p.get_bd_paid() == "₹200" && p.get_bd_can_collect(), "the bill window says what is paid and what is left", f);
+    check(copy().is_some_and(|d| d.payments.is_empty() && d.money.as_ref().is_some_and(|x| x.left == fmt::money_short(rest).as_str() && x.paid.len() == 1) && d.upi.is_some_and(|q| q.caption == format!("Scan to pay {} by UPI", rest.format_inr()))), "its copy has the money box and a QR for what is left", f);
+    p.invoke_reprint(sale.id as i32, "thermal".into());
+    p.invoke_bd_collect();
+    check(p.get_collect_open() && p.get_collect_amount() == rest.to_plain().as_str() && p.get_collect_title().contains(&sale.number), "Collect opens on this bill with what is left filled in", f);
+    p.set_collect_amount((rest + rs(1)).to_plain().into());
+    p.invoke_save_collect();
+    check(p.get_collect_open() && p.get_dialog_error().contains("left to pay"), "more than what is left is refused", f);
+    p.set_collect_amount("50".into());
+    p.set_collect_mode(2);
+    p.invoke_save_collect();
+    let after = rest - rs(50);
+    check(!p.get_collect_open() && p.get_bd_open() && p.get_bd_left() == fmt::money_short(after) && p.get_bd_paid() == "₹250", "the bill window stays open with the new amount left", f);
+    check(slint::Model::iter(&p.get_bills()).any(|r| r.id as i64 == sale.id && r.b == after.format_inr().as_str() && r.note == "Cash + Card"), "the bills list says what is left now", f);
+    p.invoke_edit_bill();
+    check(b.get_editing().is_empty(), "a bill collected on is not edited", f);
+    p.invoke_open_bill(sale.id as i32);
+    p.invoke_bd_collect();
+    p.invoke_save_collect();
+    check(p.get_bd_left().is_empty() && p.get_bd_settled() == "Paid in full" && !p.get_bd_can_collect() && c.store.borrow().customer(who).is_ok_and(|x| x.dues.is_zero()), "once the rest is in, the bill is paid in full", f);
+    check(copy().is_some_and(|d| d.upi.is_none() && d.money.is_some_and(|x| x.left.is_empty() && x.paid.len() == 3)), "its copy says paid in full, with each payment", f);
+    p.set_bd_open(false);
+
+    // Nothing paid when it was made, then all of it on the customer's account: the list says so.
+    start();
+    st.borrow_mut().cart.customer = Some(retail_store::sales::CartCustomer { id: Some(who), name: "Selftest Meena".into(), ..Default::default() });
+    b.set_part_paid(true);
+    b.invoke_part_paid_changed();
+    b.invoke_finish();
+    b.invoke_new_bill();
+    let Some(later) = newest() else { return };
+    let words = || newest().map(|x| crate::people::paid_words(&x)).unwrap_or_default();
+    check(later.id != sale.id && words() == "Not paid", "a bill with nothing paid says Not paid", f);
+    go(c, "customers");
+    p.invoke_collect(who as i32);
+    check(p.get_collect_title() == "Collect from Selftest Meena" && p.get_collect_amount() == later.total.to_plain().as_str(), "Collect on the account is for all they owe", f);
+    p.invoke_save_collect();
+    check(words() == "On account" && newest().is_some_and(|x| x.due.is_zero()), "paid on the account, the list says On account", f);
+    // Never paid and all of it brought back: nothing is left, and it does not say paid in full.
+    start();
+    st.borrow_mut().cart.customer = Some(retail_store::sales::CartCustomer { id: Some(who), name: "Selftest Meena".into(), ..Default::default() });
+    b.set_part_paid(true);
+    b.invoke_part_paid_changed();
+    b.invoke_finish();
+    b.invoke_new_bill();
+    let Some(gone) = newest() else { return };
+    let owner = c.actor();
+    let line = c.store.borrow().return_info(gone.id).ok().map(|i| i.lines[0].line_id).unwrap_or(0);
+    let back = retail_store::returns::ReturnRequest {
+        invoice_id: gone.id, lines: vec![(line, retail_domain::Qty::ONE)], reason: "Size does not fit".into(), destination: retail_store::returns::Destination::Available,
+        settlement: retail_store::returns::Settlement::Refund(retail_domain::accounting::PaymentMode::Cash), client_key: retail_store::sales::new_client_key(), late_override: None,
+        condition: String::new(), responsibility: String::new(), claim: String::new(),
+    };
+    check(c.store.borrow_mut().post_return(&owner, &back).is_ok(), "the unpaid piece comes back", f);
+    go(c, "bills");
+    p.invoke_open_bill(gone.id as i32);
+    check(p.get_bd_left().is_empty() && p.get_bd_settled() == "Nothing left", &format!("a returned bill never paid does not say paid in full ({})", p.get_bd_settled()), f);
+    p.set_bd_open(false);
+
+    // Printed with a QR and not paid yet: ₹30 comes off, and a new QR asks for the new total.
+    start();
+    b.set_walk_in(true);
+    b.set_pay_mode(1);
+    b.invoke_payment_changed();
+    b.invoke_print_with_qr();
+    let Some(qr) = newest() else { return };
+    let waiting = bal(acct::UPI_WAITING);
+    b.invoke_new_bill();
+    p.invoke_open_bill(qr.id as i32);
+    p.invoke_edit_bill();
+    check(b.get_editing() != "" && b.get_pay_mode() == 1 && !b.get_part_paid() && b.get_editing_waiting() == fmt::money_short(qr.total), "a bill waiting for its QR opens for editing with UPI chosen, and says to take the old paper back", f);
+    b.set_discount_open(true);
+    b.set_bill_discount("30".into());
+    b.invoke_apply_discount();
+    b.invoke_print_with_qr();
+    let edited = c.store.borrow().invoices(&qr.number, None, None, 1).unwrap_or_default().into_iter().next();
+    check(
+        edited.is_some_and(|e| e.id != qr.id && crate::print::invoice_data(&c.store.borrow(), e.id, "80", false).is_ok_and(|d| d.upi.is_some_and(|q| q.caption == format!("Scan to pay {} by UPI", (qr.total - rs(30)).format_inr()))))
+            && waiting - bal(acct::UPI_WAITING) == rs(30),
+        "the edited bill waits for its new total, with a new QR",
+        f,
+    );
+    b.invoke_new_bill();
+    let wait = c.store.borrow().upi_waiting().unwrap_or_default().iter().find(|w| w.number == qr.number).map(|w| w.id);
+    if let Some(w) = wait {
+        u.invoke_received(w as i32);
+        u.set_recv_utr("".into());
+        u.invoke_confirm_received();
+    }
+    // The pieces sold here come back in, so the later checks find the stock they expect.
+    let owner = c.actor();
+    let sold = m_stock - in_stock();
+    let _ = c.store.borrow_mut().post_opening_stock(&owner, m.variant_id, sold, rs(200));
+    check(in_stock() == m_stock, "the pieces sold are back in stock", f);
+    let store = c.store.borrow();
+    let (stock, inv) = store.stock_reconciles().unwrap_or_default();
+    check(store.books_balance().unwrap_or(false) && stock == inv, "the books balance after part-paid bills", f);
+}
+
 /// Customers and reminders (Customers PRD §11): a customer owing for three weeks is on
 /// Reminders with the amount, bill, and UPI pay link; Send on WhatsApp then Sent records it;
 /// details, offers, the counter card, merging, removing, and the messages.
@@ -883,10 +1081,8 @@ fn customers_and_reminders(c: &Shared, m: &retail_store::catalog::VariantInfo, f
     b.set_cust_phone("9811122233".into());
     b.set_cust_name("Selftest Asha".into());
     b.invoke_customer_save();
-    b.set_pay_mode(3);
-    b.set_split_cash("500".into());
-    b.set_split_upi("".into());
-    b.set_split_card("".into());
+    b.set_part_paid(true);
+    b.set_paid_now("500".into());
     b.invoke_payment_changed();
     b.invoke_finish();
     b.invoke_new_bill();
@@ -898,7 +1094,7 @@ fn customers_and_reminders(c: &Shared, m: &retail_store::catalog::VariantInfo, f
     let (owed_before, cash_before) = (owed(), cash());
     p.invoke_open_bill(latest());
     p.invoke_edit_bill();
-    check(b.get_pay_mode() == 3 && b.get_split_cash().is_empty() && b.get_due_text().contains(&owed_before.format_inr()), "a part-paid bill opens for editing with the rest still to pay", f);
+    check(b.get_part_paid() && b.get_paid_now().is_empty() && b.get_left_to_pay() == fmt::money_short(owed_before), "a part-paid bill opens for editing with the rest still to pay", f);
     b.set_discount_open(true);
     b.set_bill_discount("30".into());
     b.invoke_apply_discount();
@@ -910,7 +1106,7 @@ fn customers_and_reminders(c: &Shared, m: &retail_store::catalog::VariantInfo, f
     p.invoke_edit_bill();
     check(b.get_discount_open() && b.get_bill_discount() == "₹30", "editing a bill shows the discount it already has", f);
     b.invoke_stop_editing();
-    check(b.get_pay_mode() == 0 && !b.get_discount_open(), "leaving the edit leaves nothing of it on the next bill", f);
+    check(b.get_pay_mode() == 0 && !b.get_part_paid() && !b.get_discount_open(), "leaving the edit leaves nothing of it on the next bill", f);
     let asha = c.store.borrow().customer_by_phone("9811122233").ok().flatten();
     let Some(asha) = asha else { return check(false, "a customer is saved from the bill", f) };
     let number = c.store.borrow().customer_bills(asha.id).ok().and_then(|v| v.first().map(|x| x.1.clone())).unwrap_or_default();
@@ -1476,7 +1672,7 @@ fn run(c: &Shared) -> Vec<String> {
             "the approved item discount and original cash return only when the bill is opened", &mut f);
         b.set_cash_given("20".into());
         b.invoke_cash_changed();
-        check(!b.get_can_finish() && b.get_message().contains("Cash received"), "short cash still blocks an approved bill", &mut f);
+        check(!b.get_can_finish() && b.get_message().contains("is left to pay. Tick Part paid"), "short cash still blocks an approved bill", &mut f);
         b.set_cash_given("2000".into());
         b.invoke_cash_changed();
         check(b.get_can_finish() && b.get_approved(), "calculating change keeps approval for the same net cash", &mut f);
@@ -1616,7 +1812,7 @@ fn run(c: &Shared) -> Vec<String> {
         let inv_id = c.store.borrow().tailoring_order(o.id).ok().and_then(|d| d.invoice_id).unwrap_or(0);
         let printed = crate::print::invoice_data(&c.store.borrow(), inv_id, "80", false);
         check(
-            printed.as_ref().is_ok_and(|d| d.shop_name == "Demo Tailors" && d.shop_gstin.is_empty() && d.title == "Bill" && d.tax_rows.is_empty() && d.stitching.as_ref().is_some_and(|s| s.money.total == "₹600" && s.money.left.is_empty() && s.money.paid.len() == 2)),
+            printed.as_ref().is_ok_and(|d| d.shop_name == "Demo Tailors" && d.shop_gstin.is_empty() && d.title == "Bill" && d.tax_rows.is_empty() && d.stitching.is_some() && d.money.as_ref().is_some_and(|m| m.total == "₹600" && m.left.is_empty() && m.paid.len() == 2)),
             "the stitching bill prints as Demo Tailors, with its order, every payment, and no GST",
             &mut f,
         );
@@ -2168,6 +2364,7 @@ fn run(c: &Shared) -> Vec<String> {
 
     eprintln!("selftest: customers and reminders");
     customers_and_reminders(c, &m, &mut f);
+    part_paid(c, &m, &mut f);
 
     eprintln!("selftest: what should I order");
     {
@@ -3256,6 +3453,74 @@ fn keyboard_moves(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Ve
     key(Key::Return);
     check(kept && printed && stayed && !b.get_finished(), &format!("Enter prints the saved bill once, then starts the next; held down it does neither ({kept}, {printed}, {stayed})"), f);
     check(!b.get_walk_in(), "a new bill starts with nobody chosen", f);
+
+    // Part paid by keyboard alone: cash typed short, Shift+Tab to the tick, Space ticks it and
+    // goes to Paid now, Enter to Finish, which asks who pays the rest and takes their mobile.
+    b.invoke_scan(m.barcode.clone().into());
+    b.set_walk_in(true);
+    b.invoke_payment_changed();
+    go_to("bill-scan");
+    key(Key::DownArrow);
+    key(Key::DownArrow);
+    typ("70");
+    key(Key::Backtab);
+    typ(" ");
+    let ticked = b.get_part_paid() && b.get_paid_now() == "70" && b.get_cash_given().is_empty();
+    check(ticked, &format!("Shift+Tab and Space tick Part paid, keeping the cash typed ({}, {})", b.get_part_paid(), b.get_paid_now()), f);
+    typ("5");
+    check(b.get_paid_now() == "5", &format!("ticking Part paid goes to Paid now, and typing there replaces the amount ({})", b.get_paid_now()), f);
+    b.set_paid_now("70".into());
+    b.invoke_payment_changed();
+    key(Key::Return);
+    key(Key::Return);
+    let asked = b.get_ask_who() && !b.get_walk_in() && !b.get_finished();
+    let payer = (0..100).map(|i| format!("98765002{i:02}")).find(|p| c.store.borrow().customer_by_phone(p).ok().flatten().is_none()).unwrap_or_default();
+    typ(&payer);
+    key(Key::Return);
+    typ("Selftest Payer");
+    key(Key::Return);
+    let named = b.get_payer_missing() == 0 && b.get_customer_label() == "Selftest Payer";
+    key(Key::F9);
+    let owes = c.store.borrow().customer_by_phone(&payer).ok().flatten().map(|x| x.dues).unwrap_or_default();
+    check(asked && named && b.get_finished() && owes.0 > 0 && b.get_done_due() == format!("{} left to pay", owes.format_inr()).as_str(), &format!("Finish asks who pays the rest, takes their mobile and name, and F9 saves it ({asked}, {named}, {owes})"), f);
+    b.invoke_new_bill();
+    // Enter goes through the Split boxes to Finish.
+    b.invoke_scan(m.barcode.clone().into());
+    b.set_pay_mode(3);
+    b.invoke_payment_changed();
+    go_to("bill-scan");
+    key(Key::DownArrow);
+    key(Key::DownArrow);
+    for amount in ["10", "20", "30"] {
+        typ(amount);
+        key(Key::Return);
+    }
+    check(b.get_split_cash() == "10" && b.get_split_upi() == "20" && b.get_split_card() == "30", &format!("Enter goes from box to box of Split ({}, {}, {})", b.get_split_cash(), b.get_split_upi(), b.get_split_card()), f);
+    b.invoke_new_bill();
+    // On the bill, Collect: Enter goes on from the amount to Save payment, and Esc closes only
+    // Collect, not the bill under it.
+    let id = c.store.borrow().invoices("", None, None, 1).ok().and_then(|v| v.first().map(|x| x.id)).unwrap_or(0);
+    let p = ui.global::<People>();
+    go(c, "bills");
+    p.invoke_open_bill(id as i32);
+    p.invoke_bd_collect();
+    settle();
+    key(Key::Escape);
+    check(!p.get_collect_open() && p.get_bd_open(), "Esc closes Collect and leaves the bill open", f);
+    p.invoke_bd_collect();
+    settle();
+    typ("50");
+    check(p.get_collect_amount() == "50", &format!("typing in Collect replaces the amount filled in ({})", p.get_collect_amount()), f);
+    p.set_collect_amount(c.store.borrow().bill_still_to_pay(id).map(|x| x.left.to_plain()).unwrap_or_default().into());
+    for _ in 0..3 {
+        if p.get_collect_open() {
+            key(Key::Return);
+        }
+    }
+    check(!p.get_collect_open() && p.get_bd_settled() == "Paid in full", &format!("Enter from the amount saves the payment ({}, {})", p.get_collect_open(), p.get_bd_left()), f);
+    p.set_bd_open(false);
+    go(c, "bill");
+    settle();
 
     // The customer leads the bill (the user, 2026-12-01): F4 goes to the customer's mobile; a
     // whole mobile no customer has offers their name there, and Enter there adds them; part of
@@ -4702,10 +4967,8 @@ fn credit_limits(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec
     b.invoke_customer_save();
     let card = b.get_card_lines();
     check((0..card.row_count()).filter_map(|i| card.row_data(i)).any(|l| l.title.ends_with(", all they may owe")), "the counter card says the customer is at their limit", f);
-    b.set_pay_mode(3);
-    b.set_split_cash("100".into());
-    b.set_split_upi("".into());
-    b.set_split_card("".into());
+    b.set_part_paid(true);
+    b.set_paid_now("100".into());
     b.invoke_payment_changed();
     b.invoke_finish();
     check(app.get_pin_open() && app.get_pin_title().contains("Selftest Asha would owe ") && app.get_pin_title().contains("they may owe"), "leaving more due than the limit asks for the owner's PIN", f);
@@ -6305,7 +6568,9 @@ fn auto_lock(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
     b.invoke_set_discount(0, "".into());
     check(!crate::lock::check(c, Duration::from_secs(9 * 60)), "nine minutes without use: still open", f);
     app.set_pin_open(true);
+    ui.global::<People>().set_collect_open(true);
     check(crate::lock::check(c, Duration::from_secs(10 * 60)), "ten minutes without use: the app locks itself", f);
+    check(!ui.global::<People>().get_collect_open(), "no money can be collected from the sign-in screen", f);
     let held = c.store.borrow().held_bills().unwrap_or_default();
     check(
         app.get_page() == "signin" && c.user().is_none() && !app.get_pin_open() && lines(c) == 0 && held.first().is_some_and(|h| h.by == "Kiran" && h.at_lock),

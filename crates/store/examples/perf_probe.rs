@@ -60,6 +60,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     t!("sales_by_day(today)", s.sales_by_day(today, today));
     t!("sales_by_day(this month)", s.sales_by_day(month, today));
     t!("returns_between(today)", s.returns_between(Some(today), Some(today)));
+    println!("-- Bills and what is left to pay on them");
+    t!("invoices(500)", s.invoices("", None, None, 500));
+    t!("reminders_today", s.reminders_today(&owner));
     println!("-- Books");
     t!("day_book(today)", s.day_book(today, today));
     t!("day_book(this month)", s.day_book(time::Date::from_calendar_date(today.year(), today.month(), 1)?, today));

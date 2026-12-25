@@ -48,11 +48,11 @@ pub struct CancelResult {
 }
 
 fn preview(conn: &Connection, invoice_id: i64) -> StoreResult<CancelPreview> {
-    let (number, date, status, customer_id, total, due, advance, order): (String, String, String, Option<i64>, i64, i64, i64, Option<i64>) = conn
+    let (number, date, status, total, due, advance, order): (String, String, String, i64, i64, i64, Option<i64>) = conn
         .query_row(
-            "SELECT number, date, status, customer_id, total, due, advance_applied, tailoring_order_id FROM sales_invoices WHERE id = ?1",
+            "SELECT number, date, status, total, due, advance_applied, tailoring_order_id FROM sales_invoices WHERE id = ?1",
             [invoice_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )
         .optional()?
         .ok_or_else(|| StoreError::NotFound("Bill".into()))?;
@@ -74,10 +74,6 @@ fn preview(conn: &Connection, invoice_id: i64) -> StoreResult<CancelPreview> {
     let credit_used: i64 = conn.query_row("SELECT COALESCE(SUM(amount), 0) FROM store_credit_uses WHERE invoice_id = ?1", [invoice_id], |r| r.get(0))?;
     let edited: bool = conn.query_row("SELECT edit_of IS NOT NULL FROM sales_invoices WHERE id = ?1", [invoice_id], |r| r.get(0))?;
     let used_credit = credit_used > 0 || (advance > 0 && !edited);
-    let customer_dues = match customer_id {
-        Some(cid) => Paise(conn.query_row(&format!("SELECT {} FROM customers c WHERE c.id = ?1", crate::parties::CUSTOMER_DUES), [cid], |r| r.get(0))?),
-        None => Paise::ZERO,
-    };
 
     let blocked = if status == "cancelled" {
         Some("This bill is already cancelled.".to_string())
@@ -93,8 +89,8 @@ fn preview(conn: &Connection, invoice_id: i64) -> StoreResult<CancelPreview> {
         Some("Every item on this bill was already returned, so it is no longer counted as a sale. Nothing is left to change.".into())
     } else if has_returns {
         Some("Items on this bill were already returned. Use Returns & exchanges for the rest.".into())
-    } else if due > 0 && customer_dues < Paise(due) {
-        Some("Part of this bill's dues has already been collected. Use Returns & exchanges instead.".into())
+    } else if due > 0 && crate::dues::left_on_bill(conn, invoice_id)? < Paise(due) {
+        Some("Money left to pay on this bill has already been collected. Use Returns & exchanges instead.".into())
     } else {
         None
     };
@@ -168,6 +164,17 @@ fn quarter_paid(conn: &Connection, date: &str) -> StoreResult<bool> {
 }
 
 impl Store {
+    /// The days money came in this way on the earlier versions of an edited bill, oldest first.
+    pub fn days_paid_before(&self, invoice_id: i64, mode: PaymentMode) -> StoreResult<Vec<String>> {
+        let mut st = self.conn().prepare(
+            "WITH RECURSIVE v(id) AS (SELECT edit_of FROM sales_invoices WHERE id = ?1 AND edit_of IS NOT NULL
+                UNION ALL SELECT s.edit_of FROM sales_invoices s JOIN v ON s.id = v.id WHERE s.edit_of IS NOT NULL)
+             SELECT DISTINCT date FROM payments WHERE doc_type = 'sale' AND direction = 'in' AND mode = ?2 AND doc_id IN (SELECT id FROM v) ORDER BY date",
+        )?;
+        let days = st.query_map(params![invoice_id, mode.as_str()], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(days)
+    }
+
     pub fn cancel_preview(&self, invoice_id: i64) -> StoreResult<CancelPreview> {
         preview(self.conn(), invoice_id)
     }
@@ -360,6 +367,11 @@ pub struct EditCheck {
     pub number: String,
     /// Money already received on the bill; the edited bill counts it as paid.
     pub paid_before: Paise,
+    /// UPI printed on it as a QR and not seen yet, and its UPI ID. Editing the bill stops
+    /// waiting for it: the edited bill is printed with a new QR, and the old bill's must not
+    /// be paid.
+    pub waiting: Paise,
+    pub waiting_upi: Option<i64>,
     /// Why it cannot be edited, in plain words. `None` when it can.
     pub blocked: Option<String>,
 }
@@ -375,9 +387,9 @@ fn edit_check(conn: &Connection, invoice_id: i64) -> StoreResult<EditCheck> {
     let p = preview(conn, invoice_id)?;
     let (date, edited_into): (String, Option<i64>) =
         conn.query_row("SELECT date, edited_into FROM sales_invoices WHERE id = ?1", [invoice_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    // A QR bill whose money is in edits like any other (the money is on the bill's payments);
-    // one still waiting is settled first, so a late payment never lands on a changed bill.
-    let qr_waiting: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM upi_waits WHERE invoice_id = ?1 AND status = 'waiting')", [invoice_id], |r| r.get(0))?;
+    // A QR bill whose money is in edits like any other (the money is on the bill's payments).
+    let (waiting, waiting_upi): (i64, Option<i64>) =
+        conn.query_row("SELECT COALESCE(SUM(left_to_settle), 0), MAX(upi_id) FROM upi_waits WHERE invoice_id = ?1 AND status = 'waiting'", [invoice_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let paid_before = p.refund_total();
     // The owner edits any time (the owner, 2026-11-26), until the quarter's Composition tax
     // is paid; the cancel checks say what else stops it.
@@ -385,12 +397,10 @@ fn edit_check(conn: &Connection, invoice_id: i64) -> StoreResult<EditCheck> {
         Some("This is an old version of an edited bill.".to_string())
     } else if quarter_paid(conn, &date)? {
         Some("The Composition tax for this bill's quarter is already paid, so it cannot be edited. Use Returns & exchanges, which makes a credit note.".into())
-    } else if qr_waiting {
-        Some("This bill's UPI is still waiting. Settle it under Waiting for UPI on Home first, then edit it.".into())
     } else {
         p.blocked.map(|b| b.replace("cancelled here", "edited").replace("cannot be cancelled", "cannot be edited").replace("already cancelled", "cancelled, so it cannot be edited"))
     };
-    Ok(EditCheck { number: p.number, paid_before, blocked })
+    Ok(EditCheck { number: p.number, paid_before, waiting: Paise(waiting), waiting_upi, blocked })
 }
 
 impl Store {

@@ -178,8 +178,9 @@ fn qr_is_for_exactly_what_is_still_to_pay() {
     assert_eq!(sale.total, rs(1_499));
     assert_eq!((sale.paid, sale.due), (rs(1_000), Paise::ZERO));
     assert_eq!(upi, rs(499));
-    let (left, id) = s.bill_still_to_pay(sale.invoice_id).unwrap();
-    assert_eq!((left, id), (rs(499), Some(upi_sbi)));
+    let still = s.bill_still_to_pay(sale.invoice_id).unwrap();
+    assert_eq!((still.waiting, still.left, still.upi_id), (rs(499), Paise::ZERO, Some(upi_sbi)));
+    let (left, id) = (still.for_qr(), still.upi_id);
     let req = s.upi_request_for(id, left, &format!("Bill {}", sale.number), &sale.number).unwrap().unwrap();
     assert_eq!(req.link(), format!("upi://pay?pa=demosilks@sbi&pn=Demo%20Silks&am=499.00&cu=INR&tn=Bill%20{}", sale.number.replace('/', "%2F")));
     let doc = s.invoice(sale.invoice_id).unwrap();
@@ -189,24 +190,24 @@ fn qr_is_for_exactly_what_is_still_to_pay() {
     // QR marked paid, UPI QR PRD §5.4; this one was cash).
     let c = cart(&s, vid, 1, None);
     let paid = s.finalize_sale(&owner, &c, &checkout(vec![(PaymentMode::Cash, rs(1_499))], None, Paise::ZERO)).unwrap();
-    assert_eq!(s.bill_still_to_pay(paid.invoice_id).unwrap().0, Paise::ZERO);
+    assert_eq!(s.bill_still_to_pay(paid.invoice_id).unwrap().for_qr(), Paise::ZERO);
     assert_eq!(s.upi_request_for(None, Paise::ZERO, "", "").unwrap(), None);
 
     // Dues left on a bill count too, after payments clear the oldest bills first.
     let asha = CartCustomer { name: "Asha".into(), phone: "9876543210".into(), ..Default::default() };
     let b1 = s.finalize_sale(&owner, &cart(&s, vid, 1, Some(asha.clone())), &checkout(vec![(PaymentMode::Cash, rs(999))], None, Paise::ZERO)).unwrap();
     let b2 = s.finalize_sale(&owner, &cart(&s, vid, 1, Some(asha)), &checkout(vec![(PaymentMode::Cash, rs(1_199))], None, Paise::ZERO)).unwrap();
-    assert_eq!((s.bill_still_to_pay(b1.invoice_id).unwrap().0, s.bill_still_to_pay(b2.invoice_id).unwrap().0), (rs(500), rs(300)));
+    assert_eq!((s.bill_still_to_pay(b1.invoice_id).unwrap().for_qr(), s.bill_still_to_pay(b2.invoice_id).unwrap().for_qr()), (rs(500), rs(300)));
     let cid = s.customers("Asha", false).unwrap()[0].id;
     s.receive_due(&owner, cid, PaymentMode::Upi, rs(600), "").unwrap();
-    assert_eq!((s.bill_still_to_pay(b1.invoice_id).unwrap().0, s.bill_still_to_pay(b2.invoice_id).unwrap().0), (Paise::ZERO, rs(200)));
+    assert_eq!((s.bill_still_to_pay(b1.invoice_id).unwrap().for_qr(), s.bill_still_to_pay(b2.invoice_id).unwrap().for_qr()), (Paise::ZERO, rs(200)));
     // Dues collected by UPI go to the default UPI ID's bank account.
     assert_eq!(bal(&s, acct::BANK), rs(600));
     assert_eq!(bal(&s, acct::UPI_CLEARING), Paise::ZERO);
 
     // A cancelled bill owes nothing and prints no QR.
     s.cancel_bill(&owner, sale.invoice_id, &retail_store::sales::OwnerOverride { owner: owner.clone(), reason: "Wrong item".into() }).unwrap();
-    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().0, Paise::ZERO);
+    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().for_qr(), Paise::ZERO);
     healthy(&s);
 }
 
@@ -231,7 +232,7 @@ fn money_received_moves_waiting_upi_to_the_bank_named_on_the_bill() {
     s.upi_received(&cashier, w.id, rs(1_400), "4321 0987 6543").unwrap();
     assert_eq!((bal(&s, acct::BANK), bal(&s, acct::UPI_WAITING)), (rs(1_400), rs(99)));
     assert_eq!(s.upi_waiting().unwrap()[0].left, rs(99));
-    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().0, rs(99));
+    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().for_qr(), rs(99));
     healthy(&s);
     s.upi_received(&cashier, w.id, rs(99), "").unwrap();
     assert!(s.upi_waiting().unwrap().is_empty());
@@ -241,7 +242,7 @@ fn money_received_moves_waiting_upi_to_the_bank_named_on_the_bill() {
     assert_eq!((doc.paid, doc.due, doc.upi_waiting), (rs(1_499), Paise::ZERO, Paise::ZERO));
     assert_eq!(doc.payments, vec![(PaymentMode::Upi, rs(1_400)), (PaymentMode::Upi, rs(99))]);
     assert_eq!(doc.paid_to, vec!["SBI current account".to_string(), "SBI current account".to_string()]);
-    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().0, Paise::ZERO, "a reprint after it is paid asks for nothing");
+    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().for_qr(), Paise::ZERO, "a reprint after it is paid asks for nothing");
     assert!(doc.parts.iter().all(|p| p.upi_id == Some(upi_sbi)), "each UPI part names the UPI ID it went to, for the QR marked paid");
     let utr: String = s.conn().query_row("SELECT utr FROM payments WHERE doc_type = 'sale' AND amount = ?1", [rs(1_400).0], |r| r.get(0)).unwrap();
     assert_eq!(utr, "432109876543");
@@ -276,7 +277,7 @@ fn not_paid_settles_by_cash_another_upi_id_or_dues() {
     let doc = s.invoice(c.invoice_id).unwrap();
     assert_eq!((doc.customer_name.as_str(), doc.customer_phone.as_str(), doc.due), ("Meena", "9123456780", rs(1_499)));
     assert_eq!(bal(&s, acct::RECEIVABLES), rs(1_499));
-    assert_eq!(s.bill_still_to_pay(c.invoice_id).unwrap().0, rs(1_499), "the bill's QR is now for its dues");
+    assert_eq!(s.bill_still_to_pay(c.invoice_id).unwrap().for_qr(), rs(1_499), "the bill's QR is now for its dues");
     // The owner can let cashiers do it themselves.
     s.set_setting(CASHIER_WALKIN_DUES, "1").unwrap();
     s.upi_not_paid(&cashier, wait(&s, d.invoice_id), &dues("Meena", "9123456780", None)).unwrap();
@@ -358,7 +359,7 @@ fn cashiers_take_upi_only_on_ids_the_owner_allowed() {
     assert_eq!(ids(&s, &cashier), vec![upi_sbi, upi_hdfc]);
     // A UPI part printed on the HDFC ID lands in HDFC savings once received.
     let (sale, _) = print_with_qr(&mut s, &cashier, vid, Paise::ZERO, Some(upi_hdfc));
-    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().1, Some(upi_hdfc));
+    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().upi_id, Some(upi_hdfc));
     let w = s.upi_waiting().unwrap()[0].id;
     s.upi_received(&cashier, w, rs(1_499), "").unwrap();
     assert_eq!(bal(&s, "1011"), rs(1_499));
@@ -427,12 +428,33 @@ fn payment_app_upi_settles_into_the_bank_later() {
 }
 
 #[test]
-fn a_qr_bill_is_edited_once_its_upi_is_in() {
+fn a_bill_still_waiting_for_upi_is_edited_and_waits_again_for_its_new_total() {
+    let Shop { mut s, owner, vid, upi_hdfc, .. } = shop();
+    // ₹499 cash, ₹1,000 by a QR on the bank not used by default; then ₹100 comes off.
+    let (sale, _) = print_with_qr(&mut s, &owner, vid, rs(499), Some(upi_hdfc));
+    let check = s.edit_check(sale.invoice_id).unwrap();
+    assert_eq!((check.blocked, check.paid_before, check.waiting, check.waiting_upi), (None, rs(499), rs(1_000), Some(upi_hdfc)));
+    let old = s.upi_waiting().unwrap()[0].id;
+    let edit = Cart { bill_discount: rs(100).0, discount_reason: "Customer negotiation".into(), ..s.cart_for_edit(sale.invoice_id).unwrap() };
+    let r = s.edit_bill(&owner, sale.invoice_id, &edit, &checkout(vec![], Some(upi_hdfc), rs(900)), "").unwrap();
+    assert_eq!((r.sale.number.as_str(), r.sale.total, r.sale.due), (sale.number.as_str(), rs(1_399), Paise::ZERO));
+    // One wait, the new one: the old bill's QR is no longer expected.
+    let waits = s.upi_waiting().unwrap();
+    assert_eq!(waits.iter().map(|w| (w.invoice_id, w.left, w.upi_id)).collect::<Vec<_>>(), vec![(r.sale.invoice_id, rs(900), Some(upi_hdfc))]);
+    assert!(s.upi_received(&owner, old, rs(1_000), "").is_err());
+    let still = s.bill_still_to_pay(r.sale.invoice_id).unwrap();
+    assert_eq!((still.waiting, still.left, still.upi_id), (rs(900), Paise::ZERO, Some(upi_hdfc)));
+    assert_eq!((bal(&s, acct::UPI_WAITING), bal(&s, acct::CASH), bal(&s, "1011")), (rs(900), rs(499), Paise::ZERO));
+    healthy(&s);
+    s.upi_received(&owner, waits[0].id, rs(900), "").unwrap();
+    assert_eq!((bal(&s, acct::UPI_WAITING), bal(&s, "1011")), (Paise::ZERO, rs(900)));
+    healthy(&s);
+}
+
+#[test]
+fn a_qr_bill_is_edited_after_its_upi_is_in() {
     let Shop { mut s, owner, vid, .. } = shop();
     let (sale, _) = print_with_qr(&mut s, &owner, vid, Paise::ZERO, None);
-    // Still waiting: settle it first, so a late payment never lands on a changed bill.
-    let why = s.edit_check(sale.invoice_id).unwrap().blocked.expect("waiting UPI blocks the edit");
-    assert!(why.contains("still waiting"), "{why}");
     let w = s.upi_waiting().unwrap()[0].id;
     s.upi_received(&owner, w, rs(1_499), "").unwrap();
     let check = s.edit_check(sale.invoice_id).unwrap();
@@ -469,6 +491,8 @@ fn an_edited_bill_remembers_the_upi_it_was_paid_with() {
     let r = s.edit_bill(&owner, sale.invoice_id, &edit, &nothing(), "").unwrap();
     let doc = s.invoice(r.sale.invoice_id).unwrap();
     assert_eq!((doc.carried.clone(), doc.parts.len()), (vec![(PaymentMode::Upi, Some(upi_sbi), rs(1_469))], 0));
+    let days = |s: &Store, mode| s.days_paid_before(r.sale.invoice_id, mode).unwrap();
+    assert_eq!((days(&s, PaymentMode::Upi), days(&s, PaymentMode::Cash)), (vec![retail_store::clock::fmt_date(retail_store::clock::today())], vec![]));
     healthy(&s);
 
     // Changed again: still the UPI, less what went back both times.
@@ -507,7 +531,7 @@ fn upi_marked_received_by_mistake_waits_again_with_its_qr() {
     // The cashier pressed "UPI received · Finish bill", but the money never came.
     let c = cart(&s, vid, 1, None);
     let sale = s.finalize_sale(&cashier, &c, &checkout(vec![(PaymentMode::Upi, rs(1_499))], None, Paise::ZERO)).unwrap();
-    assert_eq!((bal(&s, acct::BANK), s.bill_still_to_pay(sale.invoice_id).unwrap().0), (rs(1_499), Paise::ZERO), "paid: a copy asks for nothing");
+    assert_eq!((bal(&s, acct::BANK), s.bill_still_to_pay(sale.invoice_id).unwrap().for_qr()), (rs(1_499), Paise::ZERO), "paid: a copy asks for nothing");
     let row = s.invoices("", None, None, 10).unwrap().into_iter().find(|b| b.id == sale.invoice_id).unwrap();
     assert_eq!((row.paid_by.clone(), row.upi_waiting), (vec![PaymentMode::Upi], false));
     let doc = s.invoice(sale.invoice_id).unwrap();
@@ -526,7 +550,8 @@ fn upi_marked_received_by_mistake_waits_again_with_its_qr() {
 
     let wait = s.upi_not_arrived(&cashier, &why("Customer's app showed failed"), part.id).unwrap();
     assert_eq!((bal(&s, acct::BANK), bal(&s, acct::UPI_WAITING)), (Paise::ZERO, rs(1_499)), "the money leaves the bank book");
-    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap(), (rs(1_499), Some(upi_sbi)), "a reprint asks for it by QR again");
+    let still = s.bill_still_to_pay(sale.invoice_id).unwrap();
+    assert_eq!((still.waiting, still.left, still.upi_id), (rs(1_499), Paise::ZERO, Some(upi_sbi)), "a reprint asks for it by QR again");
     let doc = s.invoice(sale.invoice_id).unwrap();
     assert_eq!((doc.paid, doc.due, doc.upi_waiting, doc.parts.len()), (Paise::ZERO, Paise::ZERO, rs(1_499), 0));
     let w = s.upi_wait(wait).unwrap();
@@ -558,7 +583,7 @@ fn only_the_upi_part_of_a_split_bill_waits_again_and_returned_bills_keep_their_m
     s.upi_not_arrived(&owner, &why(), upi).unwrap();
     let doc = s.invoice(sale.invoice_id).unwrap();
     assert_eq!((doc.paid, doc.upi_waiting, doc.payments.clone()), (rs(499), rs(1_000), vec![(PaymentMode::Cash, rs(499))]));
-    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().0, rs(1_000));
+    assert_eq!(s.bill_still_to_pay(sale.invoice_id).unwrap().for_qr(), rs(1_000));
     assert_eq!(bal(&s, acct::CASH), rs(499), "the cash stays");
     healthy(&s);
 

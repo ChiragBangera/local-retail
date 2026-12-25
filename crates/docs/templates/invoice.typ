@@ -92,7 +92,7 @@
 
 #v(3mm)
 #grid(
-  columns: (1fr, if s != none { 80mm } else { 62mm }),
+  columns: (1fr, if d.money != none { 80mm } else { 62mm }),
   column-gutter: 8mm,
   [
     #if d.tax_rows.len() > 0 [
@@ -127,7 +127,7 @@
       )
     ]
   ],
-  if s != none { money-box(s.money, 10pt, "LEFT TO PAY") } else [
+  if s != none { money-box(d.money, 10pt, "LEFT TO PAY") } else [
     #table(
       columns: (1fr, auto),
       stroke: none,
@@ -135,11 +135,12 @@
       align: (left, right),
       ..d.totals.map(t => (t.at(0), t.at(1))).flatten(),
     )
-    #line(length: 100%, stroke: 0.8pt + black)
-    #grid(columns: (1fr, auto), text(size: 12pt, weight: "bold")[Total], text(size: 12pt, weight: "bold")[#d.total])
-    #v(2mm)
-    #text(fill: muted)[#pay-lines(d.payments, 0.5em)]
-    #if d.due != "" [#text(weight: "bold")[Due: #d.due]]
+    #if d.money != none { money-box(d.money, 10pt, "LEFT TO PAY", unpaid: "Nothing paid yet") } else [
+      #line(length: 100%, stroke: 0.8pt + black)
+      #grid(columns: (1fr, auto), text(size: 12pt, weight: "bold")[Total], text(size: 12pt, weight: "bold")[#d.total])
+      #v(2mm)
+      #text(fill: muted)[#pay-lines(d.payments, 0.5em)]
+    ]
   ],
 )
 

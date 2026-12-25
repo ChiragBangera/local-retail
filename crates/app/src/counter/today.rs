@@ -182,7 +182,7 @@ pub(crate) fn read(store: &Store, key: Option<&str>) -> StoreResult<Today> {
             let tag = if sale.returned { bill_tag(&sale) } else { "" };
             let mut paid = paid_words(&sale);
             if sale.due.0 > 0 && !sale.paid_by.is_empty() {
-                paid.push_str(" + Due");
+                paid.push_str(&format!(" · {} left", sale.due.format_inr_short()));
             }
             result.tickets.push(Ticket {
                 key: id,
@@ -354,7 +354,8 @@ fn completed(store: &Store, sale: &InvoiceSummary) -> StoreResult<LiveBill> {
         add(&mut bill, mode.label(), amount);
     }
     add(&mut bill, "UPI waiting", doc.upi_waiting);
-    add(&mut bill, "Due at sale", doc.due);
+    add(&mut bill, "Paid later", doc.later.iter().map(|p| p.amount).sum::<Paise>() + doc.on_account);
+    add(&mut bill, "Left to pay", doc.left);
     add(&mut bill, "Returned", sale.returned_total);
     if !sale.returned_in_full {
         for (label, date) in [("Return by", doc.return_by), ("Exchange by", doc.exchange_by)] {
