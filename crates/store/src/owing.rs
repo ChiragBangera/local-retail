@@ -1,15 +1,15 @@
-//! Money still to come from customers, for the owner's phone (UI/UX foundation §18.23):
-//! everyone who owes, however often they were reminded, the longest unpaid first. The
-//! computer's Reminders is a list of what to do today; this one is of who owes. Shop bills
-//! and old dues only; stitching money is the tailoring business's own.
+//! Money still to come from customers, for Dues on the computer (UI/UX foundation §5.4) and
+//! on the owner's phone (§18.23): everyone who owes, however often they were reminded, the
+//! longest unpaid first, and who is due a reminder today. Shop bills and old dues only;
+//! stitching money is the tailoring business's own.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use retail_domain::Paise;
 use rusqlite::{OptionalExtension, params};
 use time::Date;
 
-use crate::clock::{parse_date, today};
+use crate::clock::{fmt_date, parse_date, today};
 use crate::dues::{Of, owing};
 use crate::phones::PairedPhone;
 use crate::{Store, StoreResult};
@@ -25,6 +25,9 @@ pub struct Owing {
     pub days: i64,
     /// As long as the owner lets a bill wait before the first reminder.
     pub late: bool,
+    /// Due a reminder today by the owner's days: late, not reminded within them or too often
+    /// already, not skipped until later, and not messaged or called today about anything.
+    pub remind: bool,
     /// The last time they were messaged or called about what they owe now.
     pub reminded: Option<Date>,
     pub has_mobile: bool,
@@ -46,6 +49,17 @@ impl std::fmt::Debug for DuesMessage {
     }
 }
 
+/// What the reminders say about one customer.
+#[derive(Default)]
+struct Asked {
+    /// The days they were messaged or called about dues. Both on one day are one reminder.
+    days: BTreeSet<String>,
+    /// Messaged or called today, about anything: nobody is asked twice in a day.
+    today: bool,
+    /// Dues put off until a later day.
+    put_off: bool,
+}
+
 impl Store {
     /// Everyone who owes, the longest unpaid first.
     pub fn customers_owing(&self) -> StoreResult<Vec<Owing>> {
@@ -61,12 +75,26 @@ impl Store {
 
     fn owing_of(&self, of: Of) -> StoreResult<Vec<Owing>> {
         let c = self.conn();
-        let after = self.reminder_days().dues_after;
+        let rule = self.reminder_days();
         let now = today();
-        let last: HashMap<i64, String> = c
-            .prepare_cached("SELECT customer_id, MAX(date) FROM reminders WHERE kind = 'dues' AND action IN ('sent', 'called') GROUP BY customer_id")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
+        let mut asked: HashMap<i64, Asked> = HashMap::new();
+        let mut st = c.prepare_cached(
+            "SELECT customer_id, kind = 'dues', action = 'skipped', date, date = ?1 FROM reminders
+             WHERE (action IN ('sent', 'called') AND (kind = 'dues' OR date = ?1)) OR (action = 'skipped' AND kind = 'dues' AND skip_until > ?1)",
+        )?;
+        let mut rows = st.query([fmt_date(now)])?;
+        while let Some(r) = rows.next()? {
+            let (dues, skipped, day, on_today): (bool, bool, String, bool) = (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
+            let a = asked.entry(r.get(0)?).or_default();
+            if skipped {
+                a.put_off = true;
+                continue;
+            }
+            a.today |= on_today;
+            if dues {
+                a.days.insert(day);
+            }
+        }
         let mut who = c.prepare_cached("SELECT name, length(COALESCE(phone, '')) = 10, no_messages FROM customers WHERE id = ?1")?;
         owing(c, of)?
             .into_iter()
@@ -74,9 +102,15 @@ impl Store {
                 let since = parse_date(&unpaid[0].date)?;
                 let days = (now - since).whole_days();
                 let (name, has_mobile, no_messages) = who.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                let late = days >= rule.dues_after;
                 // A reminder about bills paid since is not about these.
-                let reminded = last.get(&id).map(|d| parse_date(d)).transpose()?.filter(|d| *d >= since);
-                Ok(Owing { customer_id: id, name, amount: Paise(unpaid.iter().map(|u| u.left).sum()), since, days, late: days >= after, reminded, has_mobile, no_messages })
+                let none = Asked::default();
+                let a = asked.get(&id).unwrap_or(&none);
+                let times = a.days.range(unpaid[0].date.clone()..);
+                let reminded = times.clone().next_back().map(|d| parse_date(d)).transpose()?;
+                let again = reminded.is_none_or(|d| (now - d).whole_days() >= rule.dues_every);
+                let remind = late && again && !a.today && !a.put_off && (times.count() as i64) < rule.dues_max;
+                Ok(Owing { customer_id: id, name, amount: Paise(unpaid.iter().map(|u| u.left).sum()), since, days, late, remind, reminded, has_mobile, no_messages })
             })
             .collect()
     }

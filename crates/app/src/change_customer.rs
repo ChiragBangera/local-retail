@@ -147,7 +147,7 @@ fn find(ctx: &Shared, st: &St, text: &str) {
     // A choice taken from the list is no new search.
     if chosen(st, text).is_none() || digits {
         let search = if digits { normalize_phone(text) } else { text.to_string() };
-        let found: Vec<Customer> = if text.is_empty() { Vec::new() } else { ctx.store.borrow().customers(&search, false).unwrap_or_default().into_iter().take(6).collect() };
+        let found: Vec<Customer> = if text.is_empty() { Vec::new() } else { ctx.store.borrow().customers(&search).unwrap_or_default().into_iter().take(6).collect() };
         let new = digits && search.len() == 10 && !found.iter().any(|x| x.phone == search);
         w.set_matches(fmt::model(found.iter().map(|x| Suggestion { value: customer_choice(x).into(), note: "".into() }).collect()));
         w.set_ask_name(new);
@@ -195,6 +195,7 @@ fn save(ctx: &Shared, st: &St, owner: &User, who: &WhoFix, print: bool) {
     // Where it was opened from says who it is for now.
     match doc {
         Doc::Bill(id) => {
+            crate::bill::edited_elsewhere(ctx, true);
             ui.global::<People>().invoke_open_bill(id as i32);
             crate::people::refresh_bills(ctx);
             if print {
@@ -213,6 +214,7 @@ fn save(ctx: &Shared, st: &St, owner: &User, who: &WhoFix, print: bool) {
         }
     }
     crate::upi::refresh_waiting(ctx);
+    crate::home::refresh_badges(ctx);
     if ui.global::<App>().get_page() == "bill" {
         crate::bill::refresh_card_now(ctx);
     }

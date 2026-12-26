@@ -148,10 +148,6 @@ pub(crate) fn name_open_orders(tx: &Connection, id: i64) -> StoreResult<()> {
     Ok(())
 }
 
-pub(crate) const CUSTOMER_DUES: &str = "(COALESCE((SELECT SUM(due) FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'final' AND i.tailoring_book = 0), 0)
-  + COALESCE((SELECT SUM(amount) FROM opening_balances o WHERE o.party_type = 'customer' AND o.party_id = c.id), 0)
-  - COALESCE((SELECT SUM(amount) FROM payments p WHERE p.party_type = 'customer' AND p.party_id = c.id AND p.doc_type = 'due_receipt'), 0))";
-const CUSTOMER_ADVANCE: &str = "COALESCE((SELECT SUM(advance) FROM tailoring_orders t WHERE t.customer_id = c.id AND t.invoice_id IS NULL AND t.status != 'cancelled'), 0)";
 const CUSTOMER_BALANCE: &str = "(COALESCE((SELECT SUM(due) FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'final' AND i.tailoring_book = 0), 0)
   + COALESCE((SELECT SUM(amount) FROM opening_balances o WHERE o.party_type = 'customer' AND o.party_id = c.id), 0)
   - COALESCE((SELECT SUM(amount) FROM payments p WHERE p.party_type = 'customer' AND p.party_id = c.id AND p.doc_type = 'due_receipt'), 0)),
@@ -249,14 +245,13 @@ impl Store {
     /// The customers whose name or mobile has `search`, by name. All of them (2026-11-28: the
     /// list stopped at 300, so in a bigger shop names later in the alphabet were not on
     /// Customers unless searched for; it now makes only the rows on screen).
-    pub fn customers(&self, search: &str, only_with_dues: bool) -> StoreResult<Vec<Customer>> {
+    pub fn customers(&self, search: &str) -> StoreResult<Vec<Customer>> {
         let like = format!("%{}%", search.trim().to_lowercase());
         let mut st = self.conn().prepare(&format!(
-            "SELECT * FROM (SELECT c.id, c.name, COALESCE(c.phone, '') AS phone, c.state_code, c.gstin, c.address, c.notes, {CUSTOMER_DUES} AS dues, {CUSTOMER_ADVANCE} AS adv
-             FROM customers c WHERE c.removed_at IS NULL AND lower(c.name || ' ' || COALESCE(c.phone, '') || ' ' || c.phone2) LIKE ?1)
-             WHERE (?2 = 0 OR dues > 0) ORDER BY name"
+            "SELECT c.id, c.name, COALESCE(c.phone, ''), c.state_code, c.gstin, c.address, c.notes, {CUSTOMER_BALANCE}
+             FROM customers c WHERE c.removed_at IS NULL AND lower(c.name || ' ' || COALESCE(c.phone, '') || ' ' || c.phone2) LIKE ?1 ORDER BY c.name"
         ))?;
-        let rows = st.query_map(params![like, only_with_dues], map_customer)?;
+        let rows = st.query_map([like], map_customer)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

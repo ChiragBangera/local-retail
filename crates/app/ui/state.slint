@@ -25,6 +25,8 @@ export global App {
     in property <string> discount-note;
     in property <bool> backup-attention;
     in property <int> tailoring-attention;
+    // Customers due a reminder today about what they owe (owner only).
+    in property <int> dues-attention;
     in property <int> drafts-attention;
     in property <string> platform: "mac";     // mac | windows | linux
     // The app's version, on the sign-in screen and in Settings (PRD §24 Release hardening R5).

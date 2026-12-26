@@ -745,7 +745,7 @@ fn upi_qr(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String
     u.set_np_phone("9123456780".into());
     u.set_np_name("Selftest Walk-in".into());
     u.invoke_confirm_not_paid();
-    let customer = c.store.borrow().customers("Selftest Walk-in", false).ok().and_then(|v| v.into_iter().next());
+    let customer = c.store.borrow().customers("Selftest Walk-in").ok().and_then(|v| v.into_iter().next());
     check(
         !u.get_np_open() && customer.as_ref().is_some_and(|x| x.dues == Paise::from_rupees(100)) && bal(acct::UPI_WAITING).is_zero() && b.get_waiting_count() == 0 && b.get_done_waiting().is_empty(),
         "the rest becomes the walk-in customer's dues, and nothing waits",
@@ -1055,6 +1055,56 @@ fn part_paid(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<Str
         u.set_recv_utr("".into());
         u.invoke_confirm_received();
     }
+
+    // Open on New bill to be edited, its customer is changed and its QR is paid: the edit goes
+    // on from there. It stays with the new customer, and that UPI is not counted again.
+    start();
+    st.borrow_mut().cart.customer = Some(retail_store::sales::CartCustomer { id: Some(who), name: "Selftest Meena".into(), ..Default::default() });
+    b.set_part_paid(true);
+    b.invoke_part_paid_changed();
+    b.set_pay_mode(1);
+    b.set_paid_now("200".into());
+    b.invoke_payment_changed();
+    b.invoke_print_with_qr();
+    b.invoke_new_bill();
+    let Some(open) = newest() else { return };
+    p.invoke_open_bill(open.id as i32);
+    p.invoke_edit_bill();
+    go(c, "bills");
+    p.invoke_open_bill(open.id as i32);
+    p.invoke_bd_change_customer();
+    let w = ui.global::<crate::Whose>();
+    w.set_choice(1);
+    w.set_find("9876500017".into());
+    w.invoke_find_edited("9876500017".into());
+    w.set_new_name("Selftest Rekha".into());
+    w.invoke_save(false);
+    p.set_bd_open(false);
+    let now = st.borrow().cart.customer.as_ref().map(|x| x.name.clone()).unwrap_or_default();
+    check(!w.get_open() && now == "Selftest Rekha", &format!("a bill being edited takes its new customer ({now})"), f);
+    let wait = c.store.borrow().upi_waiting().unwrap_or_default().iter().find(|w| w.number == open.number).map(|w| w.id);
+    u.invoke_received(wait.unwrap_or(0) as i32);
+    u.set_recv_utr("".into());
+    u.invoke_confirm_received();
+    go(c, "bill");
+    check(b.get_editing().contains("₹200") && b.get_editing_waiting().is_empty() && b.get_paid_now().is_empty(), &format!("and knows its QR is paid ({}, {})", b.get_editing(), b.get_paid_now()), f);
+    let owed = |id| c.store.borrow().customer(id).map(|x| x.dues).unwrap_or_default();
+    let meena = owed(who);
+    b.invoke_finish();
+    b.invoke_new_bill();
+    let Some(done) = c.store.borrow().invoices(&open.number, None, None, 1).unwrap_or_default().into_iter().next() else { return };
+    check(done.id != open.id && done.customer_name == "Selftest Rekha" && done.due == open.total - rs(200) && owed(who) == meena, &format!("the edited bill is theirs, with the ₹200 counted once ({}, {})", done.customer_name, done.due.format_inr()), f);
+
+    // Collected on its bill, a due to remind today leaves the menu's number at once.
+    let _ = c.store.borrow().conn().execute("UPDATE sales_invoices SET date = date(date, '-21 day') WHERE id = ?1", [done.id]);
+    go(c, "bills");
+    let app = ui.global::<crate::App>();
+    let asked = app.get_dues_attention();
+    p.invoke_open_bill(done.id as i32);
+    p.invoke_bd_collect();
+    p.invoke_save_collect();
+    p.set_bd_open(false);
+    check(app.get_dues_attention() == asked - 1, "a due collected on its bill leaves the menu's number", f);
     // The pieces sold here come back in, so the later checks find the stock they expect.
     let owner = c.actor();
     let sold = m_stock - in_stock();
@@ -1107,9 +1157,150 @@ fn phone_dues(c: &Shared, asha: i64, said: &str, f: &mut Vec<String>) {
     }
 }
 
-/// Customers and reminders (Customers PRD §11): a customer owing for three weeks is on
-/// Reminders with the amount, bill, and UPI pay link; Send on WhatsApp then Sent records it;
-/// details, offers, the counter card, merging, removing, and the messages.
+/// Dues on the computer (UI/UX foundation §5.4), for a customer who has owed for three weeks:
+/// the list and its total, her bills, the message with WhatsApp, Sent and Called, Collect, and
+/// what is being typed while the phone sends a reminder.
+fn dues_page(c: &Shared, asha: i64, number: &str, f: &mut Vec<String>) {
+    use crate::{App, Crm, Dues, Home};
+    eprintln!("selftest: dues");
+    let ui = c.ui();
+    let (d, p, app, home) = (ui.global::<Dues>(), ui.global::<People>(), ui.global::<App>(), ui.global::<Home>());
+    let owed = || c.store.borrow().customer(asha).map(|x| x.dues).unwrap_or_default();
+    let to_come = || c.store.borrow().account_balance(acct::RECEIVABLES).unwrap_or_default().format_inr_short();
+    let row = || d.get_rows().iter().find(|r| r.id == asha as i32);
+    let remind = || c.store.borrow().customers_owing().unwrap_or_default().iter().filter(|o| o.remind).count() as i32;
+
+    // Home says how many to ask, never how much, and leads here; Reminders is for the rest.
+    go(c, "home");
+    let work = home.get_work().iter().find(|w| w.target == "dues");
+    check(remind() > 0 && work.is_some_and(|w| w.title == format!("Dues to remind today: {}", remind()).as_str() && !w.detail.contains('₹')), "Home says how many dues to remind today", f);
+    home.invoke_open("dues".into());
+    check(app.get_page() == "dues" && app.get_dues_attention() == remind(), "it opens Dues, whose menu item has the same number", f);
+    let count = d.get_rows().row_count();
+    check(d.get_total() == format!("{} to come · {}", to_come(), fmt::plural(count as i64, "customer", "customers")).as_str(), &format!("Dues says what is to come, from how many ({})", d.get_total()), f);
+    check(row().is_some_and(|r| r.title == "Selftest Asha" && r.a == "21 days" && r.kind == "late" && r.c == owed().format_inr_short().as_str() && r.sub.is_empty()), "a customer owing for three weeks is late on the list", f);
+    check(d.get_chosen() == d.get_rows().row_data(0).map_or(-1, |r| r.id) && d.get_at() == 0, "the one who has waited longest is chosen first", f);
+
+    // The arrows go along the list, and stop at its ends.
+    d.invoke_step(-1);
+    check(d.get_at() == 0, "up from the first stays there", f);
+    d.invoke_step(1);
+    check(count < 2 || d.get_at() == 1, "down goes to the next", f);
+
+    // Found by mobile: the one on the right is always one of those found, so a reminder never
+    // goes to a customer who is no longer on the list.
+    d.invoke_choose(d.get_rows().iter().find(|r| r.id != asha as i32).map_or(0, |r| r.id));
+    d.set_search("98111222".into());
+    d.invoke_searched();
+    check(count < 2 || (d.get_chosen() == asha as i32 && d.get_at() == 0), "searching shows the customer found, not the one open before", f);
+    d.invoke_enter();
+    let bill = d.get_bills().row_data(0);
+    check(d.get_rows().row_count() == 1 && d.get_chosen() == asha as i32 && d.get_name() == "Selftest Asha" && d.get_phone() == "9811122233", "she is found by her mobile, and Enter opens her", f);
+    check(d.get_bills().row_count() == 1 && bill.as_ref().is_some_and(|b| b.title == number && b.c == owed().format_inr_short().as_str() && b.a.starts_with("of ₹")), "her unpaid bill says what is left of its total", f);
+    let msg = d.get_message().to_string();
+    check(
+        d.get_can_message() && msg.contains(&owed().format_inr()) && msg.contains(number) && msg.contains("pay by UPI to selftest@sbi") && !msg.contains("upi://"),
+        "the dues message has the amount, the bill, and the shop's UPI ID as plain text",
+        f,
+    );
+    d.set_search("nobody like that".into());
+    d.invoke_searched();
+    d.invoke_enter();
+    check(d.get_rows().row_count() == 0 && d.get_chosen() == 0 && d.get_name().is_empty(), "a search that finds nobody shows nobody", f);
+    d.set_search("".into());
+    d.invoke_searched();
+    check(d.get_at() == 0, "the search cleared, the first is chosen again", f);
+    d.invoke_choose(asha as i32);
+    // Unless something is being typed for her.
+    d.set_note("Will pay".into());
+    d.set_search("nobody like that".into());
+    d.invoke_searched();
+    check(d.get_chosen() == asha as i32 && d.get_note() == "Will pay", "a note being typed is not lost to a search", f);
+    d.set_note("".into());
+    d.set_search("".into());
+    d.invoke_searched();
+
+    // A reminder sent from the phone meanwhile shows here, and keeps what is being typed.
+    d.set_message("Namaste Asha, a reminder".into());
+    d.set_note("Will pay Sat".into());
+    phone_dues(c, asha, &msg, f);
+    check(d.get_today() && row().is_some_and(|r| r.sub == "Reminded today") && app.get_dues_attention() == remind() - 1, "a reminder from the phone shows on Dues", f);
+    check(d.get_message() == "Namaste Asha, a reminder" && d.get_note() == "Will pay Sat", "and keeps the message and the note being typed", f);
+    crate::dues::refresh_if_open(c);
+    check(!d.get_today() && app.get_dues_attention() == remind(), "taken back, she is due one again", f);
+
+    // No messages, or no mobile: call only.
+    let set = |sql: &str| { let _ = c.store.borrow().conn().execute(sql, [asha]); };
+    set("UPDATE customers SET no_messages = 1 WHERE id = ?1");
+    crate::dues::refresh_if_open(c);
+    check(!d.get_can_message() && d.get_why_not().contains("no messages"), "a customer who asked for no messages is called", f);
+    set("UPDATE customers SET no_messages = 0, phone = NULL WHERE id = ?1");
+    crate::dues::refresh_if_open(c);
+    check(!d.get_can_message() && d.get_phone().is_empty() && d.get_why_not().contains("No mobile"), "without a mobile Dues says so", f);
+    set("UPDATE customers SET phone = '9811122233' WHERE id = ?1");
+    crate::dues::refresh_if_open(c);
+
+    // Her bill opens here, also when Bills was left on the old program, and Collect on it
+    // changes the list. What she owes is different now, so the message is written again.
+    p.set_bill_range(4);
+    p.invoke_open_bill(bill.map_or(0, |b| b.id));
+    check(p.get_bd_open() && p.get_bd_number() == number && !ui.global::<crate::OldRecordsUi>().get_ob_open(), "a bill on Dues opens its window", f);
+    p.set_bill_range(0);
+    let before = owed();
+    p.invoke_bd_collect();
+    p.set_collect_amount("10".into());
+    p.set_collect_mode(0);
+    p.invoke_save_collect();
+    check(before - owed() == Paise::from_rupees(10) && d.get_amount() == owed().format_inr_short().as_str() && p.get_bd_open(), "₹10 collected on the bill comes off Dues", f);
+    check(d.get_message().contains(&owed().format_inr()) && d.get_note() == "Will pay Sat", "the message has what is left now", f);
+    go(c, "bills");
+    check(!p.get_bd_open(), "the bill does not follow to another page", f);
+    app.invoke_navigate("dues".into());
+    p.invoke_collect(asha as i32);
+    p.set_collect_amount("10".into());
+    p.invoke_save_collect();
+    check(!p.get_collect_open() && before - owed() == Paise::from_rupees(20) && row().is_some_and(|r| r.c == owed().format_inr_short().as_str()) && d.get_total().starts_with(&to_come()), "Collect money takes it off the whole account", f);
+
+    // WhatsApp, then Sent: on her history, with the note, and not asked again today.
+    let asked = remind();
+    d.invoke_whatsapp();
+    check(d.get_opened(), "Send on WhatsApp opens WhatsApp with the message", f);
+    d.invoke_sent();
+    check(!d.get_opened() && d.get_note().is_empty() && d.get_today() && d.get_chosen() == asha as i32, "Sent is recorded, and she stays open", f);
+    check(app.get_dues_attention() == asked - 1 && remind() == asked - 1, "she is not due another today", f);
+    check(
+        c.store.borrow().customer_history(asha).is_ok_and(|h| h.iter().any(|e| e.what == "WhatsApp sent: dues reminder" && e.detail.contains("Will pay Sat"))),
+        "the customer's history records the reminder, its note, and who sent it",
+        f,
+    );
+    d.set_note("Not at home".into());
+    d.invoke_called();
+    check(c.store.borrow().customer_history(asha).is_ok_and(|h| h.iter().any(|e| e.what == "Called: dues reminder" && e.detail.contains("Not at home"))), "a call is recorded with its note", f);
+    let crm = ui.global::<Crm>();
+    go(c, "customers");
+    crm.set_tab(1);
+    crm.invoke_refresh();
+    check(crm.get_reminders().iter().all(|r| r.title != "Selftest Asha"), "dues are not on Reminders", f);
+    crm.set_tab(0);
+
+    // The list on paper or in a spreadsheet is noted, and the days open on the dues message.
+    go(c, "dues");
+    d.invoke_csv();
+    let noted: bool = c.store.borrow().conn().query_row("SELECT EXISTS(SELECT 1 FROM audit_events WHERE action = 'customers.export' AND detail LIKE 'Dues: %')", [], |r| r.get(0)).unwrap_or(false);
+    check(noted, "saving the list of who owes is recorded in the activity log", f);
+    crm.set_msg_kind(0);
+    crm.invoke_open_messages();
+    check(crm.get_msg_open() && crm.get_msg_note().contains("{bill}"), "Messages and days opens from Dues on the dues message", f);
+    // Reminded today, she is not due one whatever the days.
+    crm.set_d_after("30".into());
+    crm.invoke_save_messages();
+    check(row().is_some_and(|r| r.kind.is_empty()), "the days the owner allows decide who is late", f);
+    crm.set_d_after("15".into());
+    crm.invoke_save_messages();
+    crm.set_msg_open(false);
+}
+
+/// Customers and reminders (Customers PRD §11): a customer who owes on Dues; details, offers, the counter card, merging, removing, and the messages.
 fn customers_and_reminders(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Vec<String>) {
     use crate::Crm;
     let ui = c.ui();
@@ -1155,32 +1346,8 @@ fn customers_and_reminders(c: &Shared, m: &retail_store::catalog::VariantInfo, f
     let _ = c.store.borrow().conn().execute("UPDATE sales_invoices SET date = date(date, '-21 day') WHERE customer_id = ?1", [asha.id]);
     b.invoke_new_bill();
 
-    go(c, "customers");
-    crm.set_tab(1);
-    crm.invoke_refresh();
-    let rows = crm.get_reminders();
-    let listed = (0..rows.row_count()).filter_map(|i| rows.row_data(i)).find(|r| r.title == "Selftest Asha");
-    check(listed.as_ref().is_some_and(|r| r.sub.starts_with(&format!("Owes {}", asha.dues.format_inr()))), "a customer owing for three weeks is on Reminders under Dues", f);
-    if let Some(r) = listed {
-        crm.invoke_rm_open(r.id);
-    }
-    let msg = crm.get_rm_message().to_string();
-    check(
-        crm.get_rm_name() == "Selftest Asha" && msg.contains(&asha.dues.format_inr()) && msg.contains(&number) && msg.contains("pay by UPI to selftest@sbi") && !msg.contains("upi://"),
-        "the dues message has the amount, the bill, and the shop's UPI ID as plain text",
-        f,
-    );
-    phone_dues(c, asha.id, &msg, f);
-    crm.invoke_rm_whatsapp();
-    check(crm.get_rm_opened(), "Send on WhatsApp opens WhatsApp with the message", f);
-    crm.invoke_rm_sent();
-    let rows = crm.get_reminders();
-    check((0..rows.row_count()).filter_map(|i| rows.row_data(i)).all(|r| r.title != "Selftest Asha"), "Sent takes the customer off today's list", f);
-    check(
-        c.store.borrow().customer_history(asha.id).is_ok_and(|h| h.iter().any(|e| e.what == "WhatsApp sent: dues reminder")),
-        "the customer's history records the reminder and who sent it",
-        f,
-    );
+    dues_page(c, asha.id, &number, f);
+    let Ok(asha) = c.store.borrow().customer(asha.id) else { return check(false, "the customer is still there", f) };
 
     let owed = crate::counter::books::answer(&c.store.borrow(), retail_link::books::Question::Owes { key: asha.id.to_string() });
     check(matches!(owed, Ok(retail_link::books::Found::Owes(o)) if o.reminded_today && o.row.reminded == "Today" && o.can_message), "the phone says she was reminded today", f);
@@ -1259,17 +1426,15 @@ fn customers_and_reminders(c: &Shared, m: &retail_store::catalog::VariantInfo, f
     crm.invoke_confirm_remove();
     check(c.store.borrow().customer(gone).is_err(), "the customer is removed", f);
 
-    // Lists: who owes, who bought from a section, and an offer for those who agreed.
+    // Lists: who bought from a section, and an offer for those who agreed.
     go(c, "customers");
     crm.set_tab(2);
-    crm.set_ls_kind(0);
     crm.invoke_refresh();
     let names = |crm: &Crm| -> Vec<String> {
         let r = crm.get_ls_rows();
         (0..r.row_count()).filter_map(|i| r.row_data(i)).map(|x| x.title.to_string()).collect()
     };
-    check(names(&crm).contains(&"Selftest Asha".to_string()) && crm.get_ls_summary().starts_with("Owes money: "), "Lists → Owes money lists the customer", f);
-    crm.set_ls_kind(6);
+    crm.set_ls_kind(5);
     crm.set_ls_detail(1);
     crm.invoke_ls_detail_changed();
     let values = crm.get_ls_values();
@@ -3069,6 +3234,8 @@ fn run(c: &Shared) -> Vec<String> {
         check(app.get_page() == "home", "the accountant, who makes no bills, opens on Home", &mut f);
         app.invoke_navigate("bill".into());
         check(app.get_page() != "bill", "the accountant cannot open New bill", &mut f);
+        app.invoke_navigate("dues".into());
+        check(app.get_page() != "dues" && app.get_dues_attention() == 0, "the accountant cannot open Dues", &mut f);
         app.invoke_navigate("reports".into());
         check(app.get_page() == "reports", "the accountant opens Reports", &mut f);
         accountant_pricing(c, &mut f);
@@ -3651,6 +3818,70 @@ fn keyboard_moves(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Ve
         }
     }
     check(!p.get_collect_open() && p.get_bd_settled() == "Paid in full", &format!("Enter from the amount saves the payment ({}, {})", p.get_collect_open(), p.get_bd_left()), f);
+    // Dues by keyboard alone: ↓ along the list, a name typed and Enter, WhatsApp, the note, and
+    // Sent, which Enter reaches from the note.
+    let owner = c.actor();
+    for (name, phone) in [("Selftest Keys One", "9811133301"), ("Selftest Keys Two", "9811133302")] {
+        let made = c.store.borrow_mut().save_customer(&owner, None, &retail_store::parties::CustomerInput { name: name.into(), phone: phone.into(), ..Default::default() });
+        let _ = made.and_then(|id| c.store.borrow_mut().add_opening_balance(&owner, "customer", id, Paise::from_rupees(100), "khata"));
+    }
+    let d = ui.global::<crate::Dues>();
+    go(c, "dues");
+    settle();
+    key(Key::DownArrow);
+    let second = d.get_at();
+    key(Key::UpArrow);
+    check(second == 1 && d.get_at() == 0, &format!("↓ and ↑ go along Dues from the start ({second}, {})", d.get_at()), f);
+    typ("keys two");
+    key(Key::Return);
+    check(d.get_search() == "keys two" && d.get_name() == "Selftest Keys Two", &format!("a name typed and Enter opens the customer ({})", d.get_name()), f);
+    go_to("dues-whatsapp");
+    key(Key::Return);
+    check(d.get_opened(), "Enter on Send on WhatsApp opens it", f);
+    go_to("dues-note");
+    typ("saturday");
+    key(Key::Return);
+    let waits = d.get_note() == "Saturday" && !d.get_today();
+    key(Key::Return);
+    check(waits && d.get_today() && d.get_note().is_empty(), &format!("Enter goes from the note to Sent, and Enter again records it ({waits}, {})", d.get_today()), f);
+    d.set_search("".into());
+    d.invoke_searched();
+    // Paid in full while a note is typed: nobody is chosen, and nothing goes on someone else.
+    let count = |c: &Shared| c.store.borrow().conn().query_row("SELECT COUNT(*) FROM reminders", [], |r| r.get::<_, i64>(0)).unwrap_or(-1);
+    let (before, two) = (count(c), d.get_chosen());
+    d.set_note("Promised".into());
+    p.invoke_collect(two);
+    p.invoke_save_collect();
+    settle();
+    d.invoke_sent();
+    d.invoke_called();
+    d.invoke_whatsapp();
+    check(d.get_chosen() == 0 && d.get_note().is_empty() && d.get_message().is_empty() && !d.get_opened() && count(c) == before, "a customer who paid everything leaves nobody chosen, and no reminder is recorded", f);
+    // Far down a long list, then back from another page: the one chosen is in view, so a click
+    // on the top row on screen is not the first customer.
+    for i in 0..20 {
+        let made = c.store.borrow_mut().save_customer(&owner, None, &retail_store::parties::CustomerInput { name: format!("Selftest Long {i}"), phone: format!("98111335{i:02}"), ..Default::default() });
+        let _ = made.and_then(|id| c.store.borrow_mut().add_opening_balance(&owner, "customer", id, Paise::from_rupees(50), "khata"));
+    }
+    go(c, "dues");
+    let last = d.get_rows().row_count() as i32 - 1;
+    d.invoke_choose(d.get_rows().row_data(last as usize).map_or(0, |r| r.id));
+    settle();
+    // A window left open by an earlier check would take the click.
+    ui.global::<crate::Products>().set_is_open(false);
+    go(c, "home");
+    settle();
+    go(c, "dues");
+    settle();
+    let position = slint::LogicalPosition::new(420.0, 175.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
+    settle();
+    check(last > 15 && d.get_at() > 0 && d.get_at() < last, &format!("back on Dues, the list is where the customer chosen is ({} of {last})", d.get_at()), f);
+    go(c, "bills");
+    p.invoke_open_bill(id as i32);
+    settle();
     // Change customer by keyboard alone: Esc closes only it; Enter goes from the name to the
     // mobile to Save and print again; a new mobile asks for the name, one a customer has is them.
     let w = ui.global::<crate::Whose>();
@@ -3710,7 +3941,7 @@ fn keyboard_moves(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Ve
     let named = b.get_has_customer() && b.get_customer_label() == "Kiran Kumar" && b.get_cust_search().is_empty();
     b.invoke_customer_walkin();
     settle();
-    let known = c.store.borrow().customers("", false).unwrap_or_default().into_iter().find(|x| x.phone.len() == 10);
+    let known = c.store.borrow().customers("").unwrap_or_default().into_iter().find(|x| x.phone.len() == 10);
     let mut listed = false;
     let mut known_ok = false;
     if let Some(k) = known {
@@ -3726,7 +3957,7 @@ fn keyboard_moves(c: &Shared, m: &retail_store::catalog::VariantInfo, f: &mut Ve
     check(offered && named && listed && known_ok && !b.get_has_customer(), &format!("the customer's mobile finds them, or adds a new one with their name ({offered}, {named}, {listed}, {known_ok})"), f);
     // A customer taken from the list (↓ and Enter, or a click: the same pick) goes on the bill,
     // so Finish and Print with QR stop asking who it is for (the shop, 2026-12-03).
-    let known = c.store.borrow().customers("", false).unwrap_or_default().into_iter().find(|x| x.phone.len() == 10);
+    let known = c.store.borrow().customers("").unwrap_or_default().into_iter().find(|x| x.phone.len() == 10);
     let mut picked = String::new();
     if let Some(k) = known {
         key(Key::F4);
@@ -4455,7 +4686,7 @@ fn party_import(c: &Shared, f: &mut Vec<String>) {
     eprintln!("selftest: customers and vendors from a spreadsheet");
     let ui = c.ui();
     let p = ui.global::<People>();
-    let before = c.store.borrow().customers("", false).map(|v| v.len()).unwrap_or_default();
+    let before = c.store.borrow().customers("").map(|v| v.len()).unwrap_or_default();
     crate::people::check_party_text(c, 0, "name,mobile,old dues\nGeetha,98450,\n".into());
     check(
         p.get_pi_open() && !p.get_pi_ready() && p.get_pi_title().starts_with("Nothing can be imported yet") && p.get_pi_text().contains("Row 2: Geetha – mobile '98450' is not a 10-digit number"),
@@ -4469,7 +4700,7 @@ fn party_import(c: &Shared, f: &mut Vec<String>) {
         "a good file is shown before anything is saved",
         f,
     );
-    check(c.store.borrow().customers("", false).map(|v| v.len()).unwrap_or_default() == before, "checking the file saves nothing", f);
+    check(c.store.borrow().customers("").map(|v| v.len()).unwrap_or_default() == before, "checking the file saves nothing", f);
     p.invoke_confirm_party_import();
     let geetha = c.store.borrow().customer_by_phone("9845200300").ok().flatten();
     check(p.get_pi_done() && geetha.is_some_and(|g| g.dues == Paise::from_rupees(1_200)), "importing adds the customers with Geetha's old dues", f);
@@ -6740,20 +6971,30 @@ fn employee_session(c: &Shared, f: &mut Vec<String>) {
     let app = ui.global::<crate::App>();
     let owner = c.actor();
     let _ = c.store.borrow_mut().add_cashier(&owner, "Kiran", "3907");
+    // Locked on Dues: the owner comes back to it as it was; for anyone else it is empty.
+    let d = ui.global::<crate::Dues>();
+    app.invoke_navigate("dues".into());
+    d.set_note("Half typed".into());
+    ui.global::<People>().invoke_collect(d.get_chosen());
+    app.invoke_sign_out();
+    check(app.get_page() == "signin" && !ui.global::<People>().get_collect_open(), "locking leaves nothing of Dues over the sign-in screen", f);
+    sign_in_as(c, "Owner", "4826");
+    check(app.get_page() == "dues" && d.get_note() == "Half typed" && d.get_rows().row_count() > 0, "the owner comes back to Dues and the note being typed", f);
     app.invoke_sign_out();
     sign_in_as(c, "Kiran", "3907");
+    check(d.get_rows().row_count() == 0 && d.get_chosen() == 0 && d.get_name().is_empty() && d.get_message().is_empty() && d.get_total().is_empty() && app.get_dues_attention() == 0, "nothing of Dues is left for the next person", f);
     app.set_cp_new("8316".into());
     app.set_cp_again("8316".into());
     app.invoke_cp_save();
     check(app.get_is_employee() && !app.get_cp_open() && c.store.borrow().is_counter_only(), "Kiran signs in to an employee's session", f);
     let mut refused = Vec::new();
-    for page in ["reports", "money", "settings", "products", "stock", "customers", "vendors", "backup", "offers"] {
+    for page in ["reports", "money", "settings", "products", "stock", "customers", "vendors", "backup", "offers", "dues"] {
         app.invoke_navigate(page.into());
         if app.get_page() != page {
             refused.push(page);
         }
     }
-    check(refused.len() == 9, &format!("reports, money, settings, stock, customers, vendors, backup, and offers stay closed ({refused:?})"), f);
+    check(refused.len() == 10, &format!("reports, money, settings, stock, customers, vendors, backup, and offers stay closed ({refused:?})"), f);
     app.invoke_navigate("bill".into());
     let bill_ok = app.get_page() == "bill";
     app.invoke_navigate("bills".into());
@@ -6937,7 +7178,7 @@ fn allowances(c: &Shared, f: &mut Vec<String>) {
     check(app.get_can_stitch() && app.get_page() == "tailoring" && app.get_discount_note().contains("up to 5%"), "at the next sign-in Kiran has stitching orders and up to 5% off", f);
 
     // Dues collected at the counter card (§6.1).
-    let owing = c.store.borrow().customers("", true).unwrap_or_default().into_iter().find(|x| x.dues.0 > 1_000);
+    let owing = c.store.borrow().customers("").unwrap_or_default().into_iter().find(|x| x.dues.0 > 1_000);
     if let (Some(cust), Some(st)) = (owing, c.bill_state.borrow().clone()) {
         go(c, "bill");
         st.borrow_mut().cart.customer = Some(retail_store::sales::CartCustomer { id: Some(cust.id), name: cust.name.clone(), phone: cust.phone.clone(), ..Default::default() });

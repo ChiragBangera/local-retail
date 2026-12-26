@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     t!("today_summary", s.today_summary());
     t!("clock_behind", s.clock_behind());
     t!("upi_waiting", s.upi_waiting());
+    t!("customers_owing", s.customers_owing());
     t!("reminders_today", s.reminders_today(&owner));
     t!("open_full_count", s.open_full_count());
     t!("composition_due", s.composition_due(today));
@@ -62,12 +63,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     t!("returns_between(today)", s.returns_between(Some(today), Some(today)));
     println!("-- Bills and what is left to pay on them");
     t!("invoices(500)", s.invoices("", None, None, 500));
-    t!("reminders_today", s.reminders_today(&owner));
     println!("-- Books");
     t!("day_book(today)", s.day_book(today, today));
     t!("day_book(this month)", s.day_book(time::Date::from_calendar_date(today.year(), today.month(), 1)?, today));
     println!("-- Customers and Products");
-    t!("customers", s.customers("", false));
+    t!("customers", s.customers(""));
     t!("account_balance(receivables)", s.account_balance(retail_domain::accounting::acct::RECEIVABLES));
     t!("products", s.products(""));
     println!("-- Stock, What to order, Tailoring");

@@ -82,7 +82,7 @@ fn cancel_reverses_stock_money_dues_and_gst_exactly() {
     let sale = s.finalize_sale(&owner, &c, &checkout(vec![(PaymentMode::Cash, rs(1_000)), (PaymentMode::Upi, rs(500))])).unwrap();
     let due = total - rs(1_500);
     assert_eq!(sale.due, due);
-    let cid = s.customers("Asha", false).unwrap()[0].id;
+    let cid = s.customers("Asha").unwrap()[0].id;
     assert_eq!(s.customer(cid).unwrap().dues, due);
 
     let p = s.cancel_preview(sale.invoice_id).unwrap();
@@ -206,7 +206,7 @@ fn dues_already_collected_block_cancel() {
     let customer = CartCustomer { name: "Meena".into(), phone: "9123456780".into(), ..Default::default() };
     let c = cart(&s, vid, 1, Some(customer));
     let sale = s.finalize_sale(&owner, &c, &checkout(vec![(PaymentMode::Cash, rs(100))])).unwrap();
-    let cid = s.customers("Meena", false).unwrap()[0].id;
+    let cid = s.customers("Meena").unwrap()[0].id;
     s.receive_due(&owner, cid, PaymentMode::Upi, rs(50), "").unwrap();
     assert!(s.cancel_preview(sale.invoice_id).unwrap().blocked.unwrap().contains("already been collected"));
     assert!(s.cancel_bill(&owner, sale.invoice_id, &approve(&owner)).is_err());

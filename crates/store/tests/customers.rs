@@ -156,7 +156,7 @@ fn details_consent_and_what_a_customer_buys() {
     assert_eq!((p.phone2.as_str(), p.area.as_str(), p.birthday.as_str(), p.anniversary.as_str(), p.language.as_str()), ("9845012345", "Kuvempunagar", "1985-03-12", "12-05", "kn"));
     assert_eq!(p.offers, "", "not asked yet");
     // She is found by her second number too.
-    assert_eq!(s.customers("98450", false).unwrap().len(), 1);
+    assert_eq!(s.customers("98450").unwrap().len(), 1);
 
     // The third bill came back in full: it is not a sale, so it is not counted (the user,
     // 2026-11-27).
@@ -184,56 +184,75 @@ fn details_consent_and_what_a_customer_buys() {
 }
 
 #[test]
-fn dues_reminders_come_back_until_the_limit() {
+fn a_dues_reminder_is_due_again_until_the_limit() {
     let Shop { mut s, owner, cashier, kurti_m, .. } = shop();
     let (inv, total) = bill(&mut s, &cashier, customer("Meena Shetty", "9123456780"), &[(kurti_m, 1)], Some(rs(0)));
     let id = id_of(&s, "9123456780");
-    assert!(s.reminders_today(&cashier).unwrap().is_empty(), "too new to remind");
-    age_bill(&s, inv, 15);
-    let list = s.reminders_today(&cashier).unwrap();
-    assert_eq!(list.len(), 1);
-    let r = &list[0];
-    let number = s.invoice(inv).unwrap().number;
-    assert_eq!((r.customer_id, r.kind.as_str(), r.amount, r.can_message), (id, "dues", total, true));
-    assert!(r.reason.starts_with(&format!("Owes {}, oldest bill", total.format_inr())), "{}", r.reason);
-    assert!(r.message.starts_with("Namaste Meena, a gentle reminder from Demo Silks: ₹1,000.00 is pending from your bill"), "{}", r.message);
-    assert!(r.message.contains(&number) && r.message.contains("You can pay by UPI to demosilks@sbi.") && !r.message.contains("upi://"), "{}", r.message);
+    let due = |s: &Store| s.customer_owing(id).unwrap().unwrap().remind;
+    assert!(!due(&s), "too new to remind");
+    age_bill(&s, inv, 14);
+    assert!(!due(&s));
+    age_bill(&s, inv, 1);
+    assert!(due(&s), "15 days after the bill");
+    assert!(s.reminders_today(&owner).unwrap().is_empty(), "dues have their own page");
 
-    // Sent: gone for today, back after 15 days, at most three times.
+    // Sent: not today, again after 15 days, at most three times.
     s.record_reminder(&cashier, id, "dues", 0, "sent", "", total).unwrap();
-    assert!(s.reminders_today(&cashier).unwrap().is_empty());
+    assert!(!due(&s));
     age_reminders(&s, 14);
-    assert!(s.reminders_today(&cashier).unwrap().is_empty(), "14 days later is too soon");
+    assert!(!due(&s), "14 days later is too soon");
     age_reminders(&s, 1);
-    let again = s.reminders_today(&cashier).unwrap();
-    assert!(again[0].reason.contains("reminded once on"), "{}", again[0].reason);
+    assert!(due(&s));
+    // A message and a call on one day are one reminder.
+    s.record_reminder(&cashier, id, "dues", 0, "sent", "", total).unwrap();
     s.record_reminder(&cashier, id, "dues", 0, "called", "Will pay Saturday", total).unwrap();
     age_reminders(&s, 15);
-    assert!(s.reminders_today(&cashier).unwrap()[0].reason.contains("reminded 2 times"));
+    assert!(due(&s), "reminded twice");
     s.record_reminder(&cashier, id, "dues", 0, "sent", "", total).unwrap();
     age_reminders(&s, 30);
-    assert!(s.reminders_today(&cashier).unwrap().is_empty(), "three reminders is the most");
+    assert!(!due(&s), "three reminders is the most");
+    assert!(s.customer_owing(id).unwrap().unwrap().late, "still on the list, and late");
     // A part payment moves the oldest unpaid bill on: the count starts again for newer bills.
     let (newer, _) = bill(&mut s, &cashier, customer("Meena Shetty", "9123456780"), &[(kurti_m, 1)], Some(rs(0)));
     age_bill(&s, newer, 20);
     s.receive_due(&owner, id, PaymentMode::Cash, total, "").unwrap();
-    assert_eq!(s.reminders_today(&cashier).unwrap().len(), 1);
+    assert!(due(&s));
 
-    // Skip hides it until the chosen day.
+    // A skip from before dues had their own page still holds until its day.
     s.skip_reminder(&cashier, id, "dues", 0, today() + time::Duration::days(3), "Away this week").unwrap();
-    assert!(s.reminders_today(&cashier).unwrap().is_empty());
+    assert!(!due(&s));
     age_reminders(&s, 3);
-    assert_eq!(s.reminders_today(&cashier).unwrap().len(), 1);
+    assert!(due(&s));
 
-    // Do not message: listed, but call only, and Sent is refused.
+    // Do not message: due a call, and Sent is refused.
     s.save_customer_details(&owner, id, &CustomerDetails { no_messages: true, ..Default::default() }).unwrap();
-    let r = s.reminders_today(&cashier).unwrap().remove(0);
-    assert!(!r.can_message);
+    assert!(due(&s));
     assert!(matches!(s.record_reminder(&cashier, id, "dues", 0, "sent", "", total), Err(StoreError::Invalid(m)) if m.contains("no messages")));
     s.record_reminder(&cashier, id, "dues", 0, "called", "", total).unwrap();
+    assert!(!due(&s));
     let h = s.customer_history(id).unwrap();
     assert!(h.iter().any(|e| e.what == "Called: dues reminder" && e.detail.contains("Will pay Saturday") && e.detail.contains("by Ravi")));
     assert!(h.iter().any(|e| e.what == "Skipped: dues reminder" && e.detail.starts_with("until ")));
+    healthy(&s);
+}
+
+/// Someone who owes and whose stitching is ready is on both lists, and gets one message a day.
+#[test]
+fn dues_do_not_hide_stitching() {
+    let Shop { mut s, owner, cashier, kurti_m, .. } = shop();
+    let (inv, _) = bill(&mut s, &cashier, customer("Lakshmi Rao", "9845012345"), &[(kurti_m, 1)], Some(rs(0)));
+    age_bill(&s, inv, 20);
+    let id = id_of(&s, "9845012345");
+    let job = JobInput { job_type: "Blouse".into(), fabric_source: "customer".into(), charge: rs(650), ..Default::default() };
+    let (order, _) = s.create_tailoring_order(&cashier, &TailoringOrderInput { customer: CartCustomer { id: Some(id), ..Default::default() }, due_on: Some(today() + time::Duration::days(5)), jobs: vec![job], ..Default::default() }).unwrap();
+    s.set_tailoring_status(&owner, order, "ready", "").unwrap();
+    let list = s.reminders_today(&owner).unwrap();
+    assert_eq!(list.iter().map(|r| (r.kind.as_str(), r.also.len())).collect::<Vec<_>>(), [("ready", 0)]);
+    let owing = s.customer_owing(id).unwrap().unwrap();
+    assert!(owing.remind && owing.amount == rs(1_000), "stitching money is not in it");
+    s.record_reminder(&owner, id, "ready", order, "sent", "", rs(650)).unwrap();
+    let after = s.customer_owing(id).unwrap().unwrap();
+    assert!(!after.remind && after.reminded.is_none(), "messaged about the blouse today: dues wait for tomorrow");
     healthy(&s);
 }
 
@@ -280,7 +299,7 @@ fn stitching_birthdays_and_offers() {
     assert!(!has(&s, &owner, "birthday"), "no consent, no wishes");
     s.set_offers(&cashier, kavya, true).unwrap();
     assert!(has(&s, &owner, "birthday"));
-    assert!(!has(&s, &cashier, "birthday"), "a cashier sees dues and stitching only");
+    assert!(!has(&s, &cashier, "birthday"), "a cashier sees stitching only");
     assert!(matches!(s.record_reminder(&cashier, kavya, "birthday", 0, "sent", "", Paise::ZERO), Err(StoreError::NeedsApproval(_))));
     let wish = s.reminders_today(&owner).unwrap().into_iter().find(|r| r.customer_id == kavya).unwrap();
     assert_eq!(wish.message, "Happy birthday, Kavya! Warm wishes from all of us at Demo Silks.");
@@ -385,7 +404,7 @@ fn removing_a_customer_keeps_their_bills() {
     let c = s.customer(asha).unwrap();
     let p = s.customer_profile(asha).unwrap();
     assert_eq!((c.name.as_str(), c.phone.as_str(), p.area.as_str(), p.birthday.as_str(), p.removed, p.no_messages), ("Customer removed", "", "", "", true, true));
-    assert!(s.customers("", false).unwrap().iter().all(|x| x.id != asha), "removed customers leave the list");
+    assert!(s.customers("").unwrap().iter().all(|x| x.id != asha), "removed customers leave the list");
     assert_eq!(s.invoice(inv).unwrap().number.is_empty(), false, "the bill is kept");
     assert_eq!(s.gst_summary(today(), today()).unwrap(), gst_before, "GST is unchanged");
     healthy(&s);
@@ -403,11 +422,7 @@ fn customer_lists_and_offer_reminders() {
     let (old, _) = bill(&mut s, &cashier, customer("Chitra", "9000000013"), &[(trouser, 1)], Some(rs(1_000)));
     age_bill(&s, a, 10);
     age_bill(&s, old, 400);
-    assert!(matches!(s.customer_list(&cashier, &q(ListKind::Owes)), Err(StoreError::NeedsApproval(_))), "lists are the owner's");
-    // Owes money, oldest first.
-    let owes = s.customer_list(&owner, &q(ListKind::Owes)).unwrap();
-    assert_eq!(owes.iter().map(|c| (c.name.as_str(), c.amount)).collect::<Vec<_>>(), vec![("Chitra", rs(500)), ("Asha", rs(4_000))]);
-    assert!(owes[0].detail.starts_with("Owes since") && owes[0].detail.ends_with("400 days"));
+    assert!(matches!(s.customer_list(&cashier, &q(ListKind::Top)), Err(StoreError::NeedsApproval(_))), "lists are the owner's");
     assert_eq!(names(&s, &q(ListKind::NotVisited)), vec!["Chitra"]);
     assert_eq!(names(&s, &q(ListKind::Top)), vec!["Asha", "Bina"], "Chitra's bill is in an earlier year");
     // New this month: Bina, and Asha unless 10 days ago was last month (the 1st to the 10th).
@@ -595,11 +610,11 @@ fn credit_limits_ask_the_owner_before_a_customer_owes_more() {
 #[test]
 fn every_customer_is_listed() {
     let Shop { mut s, cashier, .. } = shop();
-    let before = s.customers("", false).unwrap().len();
+    let before = s.customers("").unwrap().len();
     for i in 0..310 {
         s.save_customer(&cashier, None, &retail_store::parties::CustomerInput { name: format!("Customer {i:03}"), phone: format!("90000{i:05}"), ..Default::default() }).unwrap();
     }
-    let all = s.customers("", false).unwrap();
+    let all = s.customers("").unwrap();
     assert_eq!(all.len(), before + 310);
     assert!(all.iter().any(|c| c.name.ends_with("309")), "the last by name is there too");
 }

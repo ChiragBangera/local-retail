@@ -1,7 +1,7 @@
-//! Reminders (Customers PRD §5): the app works out who to remind today about dues,
-//! stitching, birthdays, and offers, and fills in the message. A person sends it from the
-//! shop's own WhatsApp or calls, then records Sent, Called, or Skip. Nothing is sent by the
-//! app itself.
+//! Reminders (Customers PRD §5): the app works out who to remind today about stitching,
+//! birthdays, and offers (dues have their own list, `owing`), and fills in the message. A
+//! person sends it from the shop's own WhatsApp or calls, then records Sent, Called, or Skip.
+//! Nothing is sent by the app itself.
 
 use retail_domain::Paise;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -169,11 +169,11 @@ pub struct Reminder {
     pub kind: String,
     /// The stitching order or offer list it is about, or 0.
     pub ref_id: i64,
-    /// Why, in words: "Owes ₹2,450.00, oldest bill 03 Oct 2026, reminded once on 18 Oct".
+    /// Why, in words: "TO/2026-27/0003 ready since Mon 16 Nov, ₹350.00 to pay".
     pub reason: String,
     /// Other reminders due for the same customer today, which wait for another day.
     pub also: Vec<String>,
-    /// The money it is about (dues owed, or the balance on a stitching order).
+    /// The balance on a stitching order.
     pub amount: Paise,
     /// Has a mobile number and has not asked for no messages; otherwise call only.
     pub can_message: bool,
@@ -258,8 +258,9 @@ impl Store {
     }
 
     /// Who to remind today, one row per customer (the most urgent kind; the rest wait for
-    /// another day), most urgent kind first. Cashiers get dues and stitching only; birthdays,
+    /// another day), most urgent kind first. Cashiers get stitching only; birthdays,
     /// anniversaries, and offers are the owner's and only for customers who agreed to offers.
+    /// Dues are not here: everyone who owes is in [`Store::customers_owing`].
     /// Customers already reminded or called today are not listed again.
     pub fn reminders_today(&self, user: &User) -> StoreResult<Vec<Reminder>> {
         let c = self.conn();
@@ -278,9 +279,8 @@ impl Store {
         };
         // Who can have a reminder of each kind, found once instead of customer by customer
         // (2026-11-28: with 800 customers this took 38 ms on every Home, most owing nothing):
-        // dues need a bill or old dues with money left, stitching an open order, an offer a list.
+        // stitching needs an open order, an offer a list.
         let ids = |sql: &str| -> StoreResult<std::collections::HashSet<i64>> { Ok(c.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?) };
-        let owing = crate::dues::owing(c, crate::dues::Of::Everyone)?;
         let stitching = ids("SELECT DISTINCT customer_id FROM tailoring_orders WHERE customer_id IS NOT NULL AND own_use = 0 AND status NOT IN ('delivered', 'cancelled')")?;
         let on_lists = ids("SELECT DISTINCT customer_id FROM offer_list_customers")?;
         let mut all: Vec<Reminder> = Vec::new();
@@ -302,35 +302,6 @@ impl Store {
         for (cid, name, phone, lang, offers, no_msg, birthday, anniversary) in &people {
             if done_today.contains(cid) {
                 continue;
-            }
-            // Dues.
-            if let Some(unpaid) = owing.get(cid) {
-                let oldest = &unpaid[0].date;
-                let owed = Paise(unpaid.iter().map(|u| u.left).sum());
-                let since = parse_date(oldest)?;
-                if (t - since).whole_days() >= days.dues_after && !skipped(*cid, "dues", 0)? {
-                    let (count, last): (i64, Option<String>) = c.query_row(
-                        "SELECT COUNT(*), MAX(date) FROM reminders WHERE customer_id = ?1 AND kind = 'dues' AND action IN ('sent', 'called') AND date >= ?2",
-                        params![cid, oldest],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )?;
-                    let due_again = match last.as_deref().map(parse_date).transpose()? {
-                        Some(l) => (t - l).whole_days() >= days.dues_every,
-                        None => true,
-                    };
-                    if count < days.dues_max && due_again {
-                        let mut r = base(*cid, name, phone, lang, *no_msg, "dues", 0);
-                        let reminded = match (count, last.as_deref().and_then(|l| parse_date(l).ok())) {
-                            (0, _) | (_, None) => String::new(),
-                            (1, Some(l)) => format!(", reminded once on {}", display_date(l)),
-                            (n, Some(l)) => format!(", reminded {n} times, last on {}", display_date(l)),
-                        };
-                        r.reason = format!("Owes {}, oldest bill {}{reminded}", owed.format_inr(), display_date(since));
-                        r.amount = owed;
-                        r.fields = self.dues_fields(*cid, name, &shop, unpaid)?;
-                        all.push(r);
-                    }
-                }
             }
             // Stitching.
             let orders: Vec<(i64, String, String, String, Option<String>, i64, i64, String)> = if !stitching.contains(cid) {
@@ -447,7 +418,7 @@ impl Store {
         }
         for r in &mut out {
             let template = if r.kind == "offer" { r.message.clone() } else { self.reminder_message(&r.kind, &r.language) };
-            r.message = if r.kind == "dues" { dues_words(&template, &r.fields) } else { fill_message(&template, &r.fields) };
+            r.message = fill_message(&template, &r.fields);
         }
         Ok(out)
     }
@@ -478,6 +449,7 @@ impl Store {
 
 /// [`Store::record_reminder`] inside a transaction. A dues message is kept once a day: a retry,
 /// or the phone and the computer both saying Sent, is one reminder; a new note goes on it.
+/// Each call has its own note, so a second Called with nothing to add is the first one again.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record(tx: &Transaction, user: &User, customer_id: i64, kind: &str, ref_id: i64, action: &str, note: &str, amount: Paise) -> StoreResult<()> {
     if !KINDS.contains(&kind) {
@@ -498,6 +470,11 @@ pub(crate) fn record(tx: &Transaction, user: &User, customer_id: i64, kind: &str
         return invalid("This customer has not agreed to offers and wishes");
     }
     let day = fmt_date(today());
+    if kind == "dues" && action == "called" && note.trim().is_empty()
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM reminders WHERE customer_id = ?1 AND kind = 'dues' AND action = 'called' AND date = ?2)", params![customer_id, day], |r| r.get(0))?
+    {
+        return Ok(());
+    }
     if kind == "dues" && action == "sent" {
         let already: Option<(i64, String)> = tx
             .query_row("SELECT id, note FROM reminders WHERE customer_id = ?1 AND kind = 'dues' AND action = 'sent' AND date = ?2", params![customer_id, day], |r| Ok((r.get(0)?, r.get(1)?)))

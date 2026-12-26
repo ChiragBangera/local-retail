@@ -339,7 +339,7 @@ fn dues_and_advance_are_separate() {
     // The full due can be collected even though an advance is held.
     s.receive_due(&owner, asha.id, PaymentMode::Cash, rs(700), "").unwrap();
     assert_eq!(s.customer(asha.id).unwrap().dues, Paise::ZERO);
-    assert_eq!(s.customers("", true).unwrap().len(), 0);
+    assert_eq!(s.customers_owing().unwrap().len(), 0);
     assert!(s.books_balance().unwrap());
 }
 

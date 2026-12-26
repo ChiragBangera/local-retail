@@ -242,7 +242,6 @@ pub fn refresh_reminders(ctx: &Shared) {
                 id: i as i32,
                 title: r.name.clone().into(),
                 sub: sub.into(),
-                c: if r.kind == "dues" { r.amount.format_inr().into() } else { "".into() },
                 tag: if r.can_message { "".into() } else { "Call only".into() },
                 ..Default::default()
             });
@@ -303,6 +302,7 @@ pub fn whatsapp_link(phone: &str, text: &str) -> String {
     format!("https://wa.me/91{}?text={}", retail_store::parties::normalize_phone(phone), url_encode(text))
 }
 
+/// Sent or Called on the Reminders tab.
 fn record(ctx: &Shared, action: &str) {
     let Some(r) = current(ctx) else { return };
     let note = ctx.ui().global::<Crm>().get_rm_note().to_string();
@@ -416,6 +416,67 @@ fn customer_data_doc(ctx: &Shared, id: i64) -> Option<retail_docs::ReportDoc> {
     })
 }
 
+/// One customer on a printed list.
+pub struct ListLine {
+    pub name: String,
+    pub phone: String,
+    pub detail: String,
+    pub amount: Paise,
+}
+
+/// `customers-<title>-<today>.<ending>`, for a list saved as a file.
+fn list_file(title: &str, ending: &str) -> String {
+    let slug = title.split(|ch: char| !ch.is_alphanumeric()).filter(|x| !x.is_empty()).map(str::to_ascii_lowercase).collect::<Vec<_>>().join("-");
+    format!("customers-{slug}-{}.{ending}", retail_store::clock::fmt_date(today()))
+}
+
+/// A list of customers on paper or as a PDF, noted in the activity log.
+pub fn print_list(ctx: &Shared, title: &str, summary: &str, amount: &str, lines: Vec<ListLine>) {
+    use retail_docs::{ReportColumn, ReportDoc, ReportRow};
+    let user = ctx.actor();
+    let noted = ctx.store.borrow_mut().record_list_export(&user, title, lines.len(), "PDF");
+    if let Err(e) = noted {
+        return ctx.error(&e);
+    }
+    let company = ctx.store.borrow().company().ok();
+    let doc = ReportDoc {
+        shop_name: company.as_ref().map(|x| x.name.clone()).unwrap_or_default(),
+        shop_gstin: company.as_ref().map(|x| x.gstin.clone()).unwrap_or_default(),
+        title: format!("Customers: {title}"),
+        period: format!("As of {}", display_date(today())),
+        generated: format!("Made by Local Retail on {} at {}", display_date(today()), retail_store::clock::now_string().get(11..16).unwrap_or("")),
+        summary: format!("{summary}. Customer details: keep this page safe."),
+        figures: vec![],
+        columns: vec![
+            ReportColumn { label: "Customer".into(), right: false, wide: true },
+            ReportColumn { label: "Mobile".into(), right: false, wide: false },
+            ReportColumn { label: amount.into(), right: true, wide: false },
+        ],
+        rows: lines.into_iter().map(|x| ReportRow { cells: vec![x.name, x.phone, if x.amount.is_zero() { String::new() } else { x.amount.format_inr() }], style: String::new(), sub: x.detail }).collect(),
+        note: String::new(),
+    };
+    crate::print::save_report_pdf(ctx, &doc, &list_file(title, "pdf"));
+}
+
+/// A list of customers as a spreadsheet in the reports folder, noted in the activity log.
+pub fn save_list(ctx: &Shared, title: &str, count: usize, csv: String) {
+    let user = ctx.actor();
+    let noted = ctx.store.borrow_mut().record_list_export(&user, title, count, "spreadsheet");
+    if let Err(e) = noted {
+        return ctx.error(&e);
+    }
+    let dir = paths::reports_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join(list_file(title, "csv"));
+    match std::fs::write(&file, csv) {
+        Ok(()) => {
+            let _ = paths::open_external(&dir.display().to_string());
+            ctx.toast(format!("Saved {}", file.display()), "success");
+        }
+        Err(e) => ctx.toast(format!("Could not save: {e}"), "danger"),
+    }
+}
+
 pub fn wire(ctx: &Shared) {
     ctx.on_page("customers", |c| {
         let ui = c.ui();
@@ -447,7 +508,7 @@ pub fn wire(ctx: &Shared) {
     // Lists
     let c = ctx.clone();
     crm.on_ls_changed(move || {
-        if c.ui().global::<Crm>().get_ls_kind() == 6 && STATE.with(|s| s.borrow().list_values.is_empty()) {
+        if c.ui().global::<Crm>().get_ls_kind() == 5 && STATE.with(|s| s.borrow().list_values.is_empty()) {
             refresh_list_values(&c);
         }
         refresh_list(&c);
@@ -461,41 +522,13 @@ pub fn wire(ctx: &Shared) {
     crm.on_ls_open(move |id| c.ui().global::<People>().invoke_open_customer(id));
     let c = ctx.clone();
     crm.on_ls_print(move || {
-        use retail_docs::{ReportColumn, ReportDoc, ReportRow};
         let list = STATE.with(|s| s.borrow().list.clone());
-        let title = list_title(&c);
-        let user = c.actor();
-        if let Err(e) = c.store.borrow_mut().record_list_export(&user, &title, list.len(), "PDF") {
-            return c.error(&e);
-        }
-        let company = c.store.borrow().company().ok();
-        let doc = ReportDoc {
-            shop_name: company.as_ref().map(|x| x.name.clone()).unwrap_or_default(),
-            shop_gstin: company.as_ref().map(|x| x.gstin.clone()).unwrap_or_default(),
-            title: format!("Customers: {title}"),
-            period: format!("As of {}", display_date(today())),
-            generated: format!("Made by Local Retail on {} at {}", display_date(today()), retail_store::clock::now_string().get(11..16).unwrap_or("")),
-            summary: format!("{}. Customer details: keep this page safe.", fmt::plural(list.len() as i64, "customer", "customers")),
-            figures: vec![],
-            columns: vec![
-                ReportColumn { label: "Customer".into(), right: false, wide: true },
-                ReportColumn { label: "Mobile".into(), right: false, wide: false },
-                ReportColumn { label: "Amount".into(), right: true, wide: false },
-            ],
-            rows: list.iter().map(|x| ReportRow { cells: vec![x.name.clone(), x.phone.clone(), if x.amount.is_zero() { String::new() } else { x.amount.format_inr() }], style: String::new(), sub: x.detail.clone() }).collect(),
-            note: String::new(),
-        };
-        let slug: String = title.chars().map(|ch| if ch.is_alphanumeric() { ch.to_ascii_lowercase() } else { '-' }).collect::<String>().split('-').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("-");
-        crate::print::save_report_pdf(&c, &doc, &format!("customers-{slug}-{}.pdf", retail_store::clock::fmt_date(today())));
+        let rows = list.iter().map(|x| ListLine { name: x.name.clone(), phone: x.phone.clone(), detail: x.detail.clone(), amount: x.amount }).collect();
+        print_list(&c, &list_title(&c), &fmt::plural(list.len() as i64, "customer", "customers"), "Amount", rows);
     });
     let c = ctx.clone();
     crm.on_ls_csv(move || {
         let list = STATE.with(|s| s.borrow().list.clone());
-        let title = list_title(&c);
-        let user = c.actor();
-        if let Err(e) = c.store.borrow_mut().record_list_export(&user, &title, list.len(), "spreadsheet") {
-            return c.error(&e);
-        }
         let mut csv = crate::admin::csv_line(&["Customer", "Mobile", "Why", "Amount", "Offers"]);
         for x in &list {
             let offers = match (x.no_messages, x.offers.as_str()) {
@@ -506,17 +539,7 @@ pub fn wire(ctx: &Shared) {
             };
             csv.push_str(&crate::admin::csv_line(&[&x.name, &x.phone, &x.detail, &x.amount.to_plain(), offers]));
         }
-        let slug: String = title.chars().map(|ch| if ch.is_alphanumeric() { ch.to_ascii_lowercase() } else { '-' }).collect::<String>().split('-').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("-");
-        let dir = crate::paths::reports_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let file = dir.join(format!("customers-{slug}-{}.csv", retail_store::clock::fmt_date(today())));
-        match std::fs::write(&file, csv) {
-            Ok(()) => {
-                let _ = paths::open_external(&dir.display().to_string());
-                c.toast(format!("Saved {}", file.display()), "success");
-            }
-            Err(e) => c.toast(format!("Could not save: {e}"), "danger"),
-        }
+        save_list(&c, &list_title(&c), list.len(), csv);
     });
     let c = ctx.clone();
     crm.on_ls_offer(move || {
@@ -672,7 +695,7 @@ pub fn wire(ctx: &Shared) {
     let c = ctx.clone();
     crm.on_merge_search_changed(move |t| {
         let id = STATE.with(|s| s.borrow().customer);
-        let found = if t.trim().chars().count() < 2 { vec![] } else { c.store.borrow().customers(&t, false).unwrap_or_default() };
+        let found = if t.trim().chars().count() < 2 { vec![] } else { c.store.borrow().customers(&t).unwrap_or_default() };
         let rows = found
             .into_iter()
             .filter(|x| x.id != id)
@@ -855,6 +878,8 @@ pub fn wire(ctx: &Shared) {
                 c.toast("Reminder message and days saved", "success");
                 pick_message(&c);
                 refresh_reminders(&c);
+                crate::home::refresh_badges(&c);
+                crate::dues::refresh_if_open(&c);
             }
             Err(StoreError::NeedsApproval(_)) => crm.set_msg_error("Only the owner can change reminder messages".into()),
             Err(e) => crm.set_msg_error(e.to_string().into()),

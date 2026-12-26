@@ -2557,12 +2557,38 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
                 }
             }
         }
+        // Dues (UI/UX foundation §5.4): one customer, or the list searched.
+        ("dues", who) if !who.is_empty() => {
+            let d = ui.global::<crate::Dues>();
+            let find = |name: &str| ctx.store.borrow().customers(name).unwrap_or_default().first().map_or(0, |x| x.id as i32);
+            d.invoke_choose(find(match who {
+                "nomobile" => "Kamala Bai",
+                "nomessages" => "Meena Pai",
+                "bill" | "bills" => "Ravi Kumar",
+                _ => "Suma Hegde",
+            }));
+            match who {
+                "opened" => {
+                    d.set_opened(true);
+                    d.set_note("Will Pay Saturday".into());
+                }
+                "reminded" => d.invoke_sent(),
+                "messages" => ui.global::<crate::Crm>().invoke_open_messages(),
+                "collect" => ui.global::<crate::People>().invoke_collect(d.get_chosen()),
+                "bill" => ui.global::<crate::People>().invoke_open_bill(slint::Model::row_data(&d.get_bills(), 0).map_or(0, |b| b.id)),
+                "found" | "nobody" => {
+                    d.set_search(if who == "found" { "ravi" } else { "xyz" }.into());
+                    d.invoke_searched();
+                }
+                _ => {}
+            }
+        }
         ("customers", "lists") | ("customers", "bought") | ("customers", "offer") => {
             let crm = ui.global::<crate::Crm>();
             crm.set_tab(2);
             crm.set_ls_kind(match extra {
-                "bought" => 6,
-                "offer" => 3,
+                "bought" => 5,
+                "offer" => 2,
                 _ => 0,
             });
             crm.invoke_refresh();

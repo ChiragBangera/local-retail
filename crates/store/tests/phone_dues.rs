@@ -1,4 +1,4 @@
-//! Money still to come, as the owner's phone asks for it: who owes, longest first, the words of
+//! Money still to come, on the owner's phone and on the computer's Dues page: who owes, longest first, the words of
 //! a reminder, and a reminder recorded from the phone (UI/UX foundation §18.23).
 
 use retail_domain::accounting::PaymentMode;
@@ -176,8 +176,6 @@ fn a_reminder_names_the_bill_only_when_there_is_one() {
     owes(&mut s, &owner, vid, 1, 0, 20, "Asha Rao", ASHA);
     let several = "Namaste Asha, a gentle reminder from Demo Silks: ₹1,600.00 is pending. You can pay by UPI to demosilks@one. Thank you.";
     assert_eq!(s.dues_message(asha).unwrap().unwrap().words, several);
-    // The computer's own list says the same.
-    assert_eq!(s.reminders_today(&owner).unwrap()[0].message, several);
 
     // Old dues have no bill; old dues and a bill are more than the bill.
     s.save_customer(&owner, None, &CustomerInput { name: "Kamala Bai".into(), phone: MEENA.into(), ..Default::default() }).unwrap();
@@ -268,6 +266,8 @@ fn a_dues_message_is_recorded_once_a_day() {
         s.record_reminder(&owner, asha, "dues", 0, "called", note, rs(1_000)).unwrap();
     }
     assert_eq!(count(&s, "called"), 2);
+    s.record_reminder(&owner, asha, "dues", 0, "called", " ", rs(1_000)).unwrap();
+    assert_eq!(count(&s, "called"), 2, "Called pressed again with nothing to add");
     reminders_go_back(&s, 1);
     s.record_reminder(&owner, asha, "dues", 0, "sent", "", rs(1_000)).unwrap();
     assert_eq!(count(&s, "sent"), 2, "another day is another reminder");
@@ -297,16 +297,16 @@ fn a_reminder_sent_from_the_phone_is_the_paired_owners() {
     let kept: (i64, i64) = s.conn().query_row("SELECT amount, created_by FROM reminders", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!(kept, (rs(1_000).0, owner.id), "the amount is worked out here, and it is the owner's");
     assert_eq!(seen(&s).0[0].reminded, Some(today()));
-    assert!(s.reminders_today(&owner).unwrap().is_empty(), "the computer does not ask again today");
+    assert!(!s.customer_owing(asha).unwrap().unwrap().remind, "the computer does not ask again today");
     assert!(s.phone_reminded(&phone, 9_999).is_err());
 
-    // Three reminders end the computer's list, never this one.
+    // Three reminders end the asking, never the list.
     for _ in 0..3 {
         reminders_go_back(&s, 16);
         s.phone_reminded(&phone, asha).unwrap();
     }
     reminders_go_back(&s, 30);
-    assert!(s.reminders_today(&owner).unwrap().is_empty());
+    assert!(!s.customers_owing().unwrap()[0].remind);
     assert_eq!(s.customers_owing().unwrap().len(), 1);
 
     // Paid while the owner was in WhatsApp: the message did go, so it is kept.

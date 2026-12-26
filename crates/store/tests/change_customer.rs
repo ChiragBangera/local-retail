@@ -7,7 +7,6 @@ use retail_store::bank::{BankAccountInput, NotPaid, UpiIdInput};
 use retail_store::change_customer::{Doc, WhoFix};
 use retail_store::catalog::{ProductInput, ProductKind, VariantInput};
 use retail_store::clock::{fmt_date, today};
-use retail_store::customers::{ListKind, ListQuery};
 use retail_store::parties::{CustomerInput, VendorInput};
 use retail_store::purchase::{PurchaseDraft, PurchaseLineDraft};
 use retail_store::returns::{Destination, ReturnRequest, Settlement};
@@ -142,15 +141,15 @@ fn why(owner: &User) -> OwnerOverride {
 }
 
 /// Everything that says what a customer owes agrees with the bills listed one by one.
-fn agrees(s: &Store, owner: &User, cid: i64) {
+fn agrees(s: &Store, cid: i64) {
     let list = s.unpaid_charges(cid).unwrap();
     let sum: Paise = list.iter().map(|u| u.left).sum();
     assert_eq!(s.customer(cid).unwrap().dues, sum, "the customer's dues");
     let ageing = s.dues_ageing(false, today()).unwrap().into_iter().find(|r| r.party_id == cid);
     assert_eq!(ageing.as_ref().map(|r| r.total).unwrap_or(Paise::ZERO), sum, "dues by age");
     assert_eq!(ageing.map(|r| r.oldest), list.first().map(|u| fmt_date(u.date)), "the oldest day");
-    let owes = s.customer_list(owner, &ListQuery { kind: ListKind::Owes, detail: retail_store::details::Detail::Item, value: String::new(), months: 0 }).unwrap().into_iter().find(|c| c.id == cid);
-    assert_eq!(owes.map(|c| c.amount).unwrap_or(Paise::ZERO), sum, "the list of who owes");
+    let owes = s.customers_owing().unwrap().into_iter().find(|o| o.customer_id == cid);
+    assert_eq!(owes.map(|o| o.amount).unwrap_or(Paise::ZERO), sum, "the list of who owes");
     assert_eq!(s.customer_profile(cid).unwrap().oldest_due, list.first().map(|u| fmt_date(u.date)));
     for b in s.customer_invoices(cid).unwrap().into_iter().filter(|b| b.status == "final") {
         let on_list = list.iter().find(|u| u.invoice_id == Some(b.id)).map(|u| u.left).unwrap_or(Paise::ZERO);
@@ -216,12 +215,12 @@ fn a_name_or_mobile_typed_wrong_is_put_right() {
     assert_eq!((d.customer_name.as_str(), d.customer_phone.as_str(), d.left), ("Aasha Rao", "9876543211", rs(700)));
     assert_eq!(s.invoice(other.invoice_id).unwrap().customer_name, "Asha Rao", "another bill keeps the name it was printed with");
     assert_eq!(figures(&s), before);
-    agrees(&s, &owner, asha);
+    agrees(&s, asha);
 
     // The mobile taken off: they are still the customer.
     s.change_customer(&owner, Doc::Bill(bill), &correct("Aasha Rao", "")).unwrap();
     assert_eq!((s.customer(asha).unwrap().phone.as_str(), s.invoice(bill).unwrap().customer_phone.as_str()), ("", ""));
-    agrees(&s, &owner, asha);
+    agrees(&s, asha);
 
     // Recorded, with the old and the new; saving with nothing changed records nothing.
     let told = s.customer_changes(Doc::Bill(bill)).unwrap();
@@ -265,7 +264,7 @@ fn a_part_paid_bill_moves_with_what_was_paid_on_it() {
     assert_eq!((d.customer_name.as_str(), d.customer_phone.as_str(), d.later.len(), d.on_account), ("Meena Shetty", "9000000001", 1, Paise::ZERO));
     assert_eq!(figures(&s), before, "receivables, entries and sales are as they were");
     for c in [asha, meena] {
-        agrees(&s, &owner, c);
+        agrees(&s, c);
         let st = s.party_statement(false, c, today() - time::Duration::days(30), today()).unwrap();
         assert_eq!(st.closing, s.customer(c).unwrap().dues, "the statement");
     }
@@ -274,7 +273,7 @@ fn a_part_paid_bill_moves_with_what_was_paid_on_it() {
     assert_eq!((s.customer(asha).unwrap().dues, s.customer(meena).unwrap().dues), (rs(900), Paise::ZERO));
     let mine = |id: i64| s.customer_history(id).unwrap().into_iter().map(|h| h.what).collect::<Vec<_>>();
     assert_eq!((mine(asha).len(), mine(meena).len()), (1, 3), "one bill for Asha; the bill and its two payments for Meena");
-    agrees(&s, &owner, meena);
+    agrees(&s, meena);
     healthy(&s);
 }
 
@@ -295,8 +294,8 @@ fn money_paid_on_the_account_is_not_split() {
     let later = part_paid(&mut s, &cashier, vid, 1, rs(600), person("Aasha Rao", "9876543210"));
     s.change_customer(&owner, Doc::Bill(later.invoice_id), &to(&s, "9000000001")).unwrap();
     assert_eq!((s.customer(asha).unwrap().dues, s.customer(meena).unwrap().dues), (rs(500), rs(400)));
-    agrees(&s, &owner, asha);
-    agrees(&s, &owner, meena);
+    agrees(&s, asha);
+    agrees(&s, meena);
     healthy(&s);
 }
 
@@ -315,7 +314,7 @@ fn collected_on_the_bill_in_full_it_still_moves() {
     assert_eq!((d.customer_name.as_str(), d.customer_phone.as_str(), d.left, d.later.len()), ("Walk-in customer", "", Paise::ZERO, 1));
     assert_eq!(s.today_summary().unwrap().due_collected, rs(700));
     assert_eq!(figures(&s), before);
-    agrees(&s, &owner, meena);
+    agrees(&s, meena);
     healthy(&s);
 }
 
@@ -369,7 +368,7 @@ fn a_customer_without_a_mobile_and_a_bill_with_only_a_name() {
     // With a mobile, she becomes a customer.
     s.change_customer(&owner, Doc::Bill(b), &correct("Gita", "9000000003")).unwrap();
     assert_eq!(s.customer_bills(id_of(&s, "9000000003")).unwrap().len(), 1);
-    agrees(&s, &owner, nomobile);
+    agrees(&s, nomobile);
     healthy(&s);
 }
 
@@ -399,7 +398,7 @@ fn an_edited_bill_moves_with_its_old_versions() {
     assert_eq!(names, ["Meena Shetty"]);
     s.cancel_bill(&owner, last, &why(&owner)).unwrap();
     refused(s.change_customer(&owner, Doc::Bill(last), &correct("Meena", "9000000001")), "cancelled");
-    agrees(&s, &owner, meena);
+    agrees(&s, meena);
     healthy(&s);
 }
 
@@ -421,12 +420,12 @@ fn returns_and_exchange_credit_move_with_their_bill() {
     assert_eq!(s.open_credits(Some(meena)).unwrap()[0].left(), rs(500));
     assert_eq!((s.customer(asha).unwrap().dues, s.customer(meena).unwrap().dues), (Paise::ZERO, Paise::ZERO));
     assert_eq!(figures(&s), before);
-    agrees(&s, &owner, meena);
+    agrees(&s, meena);
     // Undone, what it took off the dues comes back on Meena, not Asha.
     s.undo_exchange(&owner, credit[0].id).unwrap();
     assert_eq!((s.customer(asha).unwrap().dues, s.customer(meena).unwrap().dues, left(&s, b)), (Paise::ZERO, rs(500), rs(500)));
-    agrees(&s, &owner, asha);
-    agrees(&s, &owner, meena);
+    agrees(&s, asha);
+    agrees(&s, meena);
     healthy(&s);
 }
 
@@ -443,7 +442,7 @@ fn a_return_that_paid_the_old_customers_other_bill_stays() {
     assert_eq!(s.customer(asha).unwrap().dues, rs(700));
     refused(s.change_customer(&owner, Doc::Bill(paid), &to(&s, "9000000001")), "came back");
     refused(s.change_customer(&owner, Doc::Bill(due), &to(&s, "9000000001")), "already paid");
-    agrees(&s, &owner, asha);
+    agrees(&s, asha);
     healthy(&s);
 }
 
@@ -480,7 +479,7 @@ fn a_bill_waiting_for_upi_moves_and_is_settled_for_its_new_customer() {
     assert_eq!((w.len(), w[0].customer_name.as_str()), (1, "Meena Shetty"));
     s.upi_not_paid(&owner, w[0].id, &NotPaid::Dues { name: String::new(), phone: String::new(), approval: None }).unwrap();
     assert_eq!((s.customer(asha).unwrap().dues, s.customer(meena).unwrap().dues), (Paise::ZERO, rs(1_000)));
-    agrees(&s, &owner, meena);
+    agrees(&s, meena);
     healthy(&s);
 }
 
@@ -555,7 +554,7 @@ fn a_stitching_order_moves_with_its_bill_money_and_measurements() {
     assert!(s.tailoring_order(o).unwrap().events.iter().any(|(_, n, _)| n.contains("Asha Rao") && n.contains("Meena Shetty")));
 
     // Handed over with money left, then found to be Asha's after all: from the bill's side.
-    let shop_before = (s.account_balance(acct::RECEIVABLES).unwrap(), s.customers("", true).unwrap().len());
+    let shop_before = (s.account_balance(acct::RECEIVABLES).unwrap(), s.customers_owing().unwrap().len());
     let bill = s.deliver_tailoring_order(&owner, o, &[(PaymentMode::Cash, rs(100))], &new_client_key()).unwrap().unwrap().invoice_id;
     s.collect_stitching_due(&owner, o, PaymentMode::Cash, rs(50), None).unwrap();
     let before = figures(&s);
@@ -570,7 +569,7 @@ fn a_stitching_order_moves_with_its_bill_money_and_measurements() {
     assert_eq!(figures(&s), before);
     s.collect_stitching_due(&owner, o, PaymentMode::Cash, rs(250), None).unwrap();
     assert!(s.tailoring_orders(OrderList::Owed, None, "").unwrap().is_empty());
-    assert_eq!((s.account_balance(acct::RECEIVABLES).unwrap(), s.customers("", true).unwrap().len()), shop_before, "the shop's book has none of it");
+    assert_eq!((s.account_balance(acct::RECEIVABLES).unwrap(), s.customers_owing().unwrap().len()), shop_before, "the shop's book has none of it");
 
     // Corrected on the order: the record, the order, its bill, and the other open order.
     s.change_customer(&owner, Doc::Order(o), &correct("Aasha Rao", "9876543211")).unwrap();

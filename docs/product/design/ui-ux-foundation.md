@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.39 |
+| Version | 0.40 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -212,7 +212,7 @@ Initial owner navigation groups:
 
 | Group | Destinations |
 | --- | --- |
-| Sell | New bill, Held bills, Returns & exchanges, Offers (owner: sales, combos, price lists) |
+| Sell | New bill, Held bills, Returns & exchanges, Dues (owner: who owes, and their reminders), Offers (owner: sales, combos, price lists) |
 | Stock | Products, Add stock, Stock movements |
 | Relationships | Customers, Vendors |
 | Money | Money received, Money to pay, Expenses |
@@ -240,7 +240,10 @@ Rules:
   is a lighter indigo band with a bright mark (`nav-active`, `nav-accent`). High
   contrast keeps a white rail with black words.
 - On short windows, More sections reveals the remaining destinations. Keyboard
-  focus scrolls the destination into view. Backup and Settings stay pinned.
+  focus scrolls the destination into view. Backup and Settings stay pinned. The rail stops
+  on a whole destination, never half of one.
+- A number beside a destination counts what is to be done there today: on Dues, the
+  customers due a reminder.
 
 ### 4.2 Persistent context
 
@@ -267,7 +270,8 @@ at once; a role that makes no bills opens on Home. A warning that stops billing
 - No takings, dues, or other money totals: the screen faces the counter, where
   customers can read it. Today's sales, cash, and UPI are on Money; what
   customers and vendors owe, on their own pages. A worklist item names no shop
-  total; its button opens the figure.
+  total; its button opens the figure. Dues to remind (Dues) and the other reminders
+  (Customers → Reminders today) are two items, each with its own number and button.
 - Exceptions such as failed backup, negative stock, unpaid dues, or purchase
   drafts form one prioritized worklist.
 - Charts appear only when a trend changes a decision.
@@ -319,6 +323,26 @@ customer dues, or vendor claims.
 - List and selected detail retain stable proportions.
 - Selection never looks like navigation to an unrelated page.
 - At narrow widths, detail becomes a full page with clear Back behavior.
+- **Dues** (owner) is who owes. The total still to come and the number of customers are
+  under the title, the same figures as on the phone (§18.23) and Customers. The list has
+  the longest unpaid first: name, "Reminded 12 Dec", amount, and days, in the warning
+  colour once they have waited as long as the owner allows. Nobody leaves it until they
+  have paid. Stitching money is not in it.
+- The customer chosen shows what is left to pay, Collect money for all of it, each unpaid
+  bill ("₹500 of ₹2,000"; a row opens the bill window, with its own Collect), old dues,
+  and the message, which can be changed before Send on WhatsApp. Then Sent or Called with
+  a note. Without a mobile, or for someone who asked for no messages, only Called. It says
+  "Already reminded today" before another goes out.
+- The first in the list is chosen when Dues opens. ↓ and ↑ go along the list from the search;
+  Enter goes to WhatsApp, then the note, then Sent. A search that leaves out the one chosen
+  chooses the first found, or nobody, so a reminder never goes to someone not on the list;
+  while a note or message is being typed, or WhatsApp was opened, they stay. What is being
+  typed stays when the phone records a reminder meanwhile; a message is written again only
+  when what they owe has changed. The one chosen has a bar at its left edge as well as the
+  tint, and is in view when Dues is opened again. After Sent, Called, or Collect money the
+  keyboard is back in the search.
+- Customers → Reminders today has the rest: stitching, birthdays, anniversaries, and
+  offers. Both open the same Messages and days.
 
 ### 5.5 Object page
 
@@ -446,6 +470,8 @@ Behavior:
 - A bill opened for editing with money left has Part paid ticked and Paid now empty. If
   its printed QR was never paid, UPI is chosen and the banner says to take the old bill
   back, with the amount its QR asks for.
+  If that QR is paid, or the bill's customer is changed, while it is being edited, the
+  edit follows, so finishing never counts that money twice.
 - Show F4 beside the customer field. When search results appear, show the keys
   to select, add and clear where the window has room.
 - Who the bill is for leads the bill workspace (decided 2026-12-01: the owner's
@@ -1371,7 +1397,7 @@ belongs to the tailoring business and is not here.
 
 A customer's page has what is left on each unpaid bill, "of ₹2,000" when part of it is paid,
 and old dues. A bill opens its receipt. The page ends with one green WhatsApp button, which
-opens the customer's chat with the reminder typed in, in the same words the PC uses; the
+opens the customer's chat with the reminder typed in, in the same words as Dues on the PC (§5.4); the
 owner presses send there. The words name a bill only when all the money is on that one. A
 customer who asked for no messages shows "Call only" and one without a mobile "No mobile
 number", with no button. Someone reminded today is asked about first ("Reminded today",
@@ -1386,6 +1412,7 @@ once a day for each customer.
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-26 | 0.40 | Dues on the computer too, from the user ("dues are not only for the phone, it should be on the computer app also"): a page of its own after Returns & exchanges, with who owes, their bills, Collect, and the reminder (§5.4). It takes the place of the Owe money filter and the Owes money list on Customers, and dues leave Reminders today (§4.1, §4.3). |
 | 2026-12-25 | 0.39 | Dues on the phone, from the user ("track how much is left to come from a customer, which customer … always there in the mobile one", with a WhatsApp message straight to them): a fourth place along the bottom (§18.12), who owes with the longest unpaid first, each unpaid bill, and a reminder on WhatsApp that is recorded only when the owner says it went (§18.23). |
 | 2026-12-25 | 0.38 | Whose it is, and what was ordered, from the user (a bill or an order in the wrong name could not be put right): Change customer beside the name on bills and stitching orders, one window for both; Edit order in the booking form until it is handed over, then its measurements and notes only (§5.5). |
 | 2026-12-25 | 0.37 | Price tags, from the user (they came out faint): a Darkness choice in Settings → Printers, tried by the test sticker before it is saved, heavier small words on tags, and no second print by itself of anything that may be partly on paper (§6.3). |

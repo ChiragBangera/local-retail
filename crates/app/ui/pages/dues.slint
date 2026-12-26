@@ -1,0 +1,244 @@
+// Dues (owner): the money still to come from customers, who has waited longest, and a reminder
+// to send them (UI foundation §5.4). Shop bills and old dues; stitching money is not in it.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Button, Field, Banner, Muted, Icons, Icon, Divider, Panel, DialogBody, PageTitle, Td, TextArea, EmptyState, RowButton, Nav } from "../components.slint";
+import { ListRow } from "../state.slint";
+import { People, BillWindow, LeftFigure } from "people.slint";
+import { Crm } from "crm.slint";
+
+export global Dues {
+    in property <string> total;
+    in-out property <string> search;
+    // Everyone who owes, or those found: name, "Reminded 12 Dec", amount, days (kind "late"
+    // once they have waited as long as the owner allows).
+    in property <[ListRow]> rows;
+    in property <bool> nobody;
+    // The customer on the right (0 for none), and their place in the list (-1 when the search
+    // leaves them out).
+    in property <int> chosen;
+    in property <int> at: -1;
+    in property <string> name;
+    in property <string> phone;
+    in property <string> amount;
+    in property <string> days;
+    in property <bool> late;
+    // What they owe for: a bill's number, or old dues (id 0), its day, and what is left of it.
+    in property <[ListRow]> bills;
+    in property <bool> can-message;
+    in property <string> why-not;
+    in property <bool> today;
+    in property <bool> opened;
+    in-out property <string> message;
+    in-out property <string> note;
+    callback searched();
+    callback choose(int);
+    callback step(int);
+    // Enter in the search or on the list: on to the customer.
+    callback enter();
+    callback whatsapp();
+    callback sent();
+    callback called();
+    callback customer();
+    callback print();
+    callback csv();
+}
+
+component DuesList inherits VerticalLayout {
+    spacing: Theme.s3;
+    Field {
+        a11y-label: "Search who owes";
+        nav-name: "dues-search";
+        placeholder: "Name or mobile";
+        text <=> Dues.search;
+        proper: false;
+        enter-stays: true;
+        edited => { Dues.searched(); }
+        accepted => { Dues.enter(); }
+        // The arrows work from the start.
+        init => { self.focus-input(); }
+        key(e) => {
+            if (e.text == Key.DownArrow) { Dues.step(1); return accept; }
+            if (e.text == Key.UpArrow) { Dues.step(-1); return accept; }
+            return reject;
+        }
+    }
+    Panel {
+        vertical-stretch: 1;
+        if Dues.rows.length == 0: EmptyState {
+            icon: Dues.nobody ? Icons.circle-check : Icons.users;
+            title: Dues.nobody ? "Nobody owes you" : "Nobody found";
+            text: Dues.nobody ? "A bill with money left to pay shows here." : "Try a part of the name, or the mobile number.";
+        }
+        // The arrows move the choice; a row that is clicked gives them the keyboard.
+        if Dues.rows.length > 0: keys := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: !Nav.entering;
+            accessible-role: list;
+            accessible-label: "Who owes";
+            key-pressed(e) => {
+                if (e.text == Key.DownArrow) { Dues.step(1); return accept; }
+                if (e.text == Key.UpArrow) { Dues.step(-1); return accept; }
+                if (e.text == Key.Return && !e.repeat) { Dues.enter(); return accept; }
+                return reject;
+            }
+            // Only the rows on screen are made: a shop can have thousands who owe.
+            ListView {
+                // Inside the panel's outline.
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                property <length> row-h: 60px * Theme.scale;
+                property <int> at: Dues.at;
+                function show-chosen() {
+                    if (self.at >= 0) {
+                        self.content-y = max(min(self.content-y, -self.at * self.row-h), -(self.at + 1) * self.row-h + self.visible-height);
+                    }
+                }
+                changed at => { self.show-chosen(); }
+                // Back on the page, the one chosen may be far down.
+                init => { self.show-chosen(); }
+                for r in Dues.rows: Rectangle {
+                    height: 60px * Theme.scale;
+                    background: r.id == Dues.chosen ? Theme.accent-soft : transparent;
+                    RowButton {
+                        width: parent.width;
+                        height: parent.height;
+                        label: r.title + ", " + r.a + (r.kind == "late" ? ", late" : "") + ", " + r.c + (r.sub != "" ? ", " + r.sub : "");
+                        clicked => { Dues.choose(r.id); keys.focus(); }
+                    }
+                    // Not by colour alone: high contrast has no tint.
+                    if r.id == Dues.chosen: Rectangle { x: 0px; width: 3px; background: Theme.accent; }
+                    HorizontalLayout {
+                        padding-left: Theme.s4;
+                        padding-right: Theme.s4;
+                        spacing: Theme.s3;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Td { text: r.title; font-weight: 600; overflow: elide; }
+                            if r.sub != "": Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Td { text: r.c; font-weight: 600; horizontal-alignment: right; color: r.kind == "late" ? Theme.warning : Theme.text-primary; }
+                            Text { text: r.a; font-size: Theme.fs-small; font-weight: r.kind == "late" ? 600 : 400; horizontal-alignment: right; color: r.kind == "late" ? Theme.warning : Theme.text-secondary; }
+                        }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                }
+            }
+            Rectangle { border-width: keys.has-focus ? 2px : 0px; border-color: Theme.focus; }
+        }
+    }
+}
+
+component DuesCustomer inherits VerticalLayout {
+    padding: Theme.s4;
+    spacing: Theme.s3;
+    DialogBody {
+        pad: Theme.s4;
+        gap: Theme.s3;
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.s2;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text { text: Dues.name; font-size: Theme.fs-section; font-weight: 600; color: Theme.text-primary; overflow: elide; }
+                if Dues.phone != "": Text { text: Dues.phone; font-size: Theme.fs-small; color: Theme.text-secondary; }
+            }
+            VerticalLayout { alignment: center; Button { text: "Customer"; kind: "subtle"; clicked => { Dues.customer(); } } }
+        }
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.s3;
+            LeftFigure { horizontal-stretch: 1; word: "Left to pay · " + Dues.days; value: Dues.amount; kind: Dues.late ? "warning" : ""; }
+            VerticalLayout { alignment: center; Button { text: "Collect money"; has-icon: true; icon: Icons.banknote; clicked => { People.collect(Dues.chosen); } } }
+        }
+        Panel {
+            // Three and a half rows at most, so it is plain that there are more.
+            height: min(Dues.bills.length, 3.5) * 44px * Theme.scale + 2px;
+            ListView {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                for b in Dues.bills: Rectangle {
+                    height: 44px * Theme.scale;
+                    if b.id > 0: RowButton {
+                        width: parent.width;
+                        height: parent.height;
+                        label: "Bill " + b.title + ", " + b.sub + ", " + b.c + " left " + b.a + ". Open the bill";
+                        clicked => { People.open-bill(b.id); }
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.s3;
+                        padding-right: Theme.s3;
+                        spacing: Theme.s2;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Td { text: b.title; font-weight: 600; overflow: elide; }
+                            Text { text: b.sub; font-size: Theme.fs-small; color: Theme.text-secondary; }
+                        }
+                        Td { text: b.c; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                        if b.a != "": Text { text: b.a; font-size: Theme.fs-small; color: Theme.text-secondary; vertical-alignment: center; }
+                        VerticalLayout { width: 16px; alignment: center; if b.id > 0: Icon { source: Icons.chevron-right; width: 16px; height: 16px; colorize: Theme.text-muted; } }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                }
+            }
+        }
+        if Dues.can-message: TextArea { label: "Message"; text <=> Dues.message; vertical-stretch: 1; min-height: 124px * Theme.scale; }
+        if !Dues.can-message: Banner { kind: "info"; text: Dues.why-not; }
+        if !Dues.can-message: Rectangle { vertical-stretch: 100; }
+    }
+    if Dues.today: Banner { kind: "warning"; text: "Already reminded today."; }
+    if Dues.can-message: Button {
+        nav-name: "dues-whatsapp";
+        text: Dues.opened ? "Open WhatsApp again" : "Send on WhatsApp";
+        kind: Dues.opened || Dues.today ? "secondary" : "primary";
+        has-icon: true;
+        icon: Icons.message;
+        clicked => { Dues.whatsapp(); }
+    }
+    if Dues.opened: Muted { text: "Press send in WhatsApp, then Sent here."; }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        Field { nav-name: "dues-note"; a11y-label: "Note"; placeholder: "Note (optional)"; text <=> Dues.note; horizontal-stretch: 1; }
+        if Dues.can-message: Button { text: "Sent"; enter-stop: true; kind: Dues.opened ? "primary" : "secondary"; has-icon: true; icon: Icons.check; clicked => { Dues.sent(); } }
+        Button { text: "Called"; enter-stop: !Dues.can-message; clicked => { Dues.called(); } }
+    }
+}
+
+export component DuesPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s2;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PageTitle { text: "Dues"; }
+                Muted { text: Dues.total; }
+            }
+            VerticalLayout { alignment: center; Button { text: "Messages and days…"; kind: "subtle"; clicked => { Crm.msg-kind = 0; Crm.open-messages(); } } }
+            VerticalLayout { alignment: center; Button { text: "Print list"; has-icon: true; icon: Icons.printer; enabled: Dues.rows.length > 0; clicked => { Dues.print(); } } }
+            VerticalLayout { alignment: center; Button { text: "Spreadsheet (CSV)"; has-icon: true; icon: Icons.file; enabled: Dues.rows.length > 0; clicked => { Dues.csv(); } } }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Theme.s4;
+            DuesList { horizontal-stretch: 1; }
+            Panel {
+                width: 440px * Theme.scale;
+                if Dues.chosen == 0 && !Dues.nobody: EmptyState { icon: Icons.hand-coins; title: "Choose a customer"; text: "Their bills and a reminder show here."; }
+                if Dues.chosen != 0: DuesCustomer { }
+            }
+        }
+    }
+    BillWindow { }
+}

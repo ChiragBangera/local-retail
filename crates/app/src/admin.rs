@@ -2675,9 +2675,10 @@ pub fn build_report(store: &Store, spec: &ReportSpec) -> ReportView {
             let over_limit = |id: i64, owes: Paise| (!vendors && spec.as_of == today()).then(|| store.customer_credit_limit(id).ok()).flatten().and_then(|l| l.applies()).filter(|l| owes > *l);
             let over = rows.iter().filter(|r| over_limit(r.party_id, r.total).is_some()).count() as i64;
             let over_text = if over > 0 { format!(" {} more than the most they may owe.", fmt::plural(over, "customer owes", "customers owe")) } else { String::new() };
+            let rule = if vendors { "payments are set against the oldest bills" } else { "money collected on a bill pays that bill, other payments the oldest" };
             v.set_summary(
                 format!(
-                    "{who} {at}: {} in all. Up to 30 days old {}, 31–60 days {}, 61–90 days {}, over 90 days {}. Oldest first; payments are set against the oldest bills.{over_text}",
+                    "{who} {at}: {} in all. Up to 30 days old {}, 31–60 days {}, 61–90 days {}, over 90 days {}. Oldest first; {rule}.{over_text}",
                     total.format_inr(),
                     sums[0].format_inr(),
                     sums[1].format_inr(),

@@ -176,11 +176,15 @@ fn enable_owner(c: &Shared, session: &Session) {
     shop.on_today(move |key| phone.read_snapshot(&path, |s| today::read_phone(s, &phone, key.as_deref())).ok());
 }
 
-/// The owner sent this customer a dues reminder from the phone. An open Reminders page is left
-/// as it is: filling it again would clear a note being typed, and the store keeps one
-/// message a day whoever says Sent.
+/// The owner sent this customer a dues reminder from the phone. An open Dues page says so, and
+/// keeps a message or note being typed; the store keeps one message a day whoever says Sent.
 pub(crate) fn reminded(c: &Shared, phone: &retail_store::phones::PairedPhone, key: &str) -> bool {
-    c.store.borrow_mut().phone_reminded(phone, books::id_of(key)).is_ok()
+    let saved = c.store.borrow_mut().phone_reminded(phone, books::id_of(key)).is_ok();
+    if saved {
+        crate::home::refresh_badges(c);
+        crate::dues::refresh_if_open(c);
+    }
+    saved
 }
 
 fn start(c: &Shared, demo: bool, saved: Option<(i64, CounterKeys)>, latest: LiveBill) {

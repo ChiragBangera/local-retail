@@ -224,7 +224,6 @@ export global People {
     callback edit-bill();
 
     // Customers
-    in-out property <int> cust-filter: 0;
     in-out property <string> cust-search;
     in property <[ListRow]> customers;
     in property <string> dues-total;
@@ -615,53 +614,8 @@ component CompareDialog inherits Dialog {
     }
 }
 
-export component BillsPage inherits Rectangle {
-    background: Theme.canvas;
-    VerticalLayout {
-        padding: Theme.s6;
-        spacing: Theme.s4;
-        HorizontalLayout {
-            spacing: Theme.s3;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                PageTitle { text: "Bills"; }
-                Muted { text: People.bills-total; }
-            }
-            Button { text: "New bill"; shortcut: "F2"; kind: "primary"; has-icon: true; icon: Icons.receipt; clicked => { App.navigate("bill"); } }
-        }
-        HorizontalLayout {
-            spacing: Theme.s3;
-            if !App.is-employee: Segmented { options: People.has-old ? ["Today", "Last 7 days", "This month", "All", "Old program"] : ["Today", "Last 7 days", "This month", "All"]; current <=> People.bill-range; changed => { People.bills-changed(); } }
-            Rectangle { horizontal-stretch: 1; }
-            Field { placeholder: People.bill-range == 4 ? "Bill number, day, item or customer" : "Bill number, customer or mobile"; text <=> People.bill-search; proper: false; enter-stays: true; width: App.is-employee ? 420px : 320px; edited => { People.bills-changed(); } }
-        }
-        ListTable {
-            vertical-stretch: 1;
-            rows: People.bills;
-            // A row opens the bill to see it (the user, 2026-11-26).
-            drill: true;
-            h-title: "Bill";
-            h-a: "Items";
-            h-b: People.bill-range == 4 ? "Discount" : "Left to pay";
-            h-c: "Total";
-            h-tag: People.bill-range == 4 ? "Status" : "Paid by";
-            // Room for the customer and the date.
-            a-width: 70px;
-            tag-width: People.bill-range == 4 ? 170px : 130px;
-            // Old bills are not in this app's books and do not print again.
-            action: People.bill-range == 4 ? "" : "Receipt";
-            action2: People.bill-range == 4 ? "" : "A4 / PDF";
-            empty-icon: Icons.file;
-            empty-title: People.bill-range == 4 ? "No old bill like that" : "No bills in this period";
-            empty-text: People.bill-range == 4 ? "Type a bill number (102 finds 000102), a day (12-04-2025), a year (2025-26), an item, or a customer's name." : "Finished bills appear here. You can print them again at any time.";
-            open(id) => { People.open-bill(id); }
-            act(id) => { People.reprint(id, "thermal"); }
-            act2(id) => { People.reprint(id, "pdf"); }
-        }
-    }
-
-    if OldRecordsUi.ob-open: OldBillDialog { }
-
+// A bill opened to see it, to collect what is left, or to change or cancel it: on Bills and Dues.
+export component BillWindow inherits Rectangle {
     if People.bd-open && !People.bd-confirm && !People.bd-na-open: Dialog {
         title: "Bill " + People.bd-number;
         dialog-width: 880px;
@@ -873,6 +827,56 @@ export component BillsPage inherits Rectangle {
     }
 }
 
+export component BillsPage inherits Rectangle {
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: Theme.s6;
+        spacing: Theme.s4;
+        HorizontalLayout {
+            spacing: Theme.s3;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PageTitle { text: "Bills"; }
+                Muted { text: People.bills-total; }
+            }
+            Button { text: "New bill"; shortcut: "F2"; kind: "primary"; has-icon: true; icon: Icons.receipt; clicked => { App.navigate("bill"); } }
+        }
+        HorizontalLayout {
+            spacing: Theme.s3;
+            if !App.is-employee: Segmented { options: People.has-old ? ["Today", "Last 7 days", "This month", "All", "Old program"] : ["Today", "Last 7 days", "This month", "All"]; current <=> People.bill-range; changed => { People.bills-changed(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Field { placeholder: People.bill-range == 4 ? "Bill number, day, item or customer" : "Bill number, customer or mobile"; text <=> People.bill-search; proper: false; enter-stays: true; width: App.is-employee ? 420px : 320px; edited => { People.bills-changed(); } }
+        }
+        ListTable {
+            vertical-stretch: 1;
+            rows: People.bills;
+            // A row opens the bill to see it (the user, 2026-11-26).
+            drill: true;
+            h-title: "Bill";
+            h-a: "Items";
+            h-b: People.bill-range == 4 ? "Discount" : "Left to pay";
+            h-c: "Total";
+            h-tag: People.bill-range == 4 ? "Status" : "Paid by";
+            // Room for the customer and the date.
+            a-width: 70px;
+            tag-width: People.bill-range == 4 ? 170px : 130px;
+            // Old bills are not in this app's books and do not print again.
+            action: People.bill-range == 4 ? "" : "Receipt";
+            action2: People.bill-range == 4 ? "" : "A4 / PDF";
+            empty-icon: Icons.file;
+            empty-title: People.bill-range == 4 ? "No old bill like that" : "No bills in this period";
+            empty-text: People.bill-range == 4 ? "Type a bill number (102 finds 000102), a day (12-04-2025), a year (2025-26), an item, or a customer's name." : "Finished bills appear here. You can print them again at any time.";
+            open(id) => { People.open-bill(id); }
+            act(id) => { People.reprint(id, "thermal"); }
+            act2(id) => { People.reprint(id, "pdf"); }
+        }
+    }
+
+    if OldRecordsUi.ob-open: OldBillDialog { }
+
+    BillWindow { }
+}
+
 // Checking a customers or vendors spreadsheet, then importing it.
 component PartyImportDialog inherits Dialog {
     title: People.pi-title;
@@ -916,7 +920,6 @@ export component CustomersPage inherits Rectangle {
         if Crm.tab == 2 && App.is-owner: ListsTab { vertical-stretch: 1; }
         if Crm.tab == 0: HorizontalLayout {
             spacing: Theme.s3;
-            Segmented { options: ["Everyone", "Owe money"]; current <=> People.cust-filter; changed => { People.customers-changed(); } }
             Rectangle { horizontal-stretch: 1; }
             Field { placeholder: "Name or mobile"; nav-name: "cust-search"; text <=> People.cust-search; proper: false; enter-stays: true; width: 320px; edited => { People.customers-changed(); } }
         }

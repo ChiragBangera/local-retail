@@ -57,6 +57,12 @@ pub fn plural(n: i64, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
+/// `12 Dec` this year, `12 Dec 2025` before it.
+pub fn short_day(d: time::Date) -> String {
+    let full = retail_store::clock::display_date(d);
+    if d.year() == retail_store::clock::today().year() { full.rsplit_once(' ').map(|(day, _)| day.to_string()).unwrap_or(full) } else { full }
+}
+
 /// `2026-04-05` -> `05 Apr 2026`.
 pub fn date_text(iso: &str) -> String {
     retail_store::clock::parse_date(iso).map(retail_store::clock::display_date).unwrap_or_else(|_| iso.to_string())

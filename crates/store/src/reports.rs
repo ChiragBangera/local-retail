@@ -292,7 +292,7 @@ pub struct BookLine {
 }
 
 /// Dues of one customer or vendor split by how old the unpaid bills are (PRD §19.2).
-/// Payments are set against the oldest bills first.
+/// A customer's payment on one bill pays that bill; other payments pay the oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgeingRow {
     pub party_id: i64,

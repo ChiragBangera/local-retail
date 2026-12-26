@@ -135,14 +135,14 @@ export component RemindersTab inherits HorizontalLayout {
         HorizontalLayout {
             spacing: Theme.s3;
             Muted { text: Crm.rm-summary; horizontal-stretch: 1; vertical-alignment: center; }
-            if App.is-owner: Button { text: "Messages and days…"; kind: "subtle"; clicked => { Crm.open-messages(); } }
+            if App.is-owner: Button { text: "Messages and days…"; kind: "subtle"; clicked => { Crm.msg-kind = 1; Crm.open-messages(); } }
         }
         Panel {
             vertical-stretch: 1;
             if Crm.reminders.length == 0: EmptyState {
                 icon: Icons.circle-check;
                 title: "No reminders today";
-                text: "Dues, stitching ready to collect, and trials or deliveries tomorrow show here on their day.";
+                text: "Stitching ready to collect, and trials or deliveries tomorrow, show here on their day.";
             }
             // Only the rows on screen are made (2026-11-28): a day can remind of hundreds of
             // customers, such as everyone on an offer list.
@@ -154,7 +154,7 @@ export component RemindersTab inherits HorizontalLayout {
                     if r.id >= 0: RowButton {
                         width: parent.width;
                         height: parent.height;
-                        label: r.title + ". " + r.sub + (r.c != "" ? ", " + r.c : "") + (r.tag != "" ? ", " + r.tag : "");
+                        label: r.title + ". " + r.sub + (r.tag != "" ? ", " + r.tag : "");
                         clicked => { Crm.rm-open(r.id); }
                     }
                     HorizontalLayout {
@@ -168,7 +168,6 @@ export component RemindersTab inherits HorizontalLayout {
                             if r.sub != "": Text { text: r.sub; font-size: Theme.fs-small; color: Theme.text-secondary; overflow: elide; }
                         }
                         if r.tag != "": VerticalLayout { alignment: center; Pill { text: r.tag; kind: "warning"; } }
-                        if r.c != "": Td { text: r.c; horizontal-alignment: right; vertical-alignment: center; }
                     }
                     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
                 }
@@ -203,7 +202,7 @@ export component RemindersTab inherits HorizontalLayout {
                 clicked => { Crm.rm-whatsapp(); }
             }
             if Crm.rm-opened: Muted { text: "Check the message in WhatsApp and press send there, then press Sent here. The app cannot see whether WhatsApp delivered it."; }
-            Field { label: "Note (optional)"; placeholder: "e.g. Will pay Saturday"; text <=> Crm.rm-note; }
+            Field { label: "Note (optional)"; placeholder: "e.g. Coming on Saturday"; text <=> Crm.rm-note; }
             HorizontalLayout {
                 spacing: Theme.s2;
                 if Crm.rm-can-message: Button { text: "Sent"; kind: Crm.rm-opened ? "primary" : "secondary"; horizontal-stretch: 1; has-icon: true; icon: Icons.check; clicked => { Crm.rm-sent(); } }
@@ -224,13 +223,13 @@ export component ListsTab inherits VerticalLayout {
         Select {
             a11y-label: "List";
             width: 250px * Theme.scale;
-            options: ["Owes money", "Stitching to collect", "Not visited in 6 months", "Top customers this year", "Birthdays this week", "New customers this month", "Bought from…"];
+            options: ["Stitching to collect", "Not visited in 6 months", "Top customers this year", "Birthdays this week", "New customers this month", "Bought from…"];
             current-index <=> Crm.ls-kind;
             selected => { Crm.ls-changed(); }
         }
-        if Crm.ls-kind == 6: Segmented { options: ["Item", "Brand"]; current <=> Crm.ls-detail; changed => { Crm.ls-detail-changed(); } }
-        if Crm.ls-kind == 6: Select { a11y-label: "Which one"; width: 210px * Theme.scale; options: Crm.ls-values; current-index <=> Crm.ls-value; selected => { Crm.ls-changed(); } }
-        if Crm.ls-kind == 6: Select { a11y-label: "When"; width: 170px * Theme.scale; options: ["Last 3 months", "Last 6 months", "Last 12 months"]; current-index <=> Crm.ls-months; selected => { Crm.ls-changed(); } }
+        if Crm.ls-kind == 5: Segmented { options: ["Item", "Brand"]; current <=> Crm.ls-detail; changed => { Crm.ls-detail-changed(); } }
+        if Crm.ls-kind == 5: Select { a11y-label: "Which one"; width: 210px * Theme.scale; options: Crm.ls-values; current-index <=> Crm.ls-value; selected => { Crm.ls-changed(); } }
+        if Crm.ls-kind == 5: Select { a11y-label: "When"; width: 170px * Theme.scale; options: ["Last 3 months", "Last 6 months", "Last 12 months"]; current-index <=> Crm.ls-months; selected => { Crm.ls-changed(); } }
         Rectangle { horizontal-stretch: 1; }
     }
     HorizontalLayout {

@@ -16,6 +16,9 @@ pub fn apply_user(ctx: &Shared) {
         // employee's reads no reports or books (Users and Access PRD §5.2).
         ctx.store.borrow_mut().set_read_only(u.is_accountant());
         ctx.store.borrow_mut().set_counter_only(!u.is_owner() && !u.is_accountant());
+        if !u.is_owner() {
+            crate::dues::clear(ctx);
+        }
     }
     crate::access::apply(ctx);
 }
@@ -167,6 +170,7 @@ pub fn refresh_badges(ctx: &Shared) {
     let (tailoring, drafts) = ctx.store.borrow().attention_counts().unwrap_or_default();
     app.set_tailoring_attention(tailoring as i32);
     app.set_drafts_attention(drafts as i32);
+    app.set_dues_attention(crate::dues::to_remind(ctx) as i32);
     app.set_backup_attention(backup_state(ctx).1);
 }
 
@@ -210,12 +214,23 @@ fn refresh(ctx: &Shared) {
             target: "upi-waiting".into(),
         });
     }
+    // Money left to pay has its own page (UI/UX foundation §5.4): how many to ask, not how much.
+    let dues = crate::dues::to_remind(ctx);
+    if dues > 0 {
+        work.push(WorkItem {
+            kind: "info".into(),
+            title: format!("Dues to remind today: {dues}").into(),
+            detail: "Customers with money left to pay, to ask on WhatsApp or by phone.".into(),
+            action: "Open dues".into(),
+            target: "dues".into(),
+        });
+    }
     let reminders = crate::crm::reminder_count(ctx);
     if reminders > 0 {
         work.push(WorkItem {
             kind: "info".into(),
             title: format!("Reminders today: {reminders}").into(),
-            detail: "Dues and stitching to remind, ready to send from the shop's WhatsApp or by phone.".into(),
+            detail: "Stitching, wishes, and offers, ready to send from the shop's WhatsApp or by phone.".into(),
             action: "Open reminders".into(),
             target: "reminders".into(),
         });

@@ -80,7 +80,7 @@ fn tailoring_keeps_its_own_book() {
     assert!(s.gst_summary(today(), today()).unwrap().is_empty());
     assert!(s.hsn_summary(today(), today()).unwrap().is_empty());
     assert!(s.documents_issued(today(), today()).unwrap().is_empty());
-    assert!(s.customers("", true).unwrap().is_empty(), "no shop dues");
+    assert!(s.customers_owing().unwrap().is_empty(), "no shop dues");
     assert_eq!(s.account_balance(acct::CASH).unwrap(), Paise::ZERO, "the shop drawer never expects stitching cash");
     // The UPI landed in the shop's account: held there for tailoring, one line in each book.
     assert_eq!(s.account_balance(acct::HELD_FOR_TAILORING).unwrap(), rs(-200));

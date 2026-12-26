@@ -58,6 +58,10 @@ pub(crate) fn paid_words(b: &retail_store::sales::InvoiceSummary) -> String {
 
 pub(crate) fn refresh_bills(ctx: &Shared) {
     let ui = ctx.ui();
+    // A bill opened from Dues: that list changes with it, and Bills is filled when it opens.
+    if ui.global::<crate::App>().get_page() == "dues" {
+        return crate::dues::refresh(ctx);
+    }
     let p = ui.global::<People>();
     // Old program's bills are offered only once the old records are in.
     let has_old = ctx.store.borrow().has_old_records().unwrap_or(false);
@@ -244,7 +248,8 @@ fn show_bill_picture(ctx: &Shared) {
 }
 
 fn open_bill(ctx: &Shared, id: i64) {
-    if ctx.ui().global::<People>().get_bill_range() == 4 {
+    // Bills showing the old program's; everywhere else a bill is this app's.
+    if ctx.ui().global::<People>().get_bill_range() == 4 && ctx.ui().global::<crate::App>().get_page() != "dues" {
         return crate::old_records::open_bill(ctx, id);
     }
     let store = ctx.store.borrow();
@@ -416,8 +421,11 @@ fn cancel_bill(ctx: &Shared, owner: retail_store::setup::User, reason: String, r
 
 fn refresh_customers(ctx: &Shared) {
     let ui = ctx.ui();
+    if ui.global::<crate::App>().get_page() == "dues" {
+        return crate::dues::refresh(ctx);
+    }
     let p = ui.global::<People>();
-    let list = ctx.store.borrow().customers(&p.get_cust_search(), p.get_cust_filter() == 1).unwrap_or_default();
+    let list = ctx.store.borrow().customers(&p.get_cust_search()).unwrap_or_default();
     let dues = ctx.store.borrow().account_balance(retail_domain::accounting::acct::RECEIVABLES).unwrap_or_default();
     p.set_dues_total(format!("Customers owe you {} in total", dues.format_inr()).into());
     p.set_customers(fmt::model(
@@ -918,6 +926,9 @@ pub fn wire(ctx: &Shared) {
         match t.get() {
             CollectFor::Account(id) => {
                 refresh_customers(&c);
+                if page == "dues" {
+                    crate::dues::to_list(&c);
+                }
                 if page == "customer-detail" {
                     open_customer(&c, id);
                 }
@@ -931,6 +942,7 @@ pub fn wire(ctx: &Shared) {
                 refresh_bills(&c);
             }
         }
+        crate::home::refresh_badges(&c);
         c.toast(format!("Received {}", amount.format_inr()), "success");
     });
 

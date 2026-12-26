@@ -565,7 +565,6 @@ mod tests {
 /// The ready-made customer lists (Customers PRD §7), in the order the screen offers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListKind {
-    Owes,
     ToCollect,
     NotVisited,
     Top,
@@ -575,11 +574,10 @@ pub enum ListKind {
 }
 
 impl ListKind {
-    pub const ALL: [ListKind; 7] = [ListKind::Owes, ListKind::ToCollect, ListKind::NotVisited, ListKind::Top, ListKind::Birthdays, ListKind::New, ListKind::BoughtFrom];
+    pub const ALL: [ListKind; 6] = [ListKind::ToCollect, ListKind::NotVisited, ListKind::Top, ListKind::Birthdays, ListKind::New, ListKind::BoughtFrom];
 
     pub fn title(self) -> &'static str {
         match self {
-            ListKind::Owes => "Owes money",
             ListKind::ToCollect => "Stitching to collect",
             ListKind::NotVisited => "Not visited in 6 months",
             ListKind::Top => "Top customers this year",
@@ -590,7 +588,7 @@ impl ListKind {
     }
 
     pub fn from_index(i: i32) -> ListKind {
-        usize::try_from(i).ok().and_then(|i| Self::ALL.get(i).copied()).unwrap_or(ListKind::Owes)
+        usize::try_from(i).ok().and_then(|i| Self::ALL.get(i).copied()).unwrap_or(ListKind::ToCollect)
     }
 }
 
@@ -647,22 +645,6 @@ impl Store {
             )?)
         };
         match q.kind {
-            ListKind::Owes => {
-                let mut owing = crate::dues::owing(c, crate::dues::Of::Everyone)?;
-                for p in people {
-                    if let Some(unpaid) = owing.remove(&p.id) {
-                        let since = unpaid[0].date.clone();
-                        let owed = Paise(unpaid.iter().map(|u| u.left).sum());
-                        let d = parse_date(&since)?;
-                        out.push((since.clone(), ListedCustomer { detail: match (t - d).whole_days() {
-                            0 => "Owes since today".to_string(),
-                            1 => format!("Owes since {}, 1 day", display_date(d)),
-                            n => format!("Owes since {}, {n} days", display_date(d)),
-                        }, amount: owed, ..p }));
-                    }
-                }
-                out.sort_by(|a, b| a.0.cmp(&b.0));
-            }
             ListKind::ToCollect => {
                 for p in people {
                     let orders: Vec<(String, String, i64)> = c

@@ -308,6 +308,7 @@ fn settle_not_paid(ctx: &Shared, approval: Option<retail_store::setup::User>) {
 
 fn after_settle(ctx: &Shared) {
     refresh_waiting(ctx);
+    crate::bill::edited_elsewhere(ctx, false);
     if slint::Model::row_count(&ctx.ui().global::<Upi>().get_waiting()) == 0 {
         ctx.ui().global::<Upi>().set_waiting_open(false);
     }

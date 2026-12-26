@@ -203,6 +203,7 @@ fn close_windows(ctx: &Shared) {
     let people = ui.global::<crate::People>();
     people.set_vh_open(false);
     people.set_vc_open(false);
+    crate::dues::clear(ctx);
     let u = ui.global::<crate::Upi>();
     for set in [
         crate::Upi::set_bank_open,

@@ -197,6 +197,12 @@ pub fn go(ctx: &Shared, page: &str) {
     if (from == "stock-new" || from == "product-new") && page != "stock-new" && page != "product-new" {
         crate::stock::leaving(ctx);
     }
+    // A bill opened on Dues stays there: Bills has the same window, and opens without it.
+    if from != page && (from == "dues" || page == "dues") {
+        let people = ui.global::<crate::People>();
+        people.set_bd_open(false);
+        people.set_bd_na_open(false);
+    }
     ui.global::<App>().set_page(page.into());
     crate::timing::opening(page);
     let started = std::time::Instant::now();
@@ -282,7 +288,7 @@ pub fn wire(ctx: &Shared) {
             c.toast("Stitching orders are not switched on for you. Ask the owner", "danger");
             return;
         }
-        let needs_owner = matches!(page.as_str(), "own-use" | "stock-count" | "settings" | "reorder");
+        let needs_owner = matches!(page.as_str(), "own-use" | "stock-count" | "settings" | "reorder" | "dues");
         if needs_owner && !c.is_owner() {
             c.toast("Only the owner can open this", "danger");
             return;

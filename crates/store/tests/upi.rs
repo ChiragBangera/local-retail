@@ -198,7 +198,7 @@ fn qr_is_for_exactly_what_is_still_to_pay() {
     let b1 = s.finalize_sale(&owner, &cart(&s, vid, 1, Some(asha.clone())), &checkout(vec![(PaymentMode::Cash, rs(999))], None, Paise::ZERO)).unwrap();
     let b2 = s.finalize_sale(&owner, &cart(&s, vid, 1, Some(asha)), &checkout(vec![(PaymentMode::Cash, rs(1_199))], None, Paise::ZERO)).unwrap();
     assert_eq!((s.bill_still_to_pay(b1.invoice_id).unwrap().for_qr(), s.bill_still_to_pay(b2.invoice_id).unwrap().for_qr()), (rs(500), rs(300)));
-    let cid = s.customers("Asha", false).unwrap()[0].id;
+    let cid = s.customers("Asha").unwrap()[0].id;
     s.receive_due(&owner, cid, PaymentMode::Upi, rs(600), "").unwrap();
     assert_eq!((s.bill_still_to_pay(b1.invoice_id).unwrap().for_qr(), s.bill_still_to_pay(b2.invoice_id).unwrap().for_qr()), (Paise::ZERO, rs(200)));
     // Dues collected by UPI go to the default UPI ID's bank account.
@@ -272,7 +272,7 @@ fn not_paid_settles_by_cash_another_upi_id_or_dues() {
     assert!(matches!(s.upi_not_paid(&cashier, wc, &dues("Meena", "98765", None)), Err(StoreError::Invalid(_))));
     assert!(matches!(s.upi_not_paid(&cashier, wc, &dues("Meena", "9123456780", None)), Err(StoreError::NeedsApproval(_))));
     s.upi_not_paid(&cashier, wc, &dues("Meena", "9123456780", Some(owner.clone()))).unwrap();
-    let meena = s.customers("Meena", false).unwrap();
+    let meena = s.customers("Meena").unwrap();
     assert_eq!((meena.len(), meena[0].dues), (1, rs(1_499)));
     let doc = s.invoice(c.invoice_id).unwrap();
     assert_eq!((doc.customer_name.as_str(), doc.customer_phone.as_str(), doc.due), ("Meena", "9123456780", rs(1_499)));
@@ -281,7 +281,7 @@ fn not_paid_settles_by_cash_another_upi_id_or_dues() {
     // The owner can let cashiers do it themselves.
     s.set_setting(CASHIER_WALKIN_DUES, "1").unwrap();
     s.upi_not_paid(&cashier, wait(&s, d.invoice_id), &dues("Meena", "9123456780", None)).unwrap();
-    assert_eq!(s.customers("Meena", false).unwrap()[0].dues, rs(2_998));
+    assert_eq!(s.customers("Meena").unwrap()[0].dues, rs(2_998));
 
     assert_eq!(bal(&s, acct::UPI_WAITING), Paise::ZERO);
     assert!(s.upi_waiting().unwrap().is_empty());

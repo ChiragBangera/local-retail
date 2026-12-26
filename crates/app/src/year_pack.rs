@@ -301,7 +301,7 @@ fn read_me(store: &Store, y: &Year, listed: &[(String, String)], checks: &[Check
         "Sales, GST, and HSN are after customer returns; cancelled bills are left out. Amounts in profit and loss are before GST.".to_string(),
         format!("Stock is valued at weighted-average cost before GST, from every stock movement up to the end of {}. Vendor bills count on their bill date. Customer returns held for checking are kept apart.", display_date(y.to)),
         "The balance sheet shows profit not yet moved into capital as its own line under the owner's share. The app makes no year-end closing entry; the accountant moves it into capital.".to_string(),
-        format!("Dues by age count bills, old dues, payments, and returns up to the end of {}, with payments set against the oldest bills first.", display_date(y.to)),
+        format!("Dues by age count bills, old dues, payments, and returns up to the end of {}, with money collected on a bill set against that bill, and other payments against the oldest bills first.", display_date(y.to)),
         format!("These are the books as they stand on {}. If an entry for this year is added later (a vendor bill dated in the year, say), save the year-end reports again.", display_date(today())),
     ] {
         line(&format!("- {note}"));

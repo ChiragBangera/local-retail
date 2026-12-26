@@ -21,6 +21,7 @@ mod count;
 mod crm;
 mod ctx;
 mod demo;
+mod dues;
 mod explain;
 mod fmt;
 mod full_count;
@@ -229,6 +230,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     returns::wire(&ctx);
     upi::wire(&ctx);
     crm::wire(&ctx);
+    dues::wire(&ctx);
     reorder::wire(&ctx);
     opening::wire(&ctx);
     campaigns::wire(&ctx);

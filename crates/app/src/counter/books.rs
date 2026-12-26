@@ -135,11 +135,7 @@ fn dues(store: &Store, skip: usize) -> StoreResult<Dues> {
 }
 
 fn due_row(o: &Owing) -> DueRow {
-    let day = |d: time::Date| match today() {
-        now if now == d => "Today".to_string(),
-        now if now.year() == d.year() => display_date(d).rsplit_once(' ').map(|(day, _)| day.to_string()).unwrap_or_default(),
-        _ => display_date(d),
-    };
+    let day = |d: time::Date| if d == today() { "Today".to_string() } else { crate::fmt::short_day(d) };
     DueRow {
         key: o.customer_id.to_string(),
         name: o.name.clone(),

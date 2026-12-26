@@ -759,7 +759,7 @@ fn help_for(spec: &ReportSpec) -> Help {
         ),
         7 => match spec.acct {
             1 | 2 => h(
-                if spec.acct == 2 { "Whom the shop owes, oldest dues first. Payments are set against the oldest bills." } else { "Who owes the shop, oldest dues first. Payments are set against the oldest bills." },
+                if spec.acct == 2 { "Whom the shop owes, oldest dues first. Payments are set against the oldest bills." } else { "Who owes the shop, oldest dues first. Money collected on a bill pays that bill; other payments pay the oldest bills." },
                 &[
                     if spec.acct == 2 { ("Vendor", "Each vendor the shop owes money.") } else { ("Customer", "Each customer who owes money.") },
                     ("Up to 60 days", "Dues from bills up to 60 days old."),

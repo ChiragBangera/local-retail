@@ -1303,7 +1303,7 @@ pub fn wire(ctx: &Shared) -> State {
         }
         let digits = all_digits(t);
         let search = if digits { normalize_phone(t) } else { t.to_string() };
-        let found: Vec<_> = c.store.borrow().customers(&search, false).unwrap_or_default().into_iter().take(6).collect();
+        let found: Vec<_> = c.store.borrow().customers(&search).unwrap_or_default().into_iter().take(6).collect();
         b.set_cust_matches(fmt::model(
             found.iter().map(|x| Suggestion { value: customer_choice(x).into(), note: if x.dues.0 > 0 { format!("owes {}", x.dues.format_inr()).into() } else { "".into() } }).collect(),
         ));
@@ -1612,14 +1612,43 @@ pub fn start_edit(ctx: &Shared, st: &State, invoice_id: i64, owner: retail_store
         let i = id.and_then(|id| st.borrow().upi_ids.iter().position(|x| *x == id));
         b.set_upi_index(i.unwrap_or(0) as i32);
     }
-    if doc.due.0 > 0 {
-        b.set_part_paid(true);
-        // Its QR's amount is asked for again; the rest stays left.
-        b.set_paid_now(if check.waiting.0 > 0 { check.waiting.to_plain() } else { String::new() }.into());
-    }
+    keep_rest_left(&b, doc.due, check.waiting);
     st.borrow_mut().editing = Some(Editing { invoice_id, number: check.number, paid_before: check.paid_before, waiting: check.waiting, owner });
     refresh(ctx, st);
     Ok(held)
+}
+
+/// A bill being edited with money left to pay: its QR's amount is asked for again, and the
+/// rest stays left.
+fn keep_rest_left(b: &Bill, due: Paise, waiting: Paise) {
+    if due.0 > 0 {
+        b.set_part_paid(true);
+        b.set_paid_now(if waiting.0 > 0 { waiting.to_plain() } else { String::new() }.into());
+    }
+}
+
+/// The bill being edited changed elsewhere: its QR was paid or given up, or its customer
+/// changed (`moved`). The edit goes on from what the bill is now, or finishing it would count
+/// that money twice, or give the bill back to the customer it had.
+pub fn edited_elsewhere(ctx: &Shared, moved: bool) {
+    let Some(st) = ctx.bill_state.borrow().clone() else { return };
+    let Some(e) = st.borrow().editing.clone() else { return };
+    let (check, cart, doc) = {
+        let store = ctx.store.borrow();
+        let (Ok(check), Ok(cart), Ok(doc)) = (store.edit_check(e.invoice_id), store.cart_for_edit(e.invoice_id), store.invoice(e.invoice_id)) else { return };
+        (check, cart, doc)
+    };
+    {
+        let mut s = st.borrow_mut();
+        if moved || s.cart.customer.is_none() {
+            s.cart.customer = cart.customer;
+        }
+        s.editing = Some(Editing { paid_before: check.paid_before, waiting: check.waiting, ..e.clone() });
+    }
+    if check.paid_before != e.paid_before || check.waiting != e.waiting {
+        keep_rest_left(&ctx.ui().global::<Bill>(), doc.due, check.waiting);
+    }
+    refresh(ctx, &st);
 }
 
 pub fn wire_credit(ctx: &Shared, st: &State) {

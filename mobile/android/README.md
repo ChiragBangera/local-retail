@@ -66,8 +66,8 @@ customer for what is left on each bill and any old dues, and tap a bill for its 
 Stitching money is not included.
 
 **WhatsApp** opens the customer's chat with a reminder typed in, whether or not they are
-in the phone's contacts. Press send there. The words come from the PC (**Customers →
-Reminders today → Messages and days…**). Back in the app, answer **Reminder sent?**: only
+in the phone's contacts. Press send there. The words come from the PC (**Dues →
+Messages and days…**). Back in the app, answer **Reminder sent?**: only
 **Sent** is recorded on the PC, once a day for each customer, and shows in the customer's
 history. After more than five minutes in WhatsApp the app has locked itself, and asks
 once it is unlocked. If the connection dropped, tap **Reconnect** and it asks then.

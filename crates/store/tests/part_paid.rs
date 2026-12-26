@@ -6,7 +6,6 @@ use retail_domain::{Paise, Qty};
 use retail_store::bank::{BankAccountInput, UpiIdInput};
 use retail_store::catalog::{ProductInput, ProductKind, VariantInput};
 use retail_store::clock::{fmt_date, today};
-use retail_store::customers::{ListKind, ListQuery};
 use retail_store::parties::{CustomerInput, VendorInput};
 use retail_store::purchase::{PurchaseDraft, PurchaseLineDraft};
 use retail_store::returns::{Destination, ReturnRequest, Settlement};
@@ -142,15 +141,15 @@ fn why(owner: &User) -> OwnerOverride {
 }
 
 /// Everything that says what a customer owes agrees with the bills listed one by one.
-fn agrees(s: &Store, owner: &User, cid: i64) {
+fn agrees(s: &Store, cid: i64) {
     let list = s.unpaid_charges(cid).unwrap();
     let sum: Paise = list.iter().map(|u| u.left).sum();
     assert_eq!(s.customer(cid).unwrap().dues, sum, "the customer's dues");
     let ageing = s.dues_ageing(false, today()).unwrap().into_iter().find(|r| r.party_id == cid);
     assert_eq!(ageing.as_ref().map(|r| r.total).unwrap_or(Paise::ZERO), sum, "dues by age");
     assert_eq!(ageing.map(|r| r.oldest), list.first().map(|u| fmt_date(u.date)), "the oldest day");
-    let owes = s.customer_list(owner, &ListQuery { kind: ListKind::Owes, detail: retail_store::details::Detail::Item, value: String::new(), months: 0 }).unwrap().into_iter().find(|c| c.id == cid);
-    assert_eq!(owes.map(|c| c.amount).unwrap_or(Paise::ZERO), sum, "the list of who owes");
+    let owes = s.customers_owing().unwrap().into_iter().find(|o| o.customer_id == cid);
+    assert_eq!(owes.map(|o| o.amount).unwrap_or(Paise::ZERO), sum, "the list of who owes");
     assert_eq!(s.customer_profile(cid).unwrap().oldest_due, list.first().map(|u| fmt_date(u.date)));
     for b in s.customer_invoices(cid).unwrap().into_iter().filter(|b| b.status == "final") {
         let on_list = list.iter().find(|u| u.invoice_id == Some(b.id)).map(|u| u.left).unwrap_or(Paise::ZERO);
@@ -160,13 +159,13 @@ fn agrees(s: &Store, owner: &User, cid: i64) {
 
 #[test]
 fn the_rest_is_collected_on_the_bill_it_is_left_on() {
-    let Shop { mut s, owner, cashier, vid, second_upi } = shop();
+    let Shop { mut s, cashier, vid, second_upi, .. } = shop();
     let asha = person("Asha", "9876543210");
     let old = part_paid(&mut s, &cashier, vid, 1, rs(600), asha.clone());
     let new = part_paid(&mut s, &cashier, vid, 1, rs(200), asha);
     let cid = id_of(&s, "9876543210");
     days_ago(&s, old.invoice_id, 20);
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
 
     // She pays for the newer bill: the older one still has its ₹400.
     let pid = s.receive_bill_due(&cashier, new.invoice_id, PaymentMode::Upi, rs(300), Some(second_upi)).unwrap();
@@ -174,7 +173,7 @@ fn the_rest_is_collected_on_the_bill_it_is_left_on() {
     assert_eq!(s.account_balance("1011").unwrap(), rs(300), "into the bank of the UPI ID chosen");
     let kept: Option<i64> = s.conn().query_row("SELECT bill_id FROM payments WHERE id = ?1", [pid], |r| r.get(0)).unwrap();
     assert_eq!(kept, Some(new.invoice_id));
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
     healthy(&s);
 
     let doc = s.invoice(new.invoice_id).unwrap();
@@ -187,14 +186,14 @@ fn the_rest_is_collected_on_the_bill_it_is_left_on() {
     s.receive_bill_due(&cashier, new.invoice_id, PaymentMode::Cash, rs(500), None).unwrap();
     assert!(matches!(s.receive_bill_due(&cashier, new.invoice_id, PaymentMode::Cash, rs(1), None), Err(StoreError::Invalid(m)) if m.contains("Nothing is left")));
     assert_eq!((left(&s, old.invoice_id), left(&s, new.invoice_id)), (rs(400), Paise::ZERO));
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
 
     // Money paid on the account, not on a bill, clears the oldest first.
     s.receive_due(&cashier, cid, PaymentMode::Cash, rs(100), "").unwrap();
     assert_eq!(left(&s, old.invoice_id), rs(300));
     let doc = s.invoice(old.invoice_id).unwrap();
     assert_eq!((doc.left, doc.on_account, doc.later.len()), (rs(300), rs(100), 0));
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
     let day = s.today_summary().unwrap();
     assert_eq!(day.due_collected, rs(900), "today's takings count each collection once");
     let paid: Vec<String> = s.customer_history(cid).unwrap().into_iter().filter(|h| h.what.starts_with("Paid ")).map(|h| format!("{} {}", h.what, h.detail)).collect();
@@ -222,7 +221,7 @@ fn old_dues_and_untied_payments_read_as_they_did() {
     // Paid on the newer bill: the untied money stays where it was.
     s.receive_bill_due(&owner, b.invoice_id, PaymentMode::Card, rs(1_500), None).unwrap();
     assert_eq!((left(&s, a.invoice_id), left(&s, b.invoice_id)), (rs(500), rs(500)));
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
     // A past day counts only what was there on that day.
     let past = s.dues_ageing(false, today() - time::Duration::days(5)).unwrap();
     assert_eq!(past[0].total, rs(1_700));
@@ -262,7 +261,7 @@ fn a_paid_up_bill_gives_money_back_though_another_is_owed() {
     let r = returned(&mut s, &owner, one.invoice_id, 1, Settlement::Refund(PaymentMode::Cash));
     assert_eq!((r.amount, r.dues_reduced), (rs(1_000), Paise::ZERO));
     assert_eq!(left(&s, two.invoice_id), rs(1_000));
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
     healthy(&s);
 }
 
@@ -280,13 +279,13 @@ fn a_return_comes_off_its_own_bill_first() {
     assert_eq!((left(&s, old.invoice_id), left(&s, new.invoice_id)), (rs(1_000), rs(600)));
     let doc = s.invoice(new.invoice_id).unwrap();
     assert_eq!((doc.left, doc.off_by_returns), (rs(600), rs(1_000)));
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
     // ₹500 more is paid on it, then the other shirt comes back, all of it set against her
     // dues: ₹100 clears this bill and the rest goes to the older one.
     s.receive_bill_due(&owner, new.invoice_id, PaymentMode::Cash, rs(500), None).unwrap();
     returned(&mut s, &owner, new.invoice_id, 1, Settlement::ReduceDues);
     assert_eq!((left(&s, old.invoice_id), left(&s, new.invoice_id)), (rs(100), Paise::ZERO));
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
     healthy(&s);
 }
 
@@ -311,7 +310,7 @@ fn a_bill_collected_on_is_not_edited_or_cancelled() {
     s.cancel_bill(&owner, r.sale.invoice_id, &why(&owner)).unwrap();
     let cid = id_of(&s, "9876543210");
     assert_eq!(s.customer(cid).unwrap().dues, rs(400));
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
     healthy(&s);
 }
 
@@ -340,7 +339,7 @@ fn a_merged_customer_keeps_what_was_paid_on_each_bill() {
     let (keep, other) = (id_of(&s, "9876543210"), id_of(&s, "9123456780"));
     s.merge_customers(&owner, keep, other).unwrap();
     assert_eq!((left(&s, one.invoice_id), left(&s, two.invoice_id)), (rs(1_000), rs(700)));
-    agrees(&s, &owner, keep);
+    agrees(&s, keep);
     healthy(&s);
 }
 
@@ -354,8 +353,8 @@ fn reminders_ask_for_the_oldest_bill_with_money_left() {
     days_ago(&s, new.invoice_id, 20);
     // The oldest bill is paid on the bill itself: the reminder is about the newer one.
     s.receive_bill_due(&owner, old.invoice_id, PaymentMode::Cash, rs(400), None).unwrap();
-    let r = s.reminders_today(&owner).unwrap().remove(0);
-    assert_eq!((r.amount, r.fields.bill.as_str()), (rs(800), new.number.as_str()));
+    let words = s.dues_message(id_of(&s, "9876543210")).unwrap().unwrap().words;
+    assert!(words.contains("₹800.00") && words.contains(&new.number) && !words.contains(&old.number), "{words}");
     healthy(&s);
 }
 
@@ -400,7 +399,7 @@ fn a_bill_whose_qr_was_paid_in_part_is_edited() {
     let still = s.bill_still_to_pay(r.sale.invoice_id).unwrap();
     assert_eq!((still.waiting, still.left), (rs(350), rs(200)));
     assert_eq!(s.upi_waiting().unwrap().len(), 1);
-    agrees(&s, &owner, id_of(&s, "9876543210"));
+    agrees(&s, id_of(&s, "9876543210"));
     healthy(&s);
 }
 
@@ -466,7 +465,7 @@ fn whatever_the_order_the_sums_agree() {
         done[what] += ok as i32;
         for phone in phones {
             if let Some(c) = s.customer_by_phone(phone).unwrap() {
-                agrees(&s, &owner, c.id);
+                agrees(&s, c.id);
             }
         }
         for b in &bills {
@@ -510,10 +509,10 @@ fn a_shop_file_from_before_reads_as_it_did() {
     let owner = s.owner().unwrap();
     let cid = id_of(&s, "9876543210");
     assert_eq!(s.unpaid_charges(cid).unwrap(), before);
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
     s.receive_bill_due(&owner, before[0].invoice_id.unwrap(), PaymentMode::Cash, rs(1_800), None).unwrap();
     assert!(s.unpaid_charges(cid).unwrap().is_empty());
-    agrees(&s, &owner, cid);
+    agrees(&s, cid);
     healthy(&s);
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);

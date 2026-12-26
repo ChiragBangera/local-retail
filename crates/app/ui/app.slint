@@ -17,6 +17,7 @@ import { StockCountPage, Count, CountRow, FullRow } from "pages/count.slint";
 import { ProductsPage, ProductNewPage, ProductDetailPage, ItemSettingsDialog, Products, ProductRow, VariantDraft, VariantRow, Attr } from "pages/products.slint";
 import { UpiDialogs, Upi, BankUpiRow } from "pages/upi.slint";
 import { CrmDialogs, Crm } from "pages/crm.slint";
+import { DuesPage, Dues } from "pages/dues.slint";
 import { ReorderPage, Reorder, ReorderRow } from "pages/reorder.slint";
 import { Opening, OpeningRow } from "pages/opening.slint";
 import { Tags, TagPrint, TagLine, TagChoice, TagPrintDialog } from "pages/tags.slint";
@@ -43,6 +44,7 @@ export { Returns, ReturnLine }
 export { Count, CountRow, FullRow }
 export { Upi, BankUpiRow }
 export { Crm }
+export { Dues }
 export { Reorder, ReorderRow }
 export { Opening, OpeningRow }
 export { Tags }
@@ -90,17 +92,22 @@ component Shell inherits Rectangle {
             property <bool> overflowed: nav.preferred-height > self.height;
             property <length> remaining: max(0px, nav.preferred-height - viewport.height);
             property <bool> at-end: viewport.content-y <= -self.remaining + 1px;
-            // Leave room for the overflow command. At counter height the third
-            // group starts half a row down, so stop on a whole destination.
+            // Leave room for the overflow command, and stop on a whole destination. The owner's
+            // sections have 7 rows before STOCK and 11 before PEOPLE & MONEY; a title counts
+            // only with a row under it.
             property <length> available: max(0px, self.height - more.height);
+            property <int> rows: self.rows-with(3) > 11 ? self.rows-with(3)
+                : self.rows-with(2) > 7 ? min(11, self.rows-with(2)) : max(0, min(7, self.rows-with(1)));
+            pure function rows-with(titles: int) -> int {
+                return floor((self.available - titles * Theme.nav-group-height) / Theme.nav-row-height);
+            }
             changed remaining => {
                 viewport.content-y = max(-self.remaining, min(0px, viewport.content-y));
             }
             viewport := Flickable {
                 y: 0px;
                 height: !menu.overflowed ? parent.height
-                    : max(0px, floor((menu.available - Theme.nav-group-height) / Theme.nav-row-height)
-                        * Theme.nav-row-height + Theme.nav-group-height);
+                    : menu.rows * Theme.nav-row-height + (menu.rows > 11 ? 3 : menu.rows > 7 ? 2 : 1) * Theme.nav-group-height;
                 content-height: nav.preferred-height;
                 nav := VerticalLayout {
                     spacing: 0px;
@@ -110,6 +117,13 @@ component Shell inherits Rectangle {
                     if !App.is-accountant: NavItem { on-dark: true; icon: Icons.receipt; text: "New bill"; active: App.page == "bill"; clicked => { App.navigate("bill"); } }
                     NavItem { on-dark: true; icon: Icons.file; text: "Bills"; active: App.page == "bills"; clicked => { App.navigate("bills"); } }
                     if !App.is-accountant: NavItem { on-dark: true; icon: Icons.rotate; text: "Returns & exchanges"; active: App.page == "returns"; clicked => { App.navigate("returns"); } }
+                    if App.is-owner: NavItem { on-dark: true;
+                        icon: Icons.hand-coins;
+                        text: "Dues";
+                        active: App.page == "dues";
+                        badge: App.dues-attention > 0 ? "\{App.dues-attention}" : "";
+                        clicked => { App.navigate("dues"); }
+                    }
                     if !App.is-accountant && App.can-stitch: NavItem { on-dark: true;
                         icon: Icons.scissors;
                         text: "Tailoring";
@@ -293,6 +307,7 @@ export component AppWindow inherits Window {
                 if App.page == "products": PageIn { ProductsPage { } }
                 if App.page == "bills": PageIn { BillsPage { } }
                 if App.page == "returns": PageIn { ReturnsPage { } }
+                if App.page == "dues" && App.is-owner: PageIn { DuesPage { } }
                 if App.page == "customers": PageIn { CustomersPage { } }
                 if App.page == "customer-detail": PageIn { CustomerDetailPage { } }
                 if App.page == "vendors": PageIn { VendorsPage { } }
