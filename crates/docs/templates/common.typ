@@ -29,9 +29,8 @@
 // What a stitching order, or a bill not paid at once, comes to, what was paid on it and when,
 // and what is still to pay, in one box with the figures large: the same on both copies of the
 // slip and on the bill (the user, 2026-12-20: neither copy made clear what is owed). `fs` is
-// the size of the text around it, `owed` the words beside what is left, and `unpaid` those
-// when nothing is paid.
-#let money-box(m, fs, owed, unpaid: "No advance paid") = block(width: 100%, stroke: 1.5pt, radius: 1mm, inset: (x: 2.2mm, y: 2mm), breakable: false, layout(size => {
+// the size of the text around it, and `owed` the words beside what is left.
+#let money-box(m, fs, owed) = block(width: 100%, stroke: 1.5pt, radius: 1mm, inset: (x: 2.2mm, y: 2mm), breakable: false, layout(size => {
   // On 58 mm paper the words and the figure still share a line.
   let narrow = size.width < 50mm
   let row(size, words, figure, big: 0pt) = grid(
@@ -47,7 +46,7 @@
     row(fs + 2.5pt, p.label, p.amount)
     for w in p.when { block(above: 1mm, w) }
   }
-  if m.paid.len() == 0 { text(size: fs + 2.5pt, weight: "bold", unpaid) }
+  if m.paid.len() == 0 { text(size: fs + 2.5pt, weight: "bold")[Nothing paid yet] }
   line(length: 100%, stroke: 1.2pt)
   if m.left == "" {
     align(center, text(size: fs + 8pt, weight: "bold", if m.settled == "" { "PAID IN FULL" } else { m.settled }))

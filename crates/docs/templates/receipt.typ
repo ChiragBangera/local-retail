@@ -40,7 +40,7 @@
   #for t in d.totals [#t.at(0) #h(1fr) #t.at(1) \ ]
   #if d.money != none [
     #v(1mm)
-    #money-box(d.money, fs, "LEFT TO PAY", unpaid: "Nothing paid yet")
+    #money-box(d.money, fs, "LEFT TO PAY")
   ] else [
     #text(size: fs + 3pt, weight: "bold")[Total #h(1fr) #d.total] \
     #pay-lines(d.payments, 0.4em)

@@ -320,7 +320,7 @@ pub(crate) fn bill_box(store: &Store, inv: &retail_store::sales::InvoiceDoc) -> 
 }
 
 /// What a stitching order comes to, what was paid on it (each time with its day and way), and
-/// what is left, for the box on its slip and its bill.
+/// what is left, for the box on its slip and its bill. No payment yet reads "Advance paid ₹0".
 fn money_box(total: Paise, paid: &[retail_store::tailoring_money::OrderPayment], left: Paise) -> MoneyBox {
     let mut rows: Vec<(PaidFor, Vec<&retail_store::tailoring_money::OrderPayment>)> = Vec::new();
     for p in paid {
@@ -329,6 +329,7 @@ fn money_box(total: Paise, paid: &[retail_store::tailoring_money::OrderPayment],
             None => rows.push((p.what, vec![p])),
         }
     }
+    let none = rows.is_empty().then(|| PaidRow { label: PaidFor::Advance.label().into(), amount: crate::fmt::money_short(Paise::ZERO).into(), when: vec![] });
     MoneyBox {
         total: crate::fmt::money_short(total).into(),
         paid: rows
@@ -344,6 +345,7 @@ fn money_box(total: Paise, paid: &[retail_store::tailoring_money::OrderPayment],
                     })
                     .collect(),
             })
+            .chain(none)
             .collect(),
         left: if left.0 > 0 { crate::fmt::money_short(left).into() } else { String::new() },
         ..Default::default()

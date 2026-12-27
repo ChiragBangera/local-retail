@@ -341,7 +341,6 @@ component PaidLines inherits VerticalLayout {
     alignment: start;
     PaidRow { what: "Total"; amount: Tailor.d-total; strong: true; }
     for p in Tailor.d-paid: PaidRow { what: p.what; when: p.when; amount: p.amount; }
-    if Tailor.d-paid.length == 0: PaidRow { what: Tailor.d-open ? "No advance paid" : "Nothing paid"; }
 }
 
 // Both side by side: on the order's page, and in the window that takes the money.

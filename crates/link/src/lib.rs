@@ -933,7 +933,7 @@ pub struct Phone {
     pub push: bool,
     /// The shop PC can look up older bills and products (not before 1.0.26).
     pub books: bool,
-    /// It can say who owes, and record a reminder (not before 1.0.28).
+    /// It can say who owes, and record a reminder (not before 1.0.29).
     pub dues: bool,
     n: AtomicU32,
 }

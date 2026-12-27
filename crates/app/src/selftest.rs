@@ -2135,6 +2135,38 @@ fn run(c: &Shared) -> Vec<String> {
         );
     }
 
+    eprintln!("selftest: an order with no advance");
+    {
+        // The customer pays nothing now (the user, 2026-12-27): booked with 0, the order and its
+        // slip say Advance paid ₹0 and all of it to pay. Take advance with 0 prints the slip.
+        go(c, "tailoring-new");
+        t.set_phone("9845012346".into());
+        t.invoke_phone_changed("9845012346".into());
+        t.set_name("Radha".into());
+        t.invoke_edit_job(0, "charge".into(), "600".into());
+        t.set_advance("0".into());
+        t.invoke_save(false);
+        let line = t.get_d_paid().row_data(0).map(|p| format!("{} {} {}", p.what, p.amount, p.when)).unwrap_or_default();
+        check(ui.global::<App>().get_page() == "tailoring-detail" && line == "Advance paid ₹0 " && t.get_d_left() == "₹600", &format!("an order booked with 0 says Advance paid ₹0 and what is left ({line}, {})", t.get_error()), &mut f);
+        let id = c.store.borrow().tailoring_orders(retail_store::tailoring::OrderList::ToStitch, None, "Radha").unwrap_or_default().first().map(|o| o.id).unwrap_or(0);
+        let slip = crate::print::slip_data(c, id).ok().and_then(|d| d.money);
+        check(slip.is_some_and(|m| m.left == "₹600" && m.paid.len() == 1 && m.paid[0].label == "Advance paid" && m.paid[0].amount == "₹0" && m.paid[0].when.is_empty()), "its slip says the same", &mut f);
+
+        let waiting = waiting_to_print();
+        t.invoke_pay(crate::tailoring::ADVANCE);
+        t.invoke_save_pay();
+        let blank = t.get_pay_open() && t.get_dialog_error() == "Enter the amount received, or 0 for no advance";
+        t.set_pay_amount("0".into());
+        t.invoke_pay_edited();
+        let note = t.get_pay_note() == "₹600 left to collect";
+        t.invoke_save_pay();
+        let nothing = c.store.borrow().order_payments(id).is_ok_and(|p| p.is_empty());
+        check(blank && note && !t.get_pay_open() && nothing && waiting_to_print() != waiting, &format!("Take advance with 0 records nothing and prints the slip ({blank}, {note}, {nothing}, {})", t.get_dialog_error()), &mut f);
+        t.set_pay_open(false);
+        t.set_cancel_reason("Only a test".into());
+        t.invoke_cancel_order();
+    }
+
     eprintln!("selftest: the owner's own jobs and measurements");
     {
         go(c, "tailoring");

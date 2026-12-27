@@ -135,7 +135,7 @@
       align: (left, right),
       ..d.totals.map(t => (t.at(0), t.at(1))).flatten(),
     )
-    #if d.money != none { money-box(d.money, 10pt, "LEFT TO PAY", unpaid: "Nothing paid yet") } else [
+    #if d.money != none { money-box(d.money, 10pt, "LEFT TO PAY") } else [
       #line(length: 100%, stroke: 0.8pt + black)
       #grid(columns: (1fr, auto), text(size: 12pt, weight: "bold")[Total], text(size: 12pt, weight: "bold")[#d.total])
       #v(2mm)

@@ -1131,7 +1131,7 @@ mod tests {
             width: "80".into(),
             upi: Some(UpiQr::new(&req, false).unwrap()),
         };
-        let none = SlipData { money: Some(MoneyBox { total: "₹12,500".into(), left: "₹12,500".into(), ..Default::default() }), customer_name: "Venkataramana Subrahmanya Bhat".into(), upi: None, ..slip.clone() };
+        let none = SlipData { money: Some(MoneyBox { total: "₹12,500".into(), paid: vec![paid("Advance paid", "₹0", &[])], left: "₹12,500".into(), ..Default::default() }), customer_name: "Venkataramana Subrahmanya Bhat".into(), upi: None, ..slip.clone() };
         let full = SlipData { money: Some(MoneyBox { total: "₹700".into(), paid: vec![paid("Advance paid", "₹700", &["26 Nov 2026 · Cash"])], left: String::new(), ..Default::default() }), upi: None, ..slip.clone() };
         let free = SlipData { money: None, upi: None, ..slip.clone() };
         let pages = |d: &SlipData| -> Vec<String> { text_of(&r, "slip.typ", serde_json::to_string(d).unwrap()).split('\u{c}').map(String::from).collect() };
@@ -1144,7 +1144,7 @@ mod tests {
         }
         assert!(both[0].contains("LEFT TO PAY") && both[0].contains("bring this slip"));
         assert!(both[1].contains("TO COLLECT") && !both[1].contains("bring this slip"));
-        assert!(pages(&none).iter().all(|c| c.contains("No advance paid") && c.contains("₹12,500")));
+        assert!(pages(&none).iter().all(|c| c.contains("Advance paid") && c.contains("₹0") && c.contains("₹12,500")));
         assert!(pages(&full).iter().all(|c| c.contains("PAID IN FULL") && !c.contains("TO COLLECT") && !c.contains("LEFT TO PAY")));
         assert!(pages(&free).iter().all(|c| !c.contains("Total") && !c.contains("PAID")), "nothing about money on work that is not charged");
         let job = r.prepare(PrintDoc::Slip(&slip)).unwrap().escpos(72.0);

@@ -10,6 +10,7 @@ use retail_store::change_customer::Doc;
 use retail_store::clock::{display_date, parse_date, today};
 use retail_store::parties::normalize_phone;
 use retail_store::sales::{CartCustomer, new_client_key};
+use retail_store::tailoring_money::PaidFor;
 use retail_store::tailoring::{JobField, JobInput, JobType, OrderChange, OrderDetail, OrderList, OrderSummary, TailoringOrderInput, order_status_label, parse_optional_date, same_name, status_label};
 use slint::{ComponentHandle, SharedString, VecModel};
 use time::{Date, Duration, Month, macros::date};
@@ -877,14 +878,16 @@ fn open_order(ctx: &Shared, st: &St, id: i64) {
     let charged = !s.own_use && !s.total.is_zero();
     t.set_d_charged(charged);
     t.set_d_total(fmt::money_short(s.total));
-    t.set_d_paid(fmt::model(
-        store
-            .order_payments(id)
-            .unwrap_or_default()
-            .iter()
-            .map(|p| PaidLine { what: p.what.label().into(), when: format!("{} · {}", fmt::date_text(&p.date), p.mode.label()).into(), amount: fmt::money_short(p.amount) })
-            .collect(),
-    ));
+    let mut paid: Vec<PaidLine> = store
+        .order_payments(id)
+        .unwrap_or_default()
+        .iter()
+        .map(|p| PaidLine { what: p.what.label().into(), when: format!("{} · {}", fmt::date_text(&p.date), p.mode.label()).into(), amount: fmt::money_short(p.amount) })
+        .collect();
+    if paid.is_empty() {
+        paid.push(PaidLine { what: PaidFor::Advance.label().into(), when: "".into(), amount: fmt::money_short(Paise::ZERO) });
+    }
+    t.set_d_paid(fmt::model(paid));
     let owed = s.status == "delivered" && s.left.0 > 0;
     let (word, left, kind) = if s.status == "cancelled" {
         ("", "Nothing to collect".into(), "")
@@ -987,7 +990,7 @@ fn show_rest(ctx: &Shared, st: &St) {
         None => (String::new(), ""),
         Some(a) if a > left => (format!("Only {} is left to pay", fmt::money_short(left)), "danger"),
         Some(a) if a == left => ("Paid in full".into(), "success"),
-        Some(a) if a.is_zero() && kind == ADVANCE => (String::new(), ""),
+        Some(_) if kind == ADVANCE && typed.trim().is_empty() => (String::new(), ""),
         Some(a) if kind == ADVANCE => (format!("{} left to collect", fmt::money_short(left - a)), "info"),
         Some(a) => (format!("{} will still be owed", fmt::money_short(left - a)), "warning"),
     };
@@ -1028,6 +1031,10 @@ fn save_pay(ctx: &Shared, st: &St) {
     let upi = if mode == PaymentMode::Upi { chosen_upi(ctx, t.get_upi_index()) } else { None };
     let id = st.borrow().order;
     let done = match kind {
+        // No advance: nothing to record, only the slip to print (the user, 2026-12-27). Left
+        // blank it may have been forgotten, so 0 has to be typed.
+        ADVANCE if typed.trim().is_empty() => return t.set_dialog_error("Enter the amount received, or 0 for no advance".into()),
+        ADVANCE if amount.is_zero() => Ok("No advance taken".to_string()),
         ADVANCE => ctx.store.borrow_mut().add_tailoring_advance_to(&user, id, mode, amount, upi).map(|_| format!("Advance of {} saved", fmt::money_short(amount))),
         HAND_OVER => {
             let pays = if amount.is_zero() { vec![] } else { vec![(mode, amount)] };
