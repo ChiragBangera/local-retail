@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.40 |
+| Version | 0.41 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1305,8 +1305,8 @@ the app brings the owner to the oldest pending request first.
 ### 18.15 Connection settings and alerts
 
 In Settings → Phones, place Enable remote connection above the paired
-phones. Its supporting line names the scope and available networks. Off
-keeps local access. Changing the setting keeps the pairing and asks the
+phones. It starts on. Its supporting line names the scope and available networks. Off
+keeps local access. A code that works only on the shop's Wi-Fi says so beside it. Changing the setting keeps the pairing and asks the
 owner to reconnect. Make the full row clickable, with Tab focus and Space
 to change the setting. Show the saved value only after the change succeeds.
 

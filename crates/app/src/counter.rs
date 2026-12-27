@@ -299,7 +299,7 @@ async fn listen(
     let new = keys.is_none();
     let custom = (!relay.is_empty()).then_some(relay.as_str());
     let (shop, mut events) = Shop::start_counter_with_relay(&name, demo, keys, net, custom).await.map_err(|_| ())?;
-    let invite = if new { Some(shop.invite().await.to_text()) } else { None };
+    let invite = if new { Some(shop.invite().await) } else { None };
     let listener = shop.clone();
     ctx::later(move |c| {
         let mut sessions = c.counter.borrow_mut();
@@ -313,8 +313,10 @@ async fn listen(
         if let Some(invite) = invite {
             let ui = c.ui();
             let p = ui.global::<Phones>();
-            p.set_qr(crate::cloud::qr_image(&invite));
-            p.set_invite(invite.into());
+            p.set_wifi_only(invite.addr.relay_urls().next().is_none());
+            let text = invite.to_text();
+            p.set_qr(crate::cloud::qr_image(&text));
+            p.set_invite(text.into());
             p.set_mode("scan".into());
         }
     });

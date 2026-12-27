@@ -93,7 +93,7 @@ impl Store {
     pub fn set_phone_relay(&mut self, owner: &User, relay: Option<&str>) -> StoreResult<()> {
         self.tx(|tx| {
             active(tx, owner)?;
-            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key='phones.remote' AND value='1')", [], |r| r.get::<_, bool>(0))? {
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key='phones.remote' AND value<>'1')", [], |r| r.get::<_, bool>(0))? {
                 return invalid("Enable remote connection first");
             }
             if let Some(address) = relay {
@@ -110,10 +110,9 @@ impl Store {
         })
     }
 
-    /// Internet routing is an explicit shop-wide choice. Older databases
-    /// and unrecognised values start with local phone access only.
+    /// A phone links over any network until an owner turns that off (the user, 2026-12-27).
     pub fn remote_connection(&self) -> StoreResult<bool> {
-        Ok(self.setting("phones.remote")?.as_deref() == Some("1"))
+        Ok(self.setting("phones.remote")?.is_none_or(|v| v == "1"))
     }
 
     pub fn set_remote_connection(&mut self, owner: &User, enabled: bool) -> StoreResult<()> {
@@ -142,7 +141,7 @@ impl Store {
             let key = format!("phones.alerts.{}", phone.key_id);
             if let Some(value) = sealed {
                 if value.is_empty() || value.len() > 1024 ||
-                    !tx.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key='phones.remote' AND value='1')", [], |r| r.get::<_, bool>(0))? {
+                    tx.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key='phones.remote' AND value<>'1')", [], |r| r.get::<_, bool>(0))? {
                     return invalid("Enable remote connection first");
                 }
                 tx.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value])?;

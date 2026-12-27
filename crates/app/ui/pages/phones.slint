@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { Button, Field, SettingSwitch, SectionTitle, Muted, Panel, Icon, Icons } from "../components.slint";
+import { Banner, Button, Field, SettingSwitch, SectionTitle, Muted, Panel, Icon, Icons } from "../components.slint";
 
 export struct PhoneRow { owner-id: int, owner: string, device: string, status: string }
 
@@ -25,6 +25,9 @@ export global Phones {
     in property <string> message;
     in property <image> qr;
     in property <string> invite;
+    // The code on screen has no way in from the internet: the owner turned it off, or the PC
+    // has none.
+    in property <bool> wifi-only;
     in property <string> number;
     callback start();
     callback confirm();
@@ -116,6 +119,11 @@ export component PhonesPanel inherits Panel {
         if Phones.mode == "scan": VerticalLayout {
             spacing: Theme.s3;
             Muted { text: "Scan with Local Retail · 10 minutes"; }
+            if Phones.wifi-only: Banner {
+                kind: "warning";
+                title: "Put the phone on the shop's Wi-Fi";
+                text: Phones.remote ? "This PC could not reach the internet, so mobile data will not work." : "Remote connection is off, so mobile data will not work.";
+            }
             HorizontalLayout {
                 alignment: start;
                 Image {

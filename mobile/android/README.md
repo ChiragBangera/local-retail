@@ -89,9 +89,9 @@ Locking the till hides the bills until sign-in.
 
 ### Outside the shop
 
-Update both apps. On the shop PC sign in as an owner and turn on **Settings →
-Phones → Enable remote connection**. Internet access starts off, including
-after an upgrade. The setting applies to all paired owners. Changing it
+The phone connects over any Wi-Fi or mobile data. **Settings → Phones → Enable
+remote connection** on the shop PC is on unless an owner turns it off (it started
+off before 1.0.30). The setting applies to all paired owners. Changing it
 disconnects active phones. Pairings and pending requests remain in place.
 With it off, the PC accepts local network connections only.
 

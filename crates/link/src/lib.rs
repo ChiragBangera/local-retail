@@ -39,6 +39,8 @@ const CONNECT_TIME: Duration = Duration::from_secs(30);
 const REPLY_TIME: Duration = Duration::from_secs(15);
 /// A lookup can wait for a bill's PDF, whose first one after the PC starts reads its fonts.
 const LOOK_TIME: Duration = Duration::from_secs(45);
+/// How long a new code waits for the relay.
+const RELAY_TIME: Duration = Duration::from_secs(15);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LinkError {
@@ -740,14 +742,12 @@ impl Shop {
         Ok((s, rx))
     }
 
-    /// The invitation for the QR code, once the PC knows how it can be reached (on the
-    /// internet: its relay; never longer than 10 seconds of waiting).
+    /// The invitation for the QR code. On the internet it waits for the relay, which takes about
+    /// 4 seconds: without it in the code, a phone on mobile data has no way in. With no internet
+    /// the code still works on the shop's own network.
     pub async fn invite(&self) -> Invite {
         if self.net == Net::Internet {
-            // Keep local pairing fast when the shop has no internet. A returning
-            // phone can still discover the relay later using the pinned identity.
-            let wait = if self.counter.is_some() { 2 } else { 10 };
-            let _ = tokio::time::timeout(Duration::from_secs(wait), self.endpoint.online()).await;
+            let _ = tokio::time::timeout(RELAY_TIME, self.endpoint.online()).await;
         }
         Invite { shop: self.shop.clone(), addr: self.endpoint.addr(), code: self.code.clone() }
     }
@@ -1365,9 +1365,12 @@ mod tests {
     async fn remote_counter_round_trip() {
         tokio::time::timeout(Duration::from_secs(90), async {
             let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::Internet).await.unwrap();
-            tokio::time::timeout(Duration::from_secs(20), shop.endpoint.online()).await.expect("no relay");
-            let invite = shop.invite().await;
-            assert!(invite.addr.relay_urls().next().is_some());
+            // As scanned right after Link phone, by a phone on mobile data (2026-12-27: the code
+            // was made before the PC knew its relay, so it only worked on the shop's Wi-Fi).
+            let mut invite = Invite::from_text(&shop.invite().await.to_text()).unwrap();
+            assert!(invite.addr.relay_urls().next().is_some(), "the code carries the relay");
+            let away: Vec<_> = invite.addr.ip_addrs().copied().collect();
+            for ip in away { invite.addr.addrs.remove(&TransportAddr::Ip(ip)); }
             let phone = Phone::connect(&invite, "Owner", Net::Internet).await.unwrap();
             let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
             shop.remember(key);

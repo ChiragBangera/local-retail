@@ -3012,6 +3012,15 @@ pub fn prepare_snapshot(ctx: &Shared, page: &str, extra: &str) {
             let _ = ctx.store.borrow().conn().execute("UPDATE sales_invoices SET date = ?1 WHERE id = (SELECT MAX(id) FROM sales_invoices)", [&ahead]);
             crate::ctx::go(ctx, "home");
         }
+        ("settings", "phonewifi") => {
+            // A code that works only on the shop's Wi-Fi.
+            settings_section(ctx, 9, 0.0);
+            let ui = ctx.ui();
+            let phones = ui.global::<crate::Phones>();
+            phones.set_qr(crate::cloud::qr_image("LR1.DEMO"));
+            phones.set_wifi_only(true);
+            phones.set_mode("scan".into());
+        }
         ("settings", variant @ ("relay" | "relay-edit" | "relay-error")) => {
             settings_section(ctx, 9, 0.0);
             let window = ctx.ui();
