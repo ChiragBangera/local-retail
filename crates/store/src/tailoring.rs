@@ -494,6 +494,22 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// A measurement's name as it is kept: the names are parted by commas.
+pub fn point_name(typed: &str) -> String {
+    retail_domain::casing::proper(&typed.replace(',', " "))
+}
+
+pub(crate) fn last_measured(conn: &Connection, customer_id: i64, job_type: &str) -> StoreResult<Option<(String, Vec<(String, String)>)>> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT taken_on, measurements FROM customer_measurements WHERE customer_id = ?1 AND lower(job_type) = lower(?2) ORDER BY taken_on DESC, id DESC LIMIT 1",
+            params![customer_id, job_type],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    row.map(|(taken, json)| Ok((taken, serde_json::from_str(&json)?))).transpose()
+}
+
 /// Carries customers' saved measurements over to a job's new name and its measurements' new
 /// names. A saved measurement whose old name is now another one's gives way to it.
 fn rename_measurements(conn: &Connection, was: &str, name: &str, fields: &[JobField]) -> StoreResult<()> {
@@ -547,7 +563,7 @@ impl Store {
         }
         let fields: Vec<JobField> = fields
             .iter()
-            .map(|f| JobField { was: f.was.clone(), name: retail_domain::casing::proper(&f.name.replace(',', " ")) })
+            .map(|f| JobField { was: f.was.clone(), name: point_name(&f.name) })
             .filter(|f| !f.name.is_empty())
             .collect();
         for (i, f) in fields.iter().enumerate() {
@@ -619,18 +635,7 @@ impl Store {
 
     /// The customer's most recent measurements for a job type, to pre-fill a new order.
     pub fn last_measurements(&self, customer_id: i64, job_type: &str) -> StoreResult<Option<(String, Vec<(String, String)>)>> {
-        let row: Option<(String, String)> = self
-            .conn()
-            .query_row(
-                "SELECT taken_on, measurements FROM customer_measurements WHERE customer_id = ?1 AND lower(job_type) = lower(?2) ORDER BY taken_on DESC, id DESC LIMIT 1",
-                params![customer_id, job_type],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        match row {
-            Some((taken, json)) => Ok(Some((taken, serde_json::from_str(&json)?))),
-            None => Ok(None),
-        }
+        last_measured(self.conn(), customer_id, job_type)
     }
 
     pub fn create_tailoring_order(&mut self, user: &User, input: &TailoringOrderInput) -> StoreResult<(i64, String)> {

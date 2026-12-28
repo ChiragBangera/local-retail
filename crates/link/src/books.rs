@@ -1,5 +1,5 @@
 //! What the owner's phone asks the shop PC to look up: bills of any days, one bill's PDF to
-//! send, products, and who owes. Each question is answered from the shop's data at that moment, a page
+//! send, products, who owes, and stitching. Each question is answered from the shop's data at that moment, a page
 //! at a time; the phone keeps none of it.
 //!
 //! A customer's mobile number crosses here only when the owner taps WhatsApp: the one on the
@@ -57,6 +57,14 @@ pub enum Question {
     Owes { key: String },
     /// The reminder to send them, asked for when the owner taps WhatsApp.
     Reminder { key: String },
+    /// Stitching orders, from the first down to at least `down_to`. This and those below only
+    /// when the PC said so in its welcome.
+    Stitching { list: OrderList, search: String, down_to: u32 },
+    Order { key: String },
+    /// Customers to measure; with nothing typed, the latest at the tailoring counter.
+    People { search: String },
+    /// What is stitched and measured, with this customer's last numbers (none for no customer).
+    Garments { customer: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,6 +78,10 @@ pub enum Found {
     Dues(Dues),
     Owes(Owes),
     Reminder(Reminder),
+    Stitching(Stitching),
+    Order(OrderSheet),
+    People(People),
+    Garments(Garments),
     /// It is not there any more.
     Nothing,
 }
@@ -234,4 +246,94 @@ impl std::fmt::Debug for Reminder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Reminder(redacted)")
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderList {
+    #[default]
+    ToStitch,
+    Ready,
+    MoneyLeft,
+    All,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Stitching {
+    /// How many wait in each list, whichever is asked for.
+    pub to_stitch: i64,
+    pub ready: i64,
+    pub money_left: i64,
+    /// All in the list asked for, not only the rows here.
+    pub count: i64,
+    pub rows: Vec<OrderRow>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrderRow {
+    pub key: String,
+    pub number: String,
+    pub customer: String,
+    /// "2 × Pant, Shirt".
+    pub garments: String,
+    /// "To stitch", "Ready", "Handed over", "Cancelled".
+    pub state: String,
+    /// "Today", "Late · 12 Dec", "Ready", or the day it was handed over.
+    pub day: String,
+    /// "late", "soon", "good", or empty.
+    pub tone: String,
+    /// "₹500", "Paid", "No charge".
+    pub left: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrderSheet {
+    pub row: OrderRow,
+    pub jobs: Vec<OrderJob>,
+    pub dates: Vec<(String, String)>,
+    /// The total, each payment, and what is left.
+    pub money: Vec<(String, String)>,
+    pub notes: String,
+    /// What to ask [`Question::Share`] for; empty while there is no stitching bill.
+    pub bill: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrderJob {
+    pub key: String,
+    pub title: String,
+    pub garment: String,
+    pub detail: String,
+    pub measured: Vec<(String, String)>,
+    /// The boxes to correct it in.
+    pub points: Vec<String>,
+    pub can_measure: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct People {
+    pub people: Vec<Person>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Person {
+    pub key: String,
+    pub name: String,
+    /// The last four digits of their mobile, to tell two of one name apart.
+    pub ending: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Garments {
+    pub garments: Vec<Garment>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Garment {
+    pub key: String,
+    pub name: String,
+    pub points: Vec<String>,
+    /// The customer's last numbers as they are kept, and the day.
+    pub last: Vec<(String, String)>,
+    pub last_day: String,
 }

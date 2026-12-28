@@ -62,6 +62,7 @@ data class LinkState(
     val supportsBooks: Boolean = false,
     /** It can say who owes. */
     val supportsDues: Boolean = false,
+    val supportsStitching: Boolean = false,
     val registering: Boolean = false,
     val alertsBlocked: Boolean = false,
     val lastContact: Long = 0,
@@ -234,7 +235,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
             return
         }
         lastCode = code
-        forgetReminder()
+        forgetPc()
         _state.value = LinkState(step = Step.Connecting, shop = shop)
         work = listOf(viewModelScope.launch { connect(code) })
     }
@@ -247,7 +248,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
 
     fun forget() {
         if (_state.value.step != Step.Saved || _state.value.removing) return
-        forgetReminder()
+        forgetPc()
         _state.value = LinkState(step = Step.Saved, removing = true, notice = "Removing…")
         viewModelScope.launch {
             try {
@@ -284,7 +285,7 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         val check = l.checkNumber()
         if (check != null) {
             lastCode = null
-            _state.value = LinkState(step = Step.Counter, check = check, returning = code == null, demo = l.isDemo(), path = l.path(), supportsPush = l.supportsPush(), supportsBooks = l.supportsBooks(), supportsDues = l.supportsDues())
+            _state.value = LinkState(step = Step.Counter, check = check, returning = code == null, demo = l.isDemo(), path = l.path(), supportsPush = l.supportsPush(), supportsBooks = l.supportsBooks(), supportsDues = l.supportsDues(), supportsStitching = l.supportsStitching())
             work = work + viewModelScope.launch { pingEvery(l) }
             return
         }
@@ -361,9 +362,14 @@ class LinkModel(app: Application) : AndroidViewModel(app) {
         _asking.value = null
     }
 
-    private fun forgetReminder() {
+    /** What is being typed in Tailoring. */
+    internal val drafts = TailoringDrafts()
+
+    /** Another PC, or none: nothing that belongs to this one stays. */
+    private fun forgetPc() {
         opened = null
         _asking.value = null
+        drafts.clear()
     }
 
     /** Tells the shop PC the reminder went. Saying it again is safe: it keeps one a day. */

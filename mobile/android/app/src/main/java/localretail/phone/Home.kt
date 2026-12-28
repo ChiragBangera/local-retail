@@ -58,6 +58,7 @@ internal enum class Tab(val label: String, val icon: Int) {
     Counter("Counter", R.drawable.ic_monitor),
     Bills("Bills", R.drawable.ic_receipt),
     Dues("Dues", R.drawable.ic_hand_coins),
+    Tailoring("Tailoring", R.drawable.ic_scissors),
     Products("Products", R.drawable.ic_shirt),
 }
 
@@ -71,6 +72,7 @@ internal class HomeState {
     val bills = BillsState()
     val products = ProductsState()
     val dues = DuesState()
+    val tailoring = TailoringState()
 
     /** Bills saved at the counter since this opened, so today's list follows. */
     var saved by mutableIntStateOf(0)
@@ -84,6 +86,8 @@ internal fun HomeScreen(model: LinkModel, state: LinkState, update: AppUpdate, h
     val locked = bill.state == "Locked"
     val asking by model.asking.collectAsStateWithLifecycle()
     BackHandler(enabled = !locked && home.tab != Tab.Counter && asking == null) { home.tab = Tab.Counter }
+    // Unlocked again in the middle of measuring: straight back to it.
+    LaunchedEffect(home) { if (model.drafts.measure != null || model.drafts.points != null) home.tab = Tab.Tailoring }
     // Back from WhatsApp, after a lock too: the customer the question is about is open under it.
     LaunchedEffect(asking, home, locked) {
         val key = asking
@@ -103,6 +107,7 @@ internal fun HomeScreen(model: LinkModel, state: LinkState, update: AppUpdate, h
                     Tab.Counter -> LiveCounter(bill, state, update, model::updateApp, onAlerts, onLeave)
                     Tab.Bills -> BillsScreen(model, state.supportsBooks, home, bill.held)
                     Tab.Dues -> DuesScreen(model, state.supportsDues, home.dues, home.saved, asking != null)
+                    Tab.Tailoring -> TailoringScreen(model, state.supportsStitching, home.tailoring)
                     Tab.Products -> ProductsScreen(model, state.supportsBooks, home.products)
                 }
             }
@@ -114,6 +119,7 @@ internal fun HomeScreen(model: LinkModel, state: LinkState, update: AppUpdate, h
                     Tab.Counter -> Unit
                     Tab.Bills -> home.bills.home()
                     Tab.Dues -> home.dues.home()
+                    Tab.Tailoring -> if (model.drafts.measure == null && model.drafts.points == null) home.tailoring.home()
                     Tab.Products -> home.products.home()
                 }
                 home.tab = tab

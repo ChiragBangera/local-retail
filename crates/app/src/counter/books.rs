@@ -1,5 +1,5 @@
 //! What the owner's phone looks up on request (PRD §24 Phase 5): bills of any days, a bill's
-//! PDF to send, products, and who owes. Read from the shop's data each time, off the window's thread.
+//! PDF to send, products, who owes, and tailoring. Read from the shop's data each time, off the window's thread.
 
 use retail_domain::Paise;
 use retail_link::books::{BillRow, Bills, Choices, Days, DueBill, DueRow, Dues, Facet, Found, Owes, Pick, Product, ProductRow, Products, Question, Reminder, SharedBill, SizeRow};
@@ -12,6 +12,8 @@ use retail_store::{Store, StoreResult};
 use time::Duration;
 
 use crate::people::{bill_tag, paid_words};
+
+use super::stitching;
 
 const PAGE: i64 = 40;
 
@@ -39,6 +41,10 @@ pub(crate) fn answer(store: &Store, question: Question) -> StoreResult<Found> {
             Some(m) => Found::Reminder(Reminder { phone: format!("91{}", m.phone), words: m.words }),
             None => Found::Nothing,
         },
+        Question::Stitching { list, search, down_to } => Found::Stitching(stitching::orders(store, list, search.trim(), down_to as usize)?),
+        Question::Order { key } => stitching::order(store, &key)?.map_or(Found::Nothing, Found::Order),
+        Question::People { search } => Found::People(stitching::people(store, &search)?),
+        Question::Garments { customer } => Found::Garments(stitching::garments(store, &customer)?),
     })
 }
 
@@ -99,23 +105,31 @@ fn bills(store: &Store, days: &Days, search: &str, older: Option<&str>) -> Store
 /// The bill's PDF and its customer's mobile: the owner tapped send on this bill. A mobile
 /// number is given to the phone here and with a dues reminder, nowhere else.
 fn share(store: &Store, key: &str) -> StoreResult<Option<SharedBill>> {
+    if let Some(order) = key.strip_prefix("order/") {
+        return stitching::share(store, order);
+    }
     let Some(bill) = store.bill_numbered(key.strip_prefix("bill/").unwrap_or_default())?.filter(|b| b.status == "final") else {
         return Ok(None);
     };
+    shared(store, bill.id).map(Some)
+}
+
+pub(crate) fn shared(store: &Store, bill: i64) -> StoreResult<SharedBill> {
     let failed = retail_store::StoreError::Invalid;
-    let data = crate::print::invoice_data(store, bill.id, "80", true).map_err(failed)?;
+    let data = crate::print::invoice_data(store, bill, "80", true).map_err(failed)?;
+    let bill = store.invoice(bill)?;
     let mobile = retail_store::parties::normalize_phone(&data.customer_phone);
     let pdf = crate::print::renderer()
         .lock()
         .map_err(|_| failed("The printer's text is busy".into()))?
         .invoice_a4(&data)
         .map_err(|e| failed(e.to_string()))?;
-    Ok(Some(SharedBill {
+    Ok(SharedBill {
         file: format!("{}.pdf", bill.number.replace('/', "-")),
         words: format!("Bill {} from {}: {}", bill.number, data.shop_name, bill.total.format_inr_short()),
         phone: if mobile.len() == 10 { format!("91{mobile}") } else { String::new() },
         pdf,
-    }))
+    })
 }
 
 /// The database id in a key the phone was given; one that cannot be read is nobody's.

@@ -1166,6 +1166,112 @@ fn phone_dues(c: &Shared, asha: i64, said: &str, f: &mut Vec<String>) {
     }
 }
 
+/// Tailoring on the owner's phone (UI/UX foundation §18.24): its orders, measuring a customer
+/// while their order is typed here, correcting an order, and his own measurements.
+fn phone_tailoring(c: &Shared, f: &mut Vec<String>) {
+    use retail_link::books::{Found, OrderList, Question};
+    use retail_link::stitching::{Change, Saved};
+    eprintln!("selftest: tailoring on the phone");
+    let ui = c.ui();
+    let (t, app) = (ui.global::<Tailor>(), ui.global::<App>());
+    let ask = |q| crate::counter::books::answer(&c.store.borrow(), q).ok();
+    let owner = c.actor();
+    let paired = c.store.borrow_mut().pair_phone(&owner, "Demo phone", 3219, &[9; 64], false).is_ok();
+    let Some(phone) = c.store.borrow().paired_phones().unwrap_or_default().into_iter().next().filter(|_| paired) else { return check(false, "a phone is paired", f) };
+    let say = |change| crate::counter::stitching::save(c, &phone, change);
+    let pairs = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+    let boxes = || t.get_jobs().row_data(0).map(|j| j.measures.iter().map(|m| (m.name.to_string(), m.value.to_string())).collect::<Vec<_>>()).unwrap_or_default();
+
+    // His own garment, made on the phone, is on the computer's list.
+    let made = say(Change::Garment { garment: String::new(), was: String::new(), points_were: vec![], name: "sherwani".into(), points: pairs(&[("", "length"), ("", "seam length"), ("", "chest")]) });
+    go(c, "tailoring");
+    t.set_view(2);
+    t.invoke_view_changed();
+    let listed = t.get_kinds().iter().any(|k| k.name == "Sherwani" && k.fields == "Length, Seam Length, Chest");
+    check(made.ok && listed, &format!("a garment made on the phone is on the computer ({})", made.why), f);
+
+    // The order is being typed here when the phone measures its customer, a new one.
+    go(c, "tailoring-new");
+    let at = t.get_job_types().iter().position(|n| n == "Sherwani").unwrap_or(0) as i32;
+    t.invoke_job_type_changed(0, at);
+    t.set_phone("9845000077".into());
+    t.invoke_phone_changed("9845000077".into());
+    t.invoke_edit_measure(0, 2, "41".into());
+    t.invoke_edit_job(0, "charge".into(), "900".into());
+    let measured = say(Change::Measure { customer: String::new(), name: "Phone Meena".into(), phone: "9845000077".into(), garment: made.key.clone(), shown: vec![], taken: pairs(&[("Length", "42½"), ("Chest", "40")]) });
+    check(measured.ok && boxes() == pairs(&[("Length", "42½"), ("Seam Length", ""), ("Chest", "41")]) && t.get_name() == "Phone Meena",
+        &format!("numbers from the phone fill in, and what was typed here stays ({}, {:?})", measured.why, boxes()), f);
+
+    // He takes one measurement off and renames another while it is still being typed.
+    let points = pairs(&[("Length", "full length"), ("Chest", "Chest")]);
+    let changed = say(Change::Garment { garment: made.key.clone(), was: "Sherwani".into(), points_were: vec!["Length".into(), "Seam Length".into(), "Chest".into()], name: "Sherwani".into(), points });
+    let job = t.get_jobs().row_data(0);
+    check(changed.ok && boxes() == pairs(&[("Full Length", "42½"), ("Chest", "41")]) && job.is_some_and(|j| j.charge == "900"),
+        &format!("the order follows his new measurements and keeps its numbers ({}, {:?})", changed.why, boxes()), f);
+    t.invoke_save(false);
+    let order = t.get_d_id() as i64;
+    check(app.get_page() == "tailoring-detail", &format!("the order is saved ({})", t.get_error()), f);
+
+    let Some(Found::Stitching(all)) = ask(Question::Stitching { list: OrderList::ToStitch, search: String::new(), down_to: 0 }) else { return check(false, "the phone lists orders", f) };
+    let n = c.store.borrow().tailoring_counts().unwrap_or_default();
+    let row = all.rows.iter().find(|r| r.key == order.to_string());
+    check((all.to_stitch, all.ready, all.money_left) == (n.to_stitch, n.ready, n.owed) && row.is_some_and(|r| r.customer == "Phone Meena" && r.garments == "Sherwani" && r.left == "₹900"),
+        &format!("the phone's orders are the computer's ({row:?})"), f);
+    let sheet = |key: i64| match ask(Question::Order { key: key.to_string() }) { Some(Found::Order(o)) => Some(o), _ => None };
+    let Some(open) = sheet(order) else { return check(false, "the phone opens an order", f) };
+    let who = ask(Question::People { search: "meena".into() });
+    check(open.bill.is_empty() && !format!("{all:?}{open:?}{who:?}").contains("9845000077") && matches!(&who, Some(Found::People(p)) if p.people.iter().any(|p| p.ending == "0077")),
+        "no mobile number is in tailoring's lists, only how it ends", f);
+    let found = ask(Question::Garments { customer: measured.key.clone() });
+    check(matches!(&found, Some(Found::Garments(g)) if g.garments.iter().any(|g| g.name == "Sherwani" && g.last == pairs(&[("Full Length", "42½"), ("Chest", "41")]) && g.last_day == "Today")),
+        "the phone has the numbers the order was saved with", f);
+
+    // Corrected on the phone while Edit order is open here: that form may not put the old ones back.
+    let fix = |taken: &[(&str, &str)], shown: &retail_link::books::OrderSheet| Change::MeasureJob { order: order.to_string(), job: shown.jobs[0].key.clone(), shown: shown.jobs[0].measured.clone(), taken: pairs(taken) };
+    let fixed = say(fix(&[("Full Length", "43"), ("Chest", "41")], &open));
+    check(fixed.ok && t.get_d_jobs().row_data(0).is_some_and(|j| j.measures.iter().any(|m| m.name == "Full Length" && m.value == "43")), "a correction on the phone shows on the open order", f);
+    t.invoke_edit_order();
+    let now = sheet(order).unwrap_or_default();
+    // With nobody signed in, as when the owner is at home.
+    let (user, page) = (c.user.borrow_mut().take(), app.get_page());
+    app.set_page("signin".into());
+    let alone = say(fix(&[("Full Length", "44"), ("Chest", "41")], &now));
+    *c.user.borrow_mut() = user;
+    app.set_page(page);
+    let stale = say(fix(&[("Full Length", "45")], &open));
+    check(alone.ok && !stale.ok && stale.why == retail_store::tailoring_phone::CHANGED_ON_PC, "it needs nobody signed in, and an old page on the phone changes nothing", f);
+    t.invoke_edit_measure(0, 1, "39".into());
+    t.invoke_save(false);
+    let kept = sheet(order).map(|o| o.jobs[0].measured.clone()).unwrap_or_default();
+    check(t.get_error().contains("changed on the phone") && kept == pairs(&[("Full Length", "44"), ("Chest", "41")]), &format!("Edit order does not undo the phone's correction ({}, {kept:?})", t.get_error()), f);
+
+    // Handed over, its bill can go on WhatsApp from the phone.
+    let (user, id) = (c.actor(), order);
+    let handed = c.store.borrow_mut().set_tailoring_status(&user, id, "ready", "").is_ok() && {
+        t.invoke_open(order as i32);
+        t.invoke_pay(crate::tailoring::HAND_OVER);
+        t.invoke_save_pay();
+        t.get_dialog_error().is_empty()
+    };
+    let done = sheet(order).unwrap_or_default();
+    let shared = ask(Question::Share { key: done.bill.clone() });
+    check(handed && done.row.left == "Paid" && matches!(&shared, Some(Found::Share(b)) if b.phone == "919845000077" && b.pdf.starts_with(b"%PDF")), &format!("a stitching bill goes out from the phone ({handed}, {}, {})", done.bill, done.row.left), f);
+
+    // The window for a job is open here when the phone changes the same job, then removes it.
+    go(c, "tailoring");
+    t.set_view(2);
+    t.invoke_view_changed();
+    t.invoke_kind_open(made.key.parse().unwrap_or(0));
+    let again = say(Change::Garment { garment: made.key.clone(), was: "Sherwani".into(), points_were: vec!["Full Length".into(), "Chest".into()], name: "Sherwani".into(), points: pairs(&[("Chest", "Chest"), ("Full Length", "Full Length")]) });
+    t.invoke_kw_save();
+    check(again.ok && t.get_kw_error().contains("on the phone"), &format!("a job changed on the phone is not saved over ({})", t.get_kw_error()), f);
+    t.set_kw_open(false);
+    let gone = say(Change::RemoveGarment { garment: made.key.clone(), name: "Sherwani".into() });
+    check(gone.ok && !t.get_kinds().iter().any(|k| k.name == "Sherwani"), "a garment removed on the phone leaves the computer's list", f);
+    let _ = c.store.borrow_mut().remove_phone(&owner, owner.id);
+    check(!say(Change::RemoveGarment { garment: "1".into(), name: "Blouse".into() }).ok && Saved::default() != gone, "a removed phone changes nothing", f);
+}
+
 /// Dues on the computer (UI/UX foundation §5.4), for a customer who has owed for three weeks:
 /// the list and its total, her bills, the message with WhatsApp, Sent and Called, Collect, and
 /// what is being typed while the phone sends a reminder.
@@ -2263,6 +2369,8 @@ fn run(c: &Shared) -> Vec<String> {
         t.set_cancel_reason("Selftest".into());
         t.invoke_cancel_order();
     }
+
+    phone_tailoring(c, &mut f);
 
     eprintln!("selftest: return");
     go(c, "returns");

@@ -76,6 +76,7 @@ pub mod shelf;
 pub mod startup;
 pub mod tailoring;
 pub mod tailoring_money;
+pub mod tailoring_phone;
 pub mod vendor_history;
 pub mod test_bill;
 pub mod what_if;

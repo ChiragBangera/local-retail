@@ -513,7 +513,7 @@ internal fun Amounts(bill: CounterBill) {
 
 /** Asks the shop PC for the bill's PDF, then opens WhatsApp with it; the owner presses send there. */
 @Composable
-private fun SendBill(model: LinkModel, key: String) {
+internal fun SendBill(model: LinkModel, key: String) {
     val c = colours
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

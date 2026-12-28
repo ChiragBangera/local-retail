@@ -95,9 +95,9 @@ struct Target {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Person {
-    id: Option<i64>,
-    name: String,
+pub(crate) struct Person {
+    pub(crate) id: Option<i64>,
+    pub(crate) name: String,
     phone: String,
     gstin: String,
     state: String,
@@ -265,7 +265,7 @@ fn supply_for(conn: &Connection, b: &Bill, to: &Person) -> StoreResult<SupplyKin
 }
 
 /// The customer it goes to: a saved one, or a new one with a name and a mobile.
-fn find_or_add(tx: &Transaction, who: &CartCustomer) -> StoreResult<Person> {
+pub(crate) fn find_or_add(tx: &Transaction, who: &CartCustomer) -> StoreResult<Person> {
     let phone = normalize_phone(&who.phone);
     let id = match who.id {
         Some(id) => Some(id),

@@ -1,6 +1,7 @@
 //! Tailoring screens: the list of orders, the tailoring business's own money, the owner's
 //! jobs and measurements, a new order, and an order's page.
 
+use retail_link::stitching::Change;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -94,6 +95,8 @@ struct NewOrder {
     unlisted: Vec<JobType>,
     /// The order being edited, and what is paid on it.
     editing: Option<(i64, Paise)>,
+    /// That order as it was opened.
+    shown: Option<OrderDetail>,
     jobs: Vec<JobData>,
     customer_id: Option<i64>,
     model: Rc<VecModel<JobForm>>,
@@ -106,6 +109,8 @@ struct KindForm {
     id: Option<i64>,
     on_order: Option<usize>,
     fields: Vec<JobField>,
+    /// The job as it was opened, to notice one changed on the owner's phone meanwhile.
+    shown: Option<JobType>,
     /// Their names as the boxes show them, with an empty one at the end.
     boxes: Rc<VecModel<SharedString>>,
 }
@@ -686,6 +691,7 @@ fn start_edit(ctx: &Shared, st: &St, id: i64) {
             })
             .collect();
     }
+    st.borrow_mut().new.shown = Some(o.clone());
     load_kinds(ctx, st);
     let ui = ctx.ui();
     let t = ui.global::<Tailor>();
@@ -727,6 +733,7 @@ fn open_kind(ctx: &Shared, st: &St, id: Option<i64>, on_order: Option<usize>) {
         let k = &mut st.borrow_mut().kind;
         k.id = kind.map(|k| k.id);
         k.on_order = on_order;
+        k.shown = kind.cloned();
         k.fields = kind.map(|k| k.fields.iter().map(|f| JobField { was: f.clone(), name: f.clone() }).collect()).unwrap_or_default();
     }
     show_fields(ctx, st);
@@ -754,10 +761,13 @@ fn save_kind(ctx: &Shared, st: &St) {
         Ok(c) => c,
         Err(e) => return t.set_kw_error(format!("Usual charge: {e}").into()),
     };
-    let (id, on_order, fields) = {
+    let (id, on_order, fields, shown) = {
         let k = &st.borrow().kind;
-        (k.id, k.on_order, k.fields.clone())
+        (k.id, k.on_order, k.fields.clone(), k.shown.clone())
     };
+    if id.is_some() && !ctx.store.borrow().job_types().unwrap_or_default().iter().any(|k| Some(k) == shown.as_ref()) {
+        return t.set_kw_error("Changed on the phone. Close this and open it again".into());
+    }
     let owner = ctx.actor();
     let saved = ctx.store.borrow_mut().save_job_type(&owner, id, &t.get_kw_name(), charge, &fields);
     let kind = match saved {
@@ -777,26 +787,7 @@ fn save_kind(ctx: &Shared, st: &St) {
                     *old = j;
                 }
             } else {
-                let fresh = blank_job(ctx, n, kind);
-                for j in n.jobs.iter_mut().filter(|j| j.kind == kind) {
-                    let mut measures = fresh.measures.clone();
-                    for (name, value) in &mut measures {
-                        let was = fields.iter().find(|f| same_name(&f.name, name)).map(|f| f.was.clone()).unwrap_or_default();
-                        if let Some((_, v)) = j.measures.iter().find(|(n, _)| same_name(n, name) || same_name(n, &was)) {
-                            *value = v.clone();
-                        }
-                    }
-                    // An order's own measurements stay on it, whatever is measured from now on.
-                    if n.editing.is_some() {
-                        let gone = |name: &str| !fields.iter().any(|f| same_name(&f.was, name)) && !measures.iter().any(|(m, _)| same_name(m, name));
-                        let own: Vec<_> = j.measures.iter().filter(|(name, v)| !v.trim().is_empty() && gone(name)).cloned().collect();
-                        measures.extend(own);
-                    }
-                    j.measures = measures;
-                    if before.is_some_and(|b| j.charge.trim() == plain(b)) {
-                        j.charge = fresh.charge.clone();
-                    }
-                }
+                kind_changed(ctx, n, kind, &fields, before);
             }
         }
         None => refresh(ctx),
@@ -805,6 +796,110 @@ fn save_kind(ctx: &Shared, st: &St) {
         push_jobs(ctx, st);
     }
     ctx.toast("Saved. New orders use it from now on", "success");
+}
+
+/// The order being typed follows a job whose measurements changed, and keeps what is typed.
+fn kind_changed(ctx: &Shared, n: &mut NewOrder, kind: i64, fields: &[JobField], charge: Option<Paise>) {
+    let fresh = blank_job(ctx, n, kind);
+    for j in n.jobs.iter_mut().filter(|j| j.kind == kind) {
+        let mut measures = fresh.measures.clone();
+        for (name, value) in &mut measures {
+            let was = fields.iter().find(|f| same_name(&f.name, name)).map(|f| f.was.clone()).unwrap_or_default();
+            if let Some((_, v)) = j.measures.iter().find(|(n, _)| same_name(n, name) || same_name(n, &was)) {
+                *value = v.clone();
+            }
+        }
+        // An order's own measurements stay on it, whatever is measured from now on.
+        if n.editing.is_some() {
+            let gone = |name: &str| !fields.iter().any(|f| same_name(&f.was, name)) && !measures.iter().any(|(m, _)| same_name(m, name));
+            let own: Vec<_> = j.measures.iter().filter(|(name, v)| !v.trim().is_empty() && gone(name)).cloned().collect();
+            measures.extend(own);
+        }
+        j.measures = measures;
+        if charge.is_some_and(|b| j.charge.trim() == plain(b)) {
+            j.charge = fresh.charge.clone();
+        }
+    }
+}
+
+thread_local! {
+    /// The pages' state, for what the owner's phone changes behind them.
+    static OPEN: RefCell<std::rc::Weak<RefCell<State>>> = RefCell::default();
+}
+
+/// Something was saved from the owner's phone: the page that is open follows. An order being
+/// typed takes new numbers only where nothing else was typed.
+pub fn changed_on_phone(ctx: &Shared, change: &Change, id: i64) {
+    let Some(st) = OPEN.with(|o| o.borrow().upgrade()) else { return };
+    let ui = ctx.ui();
+    let t = ui.global::<Tailor>();
+    match ui.global::<App>().get_page().as_str() {
+        "tailoring" => refresh(ctx),
+        // A window over the order keeps what is typed in it; the order is read again after.
+        "tailoring-detail" if st.borrow().order == id && matches!(change, Change::MeasureJob { .. }) && !t.get_pay_open() && !t.get_date_open() && !t.get_cancel_open() => {
+            open_order(ctx, &st, id);
+        }
+        "tailoring-new" => {
+            let followed = match change {
+                Change::Measure { garment, shown, taken, .. } => measured_on_phone(ctx, &st, id, garment.parse().unwrap_or(0), shown, taken),
+                Change::Garment { points, .. } => {
+                    let before = st.borrow().new.kinds.iter().find(|k| k.id == id).map(|k| k.default_charge);
+                    load_kinds(ctx, &st);
+                    let fields: Vec<JobField> = points.iter().map(|(was, name)| JobField { was: was.clone(), name: retail_store::tailoring::point_name(name) }).collect();
+                    kind_changed(ctx, &mut st.borrow_mut().new, id, &fields, before);
+                    true
+                }
+                Change::RemoveGarment { .. } => {
+                    // The order keeps the job it is on, as one booked before does.
+                    let n = &mut st.borrow_mut().new;
+                    if let Some(k) = n.kinds.iter().find(|k| k.id == id).filter(|_| n.jobs.iter().any(|j| j.kind == id)).cloned() {
+                        let kept = -(n.unlisted.len() as i64) - 1;
+                        n.unlisted.push(JobType { id: kept, ..k });
+                        n.jobs.iter_mut().filter(|j| j.kind == id).for_each(|j| j.kind = kept);
+                    }
+                    true
+                }
+                Change::MeasureJob { .. } => false,
+            };
+            if followed {
+                load_kinds(ctx, &st);
+                push_jobs(ctx, &st);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The customer of the new order being typed was measured on the phone.
+fn measured_on_phone(ctx: &Shared, st: &St, customer: i64, garment: i64, shown: &[(String, String)], taken: &[(String, String)]) -> bool {
+    let ui = ctx.ui();
+    let t = ui.global::<Tailor>();
+    let mut s = st.borrow_mut();
+    let n = &mut s.new;
+    if n.editing.is_some() {
+        return false;
+    }
+    if n.customer_id.is_none() {
+        // Someone new, made a customer by the phone.
+        let typed = normalize_phone(&t.get_phone());
+        let Some(c) = ctx.store.borrow().customer_by_phone(&typed).ok().flatten().filter(|c| c.id == customer) else { return false };
+        n.customer_id = Some(c.id);
+        t.set_name(c.name.into());
+        t.set_found("Existing customer".into());
+    }
+    if n.customer_id != Some(customer) {
+        return false;
+    }
+    let of = |all: &[(String, String)], name: &str| all.iter().find(|(m, _)| same_name(m, name)).map(|(_, v)| v.clone()).unwrap_or_default();
+    for j in n.jobs.iter_mut().filter(|j| j.kind == garment) {
+        for (name, value) in &mut j.measures {
+            if value.trim().is_empty() || *value == of(shown, name) {
+                *value = of(taken, name);
+            }
+        }
+        j.note = "Measured on the phone".into();
+    }
+    true
 }
 
 /// What was typed for a job stays when it becomes another kind of job.
@@ -1069,6 +1164,7 @@ fn url_encode(s: &str) -> String {
 
 pub fn wire(ctx: &Shared) {
     let st: St = Rc::new(RefCell::new(State::default()));
+    OPEN.with(|o| *o.borrow_mut() = Rc::downgrade(&st));
     let s = st.clone();
     ctx.on_page("tailoring", move |c| opened(c, &s));
     let s = st.clone();
@@ -1518,7 +1614,8 @@ fn save_edit(ctx: &Shared, st: &St, id: i64, print: bool) {
         Err(e) => return t.set_error(e.into()),
     };
     let user = ctx.actor();
-    let saved = ctx.store.borrow_mut().update_tailoring_order(&user, id, &change);
+    let Some(shown) = st.borrow().new.shown.clone() else { return };
+    let saved = ctx.store.borrow_mut().update_tailoring_order_seen(&user, &shown, &change);
     match saved {
         Ok(()) => {
             ctx.toast("Order saved", "success");

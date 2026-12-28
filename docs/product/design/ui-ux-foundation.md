@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.42 |
+| Version | 0.43 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1255,9 +1255,9 @@ figures share a right edge. Use a dash for an unavailable percentage. Show
 the held count beside the cashier only when there are held bills. Their items
 and totals stay out of the current bill.
 
-### 18.12 Counter, Bills, Dues, and Products
+### 18.12 Counter, Bills, Dues, Tailoring, and Products
 
-The unlocked app has four places along the bottom, always in reach: Counter (the live
+The unlocked app has five places along the bottom, always in reach: Counter (the live
 bill), Bills, Dues, and Products, each a picture with one word. The words are all one
 size: the phone's own, or the largest at which the longest fits its place, so none is
 cut at 200%. Tapping the place already open goes back to its first page. Leaving the app
@@ -1409,10 +1409,38 @@ with Not sent on the left and Sent on the right, the same sheet as §18.6. Nothi
 it, and it comes back after a lock or a lost connection. Only Sent is recorded, on the PC,
 once a day for each customer.
 
+### 18.24 Tailoring
+
+Tailoring has the stitching orders, and it is where a customer is measured. It is a business
+of its own: its money is on its own orders and in no total of the shop's.
+
+The orders are in short lists with their numbers (To stitch, Ready, Money left, All). A row
+has the customer, the garments, what is left to pay, and the day it is due, in the warning
+colour when it is close or late. An order has each garment's measurements, its dates, every
+payment, and what is left. Change on a garment corrects its measurements. Once it is handed
+over, its stitching bill goes on WhatsApp as any bill does (§18.21). Charges, dates, advances
+and handing over stay on the PC.
+
+Measure is the one big button, and asks one thing to a page: who, which garment, the numbers.
+Someone new needs a mobile and a name; a mobile the shop has already is that customer. The
+last numbers are filled in, and "was 42" stays beside one that is changed. The number keypad
+comes with ¼, ½ and ¾ above it and ABC for a word; Next goes to the next one. The numbers are
+on the PC at once: an order being typed there for that customer fills in, except where
+something was typed.
+
+What is measured for a garment is the owner's own list, the same one as on the PC (§5.7). Type
+over a name to change it, move it up, or take it off; orders booked before keep theirs. It
+opens from Garments, or from the numbers page while measuring, where what is typed stays.
+
+Nothing is saved over something changed on the PC meanwhile, nor the other way round: it says
+"Changed on the PC", loads the new numbers, and keeps what was typed. Numbers being typed wait
+in memory over a lock or a lost connection, never in the phone's storage.
+
 ## 19. Revision history
 
 | Date | Version | Change |
 | --- | --- | --- |
+| 2026-12-28 | 0.43 | Tailoring on the phone, from the user (the owner wants his stitching orders there and to take measurements in the app, because it is easier than on the computer): a fifth place along the bottom (§18.12) with the orders, measuring one question to a page, and his own list of what is measured, the same as the PC's (§18.24). |
 | 2026-12-26 | 0.40 | Dues on the computer too, from the user ("dues are not only for the phone, it should be on the computer app also"): a page of its own after Returns & exchanges, with who owes, their bills, Collect, and the reminder (§5.4). It takes the place of the Owe money filter and the Owes money list on Customers, and dues leave Reminders today (§4.1, §4.3). |
 | 2026-12-25 | 0.39 | Dues on the phone, from the user ("track how much is left to come from a customer, which customer … always there in the mobile one", with a WhatsApp message straight to them): a fourth place along the bottom (§18.12), who owes with the longest unpaid first, each unpaid bill, and a reminder on WhatsApp that is recorded only when the owner says it went (§18.23). |
 | 2026-12-25 | 0.38 | Whose it is, and what was ordered, from the user (a bill or an order in the wrong name could not be put right): Change customer beside the name on bills and stitching orders, one window for both; Edit order in the booking form until it is handed over, then its measurements and notes only (§5.5). |

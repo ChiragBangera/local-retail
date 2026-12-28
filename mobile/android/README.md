@@ -76,6 +76,25 @@ Customers without a mobile, or who asked for no messages, have no button.
 A customer's mobile number reaches the phone only when you tap **WhatsApp**. The app does
 not show or keep it.
 
+## Tailoring
+
+**Tailoring** has the stitching orders: to stitch, ready, with money left, or all. Open one
+for its measurements, dates and payments. **Change** corrects a garment's measurements, and
+once the order is handed over its stitching bill can go on WhatsApp. Charges, dates,
+advances and handing over stay on the PC.
+
+**Measure** takes a customer's measurements. Choose the customer, or **New customer** with a
+mobile and a name, then the garment. The last numbers are filled in: change what differs and
+tap **Save**. They are on the PC at once, and fill in on that customer's next order.
+
+**Garments**, beside it, is the list of what is measured for each one,
+the same as **Tailoring → Jobs and measurements** on the PC. Type over a name to change it,
+move it up, take it off, or add one. Orders already booked keep theirs.
+
+If something was changed on the PC meanwhile, the app says **Changed on the PC** and nothing
+is saved over it. **Load the new ones** keeps what you typed. What is being typed stays over
+a lock or a lost connection until the app is closed.
+
 ## Products
 
 Pick an item or a brand, then narrow by the other one or by sub-item, or search by name,
@@ -83,10 +102,10 @@ size, colour or code. Prices and pieces left are read from the PC each time.
 
 Bills of other days, WhatsApp and products need Local Retail 1.0.26 or later on the shop
 PC. Until it is updated the phone shows today's bills. **Dues** needs a version newer
-than 1.0.27.
+than 1.0.27, and **Tailoring** one newer than 1.0.31.
 
 Nobody has to be signed in on the PC: while it is locked the counter says **No one signed
-in**, and bills, dues and products still open. Before 1.0.31 locking the PC closed them.
+in**, and everything else still opens. Before 1.0.31 locking the PC closed them.
 
 ### Outside the shop
 
@@ -97,7 +116,7 @@ disconnects active phones. Pairings and pending requests remain in place.
 With it off, the PC accepts local network connections only.
 
 The PC must be on, online and running Local Retail. Open the phone app over Wi-Fi or
-mobile data, tap **Reconnect** and unlock the phone. Bills, dues and products open
+mobile data, tap **Reconnect** and unlock the phone. Everything but the live bill opens
 even while the PC is locked; the live bill and discount reviews need someone at the till.
 
 With remote access on, the counter and phone try direct routes and can

@@ -9,6 +9,7 @@
 //! admits one phone per listener, first by check number and grant, then by its pinned key.
 
 pub mod books;
+pub mod stitching;
 #[cfg(feature = "push")]
 pub mod push;
 
@@ -274,6 +275,7 @@ impl std::fmt::Debug for Subscription {
     }
 }
 
+type StitchHandler = Box<dyn Fn(stitching::Change, tokio::sync::oneshot::Sender<stitching::Saved>) + Send + Sync>;
 type RemindedHandler = Box<dyn Fn(String, tokio::sync::oneshot::Sender<bool>) + Send + Sync>;
 type SubscriptionHandler = Box<dyn Fn(Option<Subscription>, tokio::sync::oneshot::Sender<bool>) + Send + Sync>;
 
@@ -289,13 +291,14 @@ enum Request {
     Look { question: books::Question },
     /// The owner sent this customer a dues reminder on WhatsApp.
     Reminded { key: String },
+    Stitch { change: stitching::Change },
 }
 
 /// The PC's reply to a request.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Reply {
-    Welcome { shop: String, #[serde(default)] counter: bool, #[serde(default)] demo: bool, #[serde(default)] push: bool, #[serde(default)] books: bool, #[serde(default)] dues: bool },
+    Welcome { shop: String, #[serde(default)] counter: bool, #[serde(default)] demo: bool, #[serde(default)] push: bool, #[serde(default)] books: bool, #[serde(default)] dues: bool, #[serde(default)] stitching: bool },
     Refused { why: String },
     Pong { n: u32 },
 }
@@ -497,6 +500,7 @@ struct Counter {
     handler: OnceLock<ReviewHandler>,
     subscribe: OnceLock<SubscriptionHandler>,
     reminded: OnceLock<RemindedHandler>,
+    stitch: OnceLock<StitchHandler>,
     latest: watch::Sender<Option<Arc<LiveBill>>>,
 }
 
@@ -600,7 +604,7 @@ impl Shop {
         if let Some(keys) = saved {
             let _ = paired.set(keys.phone);
         }
-        let counter = Counter { demo, paired, reviews: AtomicBool::new(false), handler: OnceLock::new(), subscribe: OnceLock::new(), reminded: OnceLock::new(), reader: OnceLock::new(), books: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
+        let counter = Counter { demo, paired, reviews: AtomicBool::new(false), handler: OnceLock::new(), subscribe: OnceLock::new(), reminded: OnceLock::new(), stitch: OnceLock::new(), reader: OnceLock::new(), books: OnceLock::new(), claimed: AtomicBool::new(false), active: Mutex::default(), latest: watch::channel(None).0 };
         Self::listen(shop, net, endpoint, Some(counter))
     }
 
@@ -681,6 +685,20 @@ impl Shop {
         let c = self.may_write(conn).await?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         c.reminded.get()?(key, tx);
+        tokio::time::timeout(REPLY_TIME, rx).await.ok()?.ok()
+    }
+
+    /// Saves measurements and garments from the phone. Saying it twice must be safe, as above.
+    pub fn on_stitch(&self, save: impl Fn(stitching::Change, tokio::sync::oneshot::Sender<stitching::Saved>) + Send + Sync + 'static) {
+        if let Some(c) = &self.counter {
+            let _ = c.stitch.set(Box::new(save));
+        }
+    }
+
+    async fn stitch(&self, conn: &Connection, change: stitching::Change) -> Option<stitching::Saved> {
+        let c = self.may_write(conn).await?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        c.stitch.get()?(change, tx);
         tokio::time::timeout(REPLY_TIME, rx).await.ok()?.ok()
     }
 
@@ -810,6 +828,7 @@ impl Shop {
             push: self.counter.is_some() && self.net == Net::Internet && cfg!(feature = "push"),
             books: self.counter.is_some(),
             dues: self.counter.is_some(),
+            stitching: self.counter.is_some(),
         };
         if send(&mut send_s, &welcome).await.is_err() {
             if self.counter.is_some() && !resume { let _ = tx.send(Event::Gone { phone }); }
@@ -853,6 +872,10 @@ impl Shop {
                 }
                 Ok(Request::Reminded { key }) => {
                     let saved = self.reminded(&conn, key).await.unwrap_or(false);
+                    let _ = send(&mut send_s, &saved).await;
+                }
+                Ok(Request::Stitch { change }) => {
+                    let saved = self.stitch(&conn, change).await.unwrap_or_default();
                     let _ = send(&mut send_s, &saved).await;
                 }
                 Ok(Request::Review { version, action }) => {
@@ -939,6 +962,8 @@ pub struct Phone {
     pub books: bool,
     /// It can say who owes, and record a reminder (not before 1.0.29).
     pub dues: bool,
+    /// Stitching orders and measuring (not before 1.0.32).
+    pub stitching: bool,
     n: AtomicU32,
 }
 
@@ -982,10 +1007,10 @@ impl Phone {
         let (mut send_s, mut recv_s) = conn.open_bi().await.map_err(lost)?;
         send(&mut send_s, &Request::Hello { code: invite.code.clone(), phone: phone.to_string(), counter: true, remember: true, reviews: true }).await?;
         match receive(&mut recv_s, REPLY_TIME).await? {
-            Reply::Welcome { shop, counter, demo, push, books, dues } => {
+            Reply::Welcome { shop, counter, demo, push, books, dues, stitching } => {
                 if resume && !counter { return Err(lost("wrong counter")); }
                 let check = counter.then(|| check_number(conn.remote_id(), endpoint.id()));
-                Ok(Phone { endpoint, conn, shop, check, demo, push, books, dues, saved_addr: invite.addr.clone(), n: AtomicU32::new(0) })
+                Ok(Phone { endpoint, conn, shop, check, demo, push, books, dues, stitching, saved_addr: invite.addr.clone(), n: AtomicU32::new(0) })
             }
             Reply::Refused { why } => Err(LinkError::Refused(why)),
             Reply::Pong { .. } => Err(lost("an unexpected reply")),
@@ -1017,6 +1042,13 @@ impl Phone {
     pub async fn reminded(&self, key: String) -> Result<bool, LinkError> {
         let (mut out, mut input) = self.conn.open_bi().await.map_err(lost)?;
         send(&mut out, &Request::Reminded { key }).await?;
+        receive(&mut input, REPLY_TIME).await
+    }
+
+    /// Saves a measuring or a garment on the shop PC. Safe to say again.
+    pub async fn stitch(&self, change: stitching::Change) -> Result<stitching::Saved, LinkError> {
+        let (mut out, mut input) = self.conn.open_bi().await.map_err(lost)?;
+        send(&mut out, &Request::Stitch { change }).await?;
         receive(&mut input, REPLY_TIME).await
     }
 
@@ -1197,17 +1229,37 @@ mod tests {
         shop.close().await;
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn measurements_are_saved_only_for_the_paired_phone() {
+        use crate::stitching::{Change, Saved};
+        let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
+        let phone = Phone::connect(&shop.invite().await, "Reader", Net::LocalOnly).await.unwrap();
+        let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
+        assert!(phone.stitching);
+        shop.on_stitch(|change, tx| {
+            let Change::MeasureJob { order, taken, .. } = change else { panic!() };
+            let _ = tx.send(Saved { ok: true, why: taken[0].1.clone(), key: order });
+        });
+        let change = || Change::MeasureJob { order: "7".into(), job: "1".into(), shown: vec![], taken: vec![("Length".into(), "42½".into())] };
+        assert_eq!(phone.stitch(change()).await.unwrap(), Saved::default(), "not before the PC has let the phone in");
+        shop.remember(key);
+        shop.publish(LiveBill { state: SIGNED_OUT.into(), ..Default::default() });
+        assert_eq!(phone.stitch(change()).await.unwrap(), Saved { ok: true, why: "42½".into(), key: "7".into() }, "nobody is signed in on the PC");
+        phone.close().await;
+        shop.close().await;
+    }
+
     /// Old and new, both ways round: a flag missing in the welcome is no, and a question this
     /// PC does not know fails alone, without ending the link.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_older_pc_or_phone_keeps_its_link() {
         let old = r#"{"t":"welcome","shop":"Demo","counter":true,"demo":false,"push":true,"books":true}"#;
-        assert!(matches!(serde_json::from_str(old).unwrap(), Reply::Welcome { books: true, dues: false, .. }));
+        assert!(matches!(serde_json::from_str(old).unwrap(), Reply::Welcome { books: true, dues: false, stitching: false, .. }));
         // An older phone reads only the fields it knows.
         #[derive(Deserialize)]
         #[serde(tag = "t", rename_all = "snake_case")]
         enum OldReply { Welcome { shop: String, #[serde(default)] books: bool } }
-        let new = serde_json::to_string(&Reply::Welcome { shop: "Demo".into(), counter: true, demo: false, push: false, books: true, dues: true }).unwrap();
+        let new = serde_json::to_string(&Reply::Welcome { shop: "Demo".into(), counter: true, demo: false, push: false, books: true, dues: true, stitching: true }).unwrap();
         let OldReply::Welcome { shop, books } = serde_json::from_str(&new).unwrap();
         assert!(shop == "Demo" && books);
 

@@ -1,6 +1,7 @@
 //! An owner has one paired phone. Only the PIN-confirmed peer may come back.
 //! Each listener has its own key and lifetime, including while it is starting.
 pub(crate) mod books;
+pub(crate) mod stitching;
 pub(crate) mod today;
 
 use std::sync::Arc;
@@ -159,6 +160,15 @@ fn enable_owner(c: &Shared, session: &Session) {
             if reply.is_closed() { return; }
             let valid = c.counter.borrow().iter().any(|s| s.id == id && s.online && s.owner == Some(phone.owner_id));
             let _ = reply.send(valid && reminded(c, &phone, &key));
+        });
+    });
+    let grant = phone.clone();
+    shop.on_stitch(move |change, reply| {
+        let phone = grant.clone();
+        ctx::later(move |c| {
+            if reply.is_closed() { return; }
+            let valid = c.counter.borrow().iter().any(|s| s.id == id && s.online && s.owner == Some(phone.owner_id));
+            let _ = reply.send(if valid { stitching::save(c, &phone, change) } else { Default::default() });
         });
     });
     let paired = phone.clone();

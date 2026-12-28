@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use retail_link::books::{self, Found};
+use retail_link::stitching::Change;
 use retail_link::{IncomingAsk, Invite, LinkError, Net, Phone};
 use tokio::runtime::Runtime;
 
@@ -47,6 +48,104 @@ pub struct InviteInfo {
 #[uniffi::export]
 pub fn read_invite(text: String) -> Result<InviteInfo, PhoneError> {
     Ok(InviteInfo { shop: Invite::from_text(&text)?.shop })
+}
+
+/// The lists on the phone's Tailoring page.
+#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub enum OrderList {
+    ToStitch,
+    Ready,
+    MoneyLeft,
+    All,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct StitchingPage {
+    /// How many wait in each list, whichever is open.
+    pub to_stitch: i64,
+    pub ready: i64,
+    pub money_left: i64,
+    pub count: i64,
+    pub rows: Vec<OrderRow>,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct OrderRow {
+    pub key: String,
+    pub number: String,
+    pub customer: String,
+    pub garments: String,
+    pub state: String,
+    pub day: String,
+    /// "late", "soon", "good", or empty.
+    pub tone: String,
+    pub left: String,
+}
+
+impl From<books::OrderRow> for OrderRow {
+    fn from(r: books::OrderRow) -> Self {
+        OrderRow { key: r.key, number: r.number, customer: r.customer, garments: r.garments, state: r.state, day: r.day, tone: r.tone, left: r.left }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct OrderSheet {
+    pub row: OrderRow,
+    pub jobs: Vec<OrderJob>,
+    pub dates: Vec<SummaryRow>,
+    pub money: Vec<SummaryRow>,
+    pub notes: String,
+    /// What to share; empty while there is no stitching bill.
+    pub bill: String,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct OrderJob {
+    pub key: String,
+    pub title: String,
+    pub garment: String,
+    pub detail: String,
+    pub measured: Vec<Taken>,
+    pub points: Vec<String>,
+    pub can_measure: bool,
+}
+
+/// One measurement: "Length", "42½".
+#[derive(Debug, uniffi::Record)]
+pub struct Taken {
+    pub point: String,
+    pub value: String,
+}
+
+/// A customer to measure, told from another of the same name by the end of their mobile.
+#[derive(Debug, uniffi::Record)]
+pub struct Person {
+    pub key: String,
+    pub name: String,
+    pub ending: String,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct Garment {
+    pub key: String,
+    pub name: String,
+    pub points: Vec<String>,
+    pub last: Vec<Taken>,
+    pub last_day: String,
+}
+
+/// What is measured, and the name it had before; empty for a new one.
+#[derive(Debug, uniffi::Record)]
+pub struct Point {
+    pub was: String,
+    pub name: String,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct Saved {
+    pub ok: bool,
+    pub why: String,
+    pub key: String,
 }
 
 /// How a message to the shop PC went.
@@ -535,6 +634,71 @@ impl ShopLink {
         Ok(on_runtime(async move { phone.reminded(key).await }).await??)
     }
 
+    /// The shop PC has Tailoring for the phone; an older one has not.
+    pub fn supports_stitching(&self) -> bool {
+        self.phone.stitching
+    }
+
+    /// A list of stitching orders, from the first down to at least `down_to`.
+    pub async fn stitching(&self, list: OrderList, search: String, down_to: u32) -> Result<StitchingPage, PhoneError> {
+        let list = match list {
+            OrderList::ToStitch => books::OrderList::ToStitch,
+            OrderList::Ready => books::OrderList::Ready,
+            OrderList::MoneyLeft => books::OrderList::MoneyLeft,
+            OrderList::All => books::OrderList::All,
+        };
+        let Found::Stitching(s) = self.look(books::Question::Stitching { list, search, down_to }).await? else { return Err(gone()) };
+        Ok(StitchingPage { to_stitch: s.to_stitch, ready: s.ready, money_left: s.money_left, count: s.count, rows: s.rows.into_iter().map(Into::into).collect() })
+    }
+
+    pub async fn order(&self, key: String) -> Result<OrderSheet, PhoneError> {
+        let Found::Order(o) = self.look(books::Question::Order { key }).await? else { return Err(gone()) };
+        let rows = |v: Vec<(String, String)>| v.into_iter().map(|(label, amount)| SummaryRow { label, amount }).collect();
+        Ok(OrderSheet {
+            row: o.row.into(),
+            jobs: o.jobs.into_iter().map(|j| OrderJob {
+                key: j.key, title: j.title, garment: j.garment, detail: j.detail, measured: numbers(j.measured), points: j.points, can_measure: j.can_measure,
+            }).collect(),
+            dates: rows(o.dates),
+            money: rows(o.money),
+            notes: o.notes,
+            bill: o.bill,
+        })
+    }
+
+    /// Customers to measure, by name or mobile.
+    pub async fn people(&self, search: String) -> Result<Vec<Person>, PhoneError> {
+        let Found::People(p) = self.look(books::Question::People { search }).await? else { return Err(gone()) };
+        Ok(p.people.into_iter().map(|p| Person { key: p.key, name: p.name, ending: p.ending }).collect())
+    }
+
+    /// What is stitched and measured, with this customer's last numbers.
+    pub async fn garments(&self, customer: String) -> Result<Vec<Garment>, PhoneError> {
+        let Found::Garments(g) = self.look(books::Question::Garments { customer }).await? else { return Err(gone()) };
+        Ok(g.garments.into_iter().map(|g| Garment { key: g.key, name: g.name, points: g.points, last: numbers(g.last), last_day: g.last_day }).collect())
+    }
+
+    /// Saves a customer's numbers for a garment: one the shop has, by key, or a new one with a
+    /// name and a mobile. `shown` is what [`ShopLink::garments`] gave. Safe to say again.
+    pub async fn measure(&self, customer: String, name: String, mobile: String, garment: String, shown: Vec<Taken>, taken: Vec<Taken>) -> Result<Saved, PhoneError> {
+        self.stitch(Change::Measure { customer, name, phone: mobile, garment, shown: pairs(shown), taken: pairs(taken) }).await
+    }
+
+    /// Corrects the numbers of a garment on an order. Safe to say again.
+    pub async fn measure_job(&self, order: String, job: String, shown: Vec<Taken>, taken: Vec<Taken>) -> Result<Saved, PhoneError> {
+        self.stitch(Change::MeasureJob { order, job, shown: pairs(shown), taken: pairs(taken) }).await
+    }
+
+    /// Saves a garment and what is measured for it; no key for a new one. Safe to say again.
+    pub async fn save_garment(&self, garment: String, was: String, points_were: Vec<String>, name: String, points: Vec<Point>) -> Result<Saved, PhoneError> {
+        let points = points.into_iter().map(|p| (p.was, p.name)).collect();
+        self.stitch(Change::Garment { garment, was, points_were, name, points }).await
+    }
+
+    pub async fn remove_garment(&self, garment: String, name: String) -> Result<Saved, PhoneError> {
+        self.stitch(Change::RemoveGarment { garment, name }).await
+    }
+
     /// Sends a message and times the reply.
     pub async fn ping(&self) -> Result<PingResult, PhoneError> {
         let phone = self.phone.clone();
@@ -578,7 +742,21 @@ fn gone() -> PhoneError {
     PhoneError::Link("Not found".into())
 }
 
+fn pairs(v: Vec<Taken>) -> Vec<(String, String)> {
+    v.into_iter().map(|t| (t.point, t.value)).collect()
+}
+
+fn numbers(v: Vec<(String, String)>) -> Vec<Taken> {
+    v.into_iter().map(|(point, value)| Taken { point, value }).collect()
+}
+
 impl ShopLink {
+    async fn stitch(&self, change: Change) -> Result<Saved, PhoneError> {
+        let phone = self.phone.clone();
+        let s = on_runtime(async move { phone.stitch(change).await }).await??;
+        Ok(Saved { ok: s.ok, why: s.why, key: s.key })
+    }
+
     async fn look(&self, question: books::Question) -> Result<Found, PhoneError> {
         let phone = self.phone.clone();
         on_runtime(async move { phone.look(question).await }).await??.ok_or_else(|| PhoneError::Link("Not available".into()))
