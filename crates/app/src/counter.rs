@@ -38,9 +38,9 @@ impl Drop for Session {
     }
 }
 
-fn locked() -> LiveBill {
+fn signed_out() -> LiveBill {
     LiveBill {
-        state: "Locked".into(),
+        state: retail_link::SIGNED_OUT.into(),
         ..Default::default()
     }
 }
@@ -128,7 +128,7 @@ fn enable_owner(c: &Shared, session: &Session) {
     shop.on_subscription(move |subscription, reply| {
         let grant = grant.clone();
         ctx::later(move |c| {
-            if reply.is_closed() || c.user().is_none() { return; }
+            if reply.is_closed() { return; }
             let sessions = c.counter.borrow();
             let Some(s) = sessions.iter().find(|s| s.id == id && s.online && s.owner == Some(grant.owner_id)) else { return };
             let Some(keys) = &s.keys else { return };
@@ -156,7 +156,7 @@ fn enable_owner(c: &Shared, session: &Session) {
     shop.on_reminded(move |key, reply| {
         let phone = grant.clone();
         ctx::later(move |c| {
-            if reply.is_closed() || c.user().is_none() { return; }
+            if reply.is_closed() { return; }
             let valid = c.counter.borrow().iter().any(|s| s.id == id && s.online && s.owner == Some(phone.owner_id));
             let _ = reply.send(valid && reminded(c, &phone, &key));
         });
@@ -481,13 +481,13 @@ pub fn wire(c: &Shared, demo: bool) {
                         port: row.port,
                     },
                 )),
-                locked(),
+                signed_out(),
             );
         }
     }
     refresh(c);
     let ctx = c.clone();
-    p.on_start(move || start(&ctx, demo, None, locked()));
+    p.on_start(move || start(&ctx, demo, None, signed_out()));
     let ctx = c.clone();
     p.on_set_remote_access(move |enabled| {
         let ui = ctx.ui();
@@ -587,7 +587,7 @@ pub fn wire(c: &Shared, demo: bool) {
             cancel(c, "");
         }
         if page == "signin" {
-            send(c, locked());
+            send(c, signed_out());
         }
     });
 }

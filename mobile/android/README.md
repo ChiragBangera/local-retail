@@ -85,7 +85,8 @@ Bills of other days, WhatsApp and products need Local Retail 1.0.26 or later on 
 PC. Until it is updated the phone shows today's bills. **Dues** needs a version newer
 than 1.0.27.
 
-Locking the till hides the bills until sign-in.
+Nobody has to be signed in on the PC: while it is locked the counter says **No one signed
+in**, and bills, dues and products still open. Before 1.0.31 locking the PC closed them.
 
 ### Outside the shop
 
@@ -96,8 +97,8 @@ disconnects active phones. Pairings and pending requests remain in place.
 With it off, the PC accepts local network connections only.
 
 The PC must be on, online and running Local Retail. Open the phone app over Wi-Fi or
-mobile data, tap **Reconnect** and unlock. When the till is signed in, the
-same live bill, bills, dues, products and discount reviews are available.
+mobile data, tap **Reconnect** and unlock the phone. Bills, dues and products open
+even while the PC is locked; the live bill and discount reviews need someone at the till.
 
 With remote access on, the counter and phone try direct routes and can
 use iroh's public relays by default. The PC publishes its relay location under the

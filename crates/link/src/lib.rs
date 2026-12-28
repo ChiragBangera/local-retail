@@ -39,6 +39,10 @@ const CONNECT_TIME: Duration = Duration::from_secs(30);
 const REPLY_TIME: Duration = Duration::from_secs(15);
 /// A lookup can wait for a bill's PDF, whose first one after the PC starts reads its fonts.
 const LOOK_TIME: Duration = Duration::from_secs(45);
+/// What the phone shows while nobody is signed in on the PC. The owner's bills, dues and
+/// products stay open: the pairing lets the phone in, not whoever sits at the PC (the user,
+/// 2026-12-28). Never "Locked": phone apps up to 1.2.0 close everything on that word.
+pub const SIGNED_OUT: &str = "No one signed in";
 /// How long a new code waits for the relay.
 const RELAY_TIME: Duration = Duration::from_secs(15);
 
@@ -607,12 +611,12 @@ impl Shop {
         }
     }
 
-    /// The paired phone asks and the counter is not locked: checked before and after reading.
+    /// Only for the paired phone, once the PC has let it in: checked before and after reading.
     async fn read<T: Send + 'static>(&self, conn: &Connection, read: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
         let counter = self.counter.as_ref()?;
         let allowed = || {
             self.allowed(conn) && counter.paired.get() == Some(conn.remote_id().as_bytes())
-                && counter.latest.borrow().as_ref().is_some_and(|b| !b.state.is_empty() && b.state != "Locked")
+                && counter.latest.borrow().as_ref().is_some_and(|b| !b.state.is_empty())
                 && conn.close_reason().is_none()
         };
         if !allowed() { return None; }
@@ -649,12 +653,12 @@ impl Shop {
         }
     }
 
-    /// The active connection of the paired phone, at a counter that is not locked.
+    /// The active connection of the paired phone, once the PC has let it in.
     async fn may_write(&self, conn: &Connection) -> Option<&Counter> {
         let c = self.counter.as_ref()?;
         (self.allowed(conn) && c.paired.get() == Some(conn.remote_id().as_bytes())
             && c.active.lock().await.as_ref()?.stable_id() == conn.stable_id()
-            && c.latest.borrow().as_ref()?.state != "Locked").then_some(c)
+            && c.latest.borrow().is_some()).then_some(c)
     }
 
     async fn subscribe(&self, conn: &Connection, subscription: Option<Subscription>) -> Option<bool> {
@@ -1029,8 +1033,8 @@ impl Phone {
         serde_json::from_slice::<Option<Today>>(&bytes).map_err(lost)?.ok_or_else(|| lost("bills unavailable"))
     }
 
-    /// Looks something up in the shop. `None` when it could not be read, the counter is locked,
-    /// or the phone was removed meanwhile.
+    /// Looks something up in the shop. `None` when it could not be read or the phone was
+    /// removed meanwhile.
     pub async fn look(&self, question: books::Question) -> Result<Option<books::Found>, LinkError> {
         let (mut out, mut input) = self.conn.open_bi().await.map_err(lost)?;
         send(&mut out, &Request::Look { question }).await?;
@@ -1129,9 +1133,9 @@ mod tests {
         shop.remember(*phone.endpoint.id().as_bytes());
         assert_eq!(phone.today(None).await.unwrap(), Today::default());
         assert_eq!(phone.today(Some("Receipt".into())).await.unwrap().bill.unwrap().state, "Receipt");
-        shop.publish(LiveBill { state: "Locked".into(), ..Default::default() });
-        assert!(phone.today(None).await.is_err());
-        assert_eq!(phone.next_bill().await.unwrap().state, "Locked");
+        shop.publish(LiveBill { state: SIGNED_OUT.into(), ..Default::default() });
+        assert!(phone.today(None).await.is_ok(), "nobody is signed in on the PC");
+        assert_eq!(phone.next_bill().await.unwrap().state, SIGNED_OUT);
         let line = LiveLine { selling: "₹450".into(), floor: "₹460".into(), margin: "8%".into(), below: true, service: false, name: "Cotton kurti".into(), detail: "Blue".into(), qty: "2".into(), price: "₹500".into(), discount: "10%".into(), amount: "₹900".into(), note: "".into() };
         let bill = LiveBill { held: 1, margin: "8%".into(), lines: vec![line; 600], state: "Live".into(), ..Default::default() };
         for next in [bill, LiveBill::default()] {
@@ -1147,7 +1151,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn lookups_answer_only_the_paired_phone_at_an_open_counter() {
+    async fn lookups_answer_only_the_paired_phone() {
         use crate::books::{Days, Found, Question, SharedBill};
         let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
         let phone = Phone::connect(&shop.invite().await, "Reader", Net::LocalOnly).await.unwrap();
@@ -1168,14 +1172,14 @@ mod tests {
         assert_eq!(phone.look(share()).await.unwrap(), Some(answer), "a PDF arrives whole");
         let range = Days::Range { from: "2026-12-01".into(), to: "2026-12-20".into() };
         assert_eq!(phone.look(Question::Bills { days: range, search: String::new(), older: None }).await.unwrap(), Some(Found::Nothing));
-        shop.publish(LiveBill { state: "Locked".into(), ..Default::default() });
-        assert_eq!(phone.look(share()).await.unwrap(), None, "a locked counter shows nothing");
+        shop.publish(LiveBill { state: SIGNED_OUT.into(), ..Default::default() });
+        assert!(phone.look(share()).await.unwrap().is_some(), "nobody is signed in on the PC");
         phone.close().await;
         shop.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_reminder_is_recorded_only_for_the_paired_phone_at_an_open_counter() {
+    async fn a_reminder_is_recorded_only_for_the_paired_phone() {
         let (shop, mut events) = Shop::start_counter("Demo", true, None, Net::LocalOnly).await.unwrap();
         let phone = Phone::connect(&shop.invite().await, "Reader", Net::LocalOnly).await.unwrap();
         let Some(Event::Check { key, .. }) = events.recv().await else { panic!() };
@@ -1187,8 +1191,8 @@ mod tests {
         shop.publish(LiveBill { state: "Ready".into(), ..Default::default() });
         assert!(phone.reminded("7".into()).await.unwrap(), "on the shop's own network too");
         assert!(!phone.reminded("8".into()).await.unwrap(), "the PC says no");
-        shop.publish(LiveBill { state: "Locked".into(), ..Default::default() });
-        assert!(!phone.reminded("7".into()).await.unwrap(), "a locked counter records nothing");
+        shop.publish(LiveBill { state: SIGNED_OUT.into(), ..Default::default() });
+        assert!(phone.reminded("7".into()).await.unwrap(), "nobody is signed in on the PC");
         phone.close().await;
         shop.close().await;
     }
@@ -1407,10 +1411,10 @@ mod tests {
                 let approve = ReviewAction::Approve { reason: "Price match".into() };
                 assert_eq!(phone.review("old".into(), approve.clone()).await.unwrap(), "Request closed");
                 assert_eq!(phone.review("current".into(), approve).await.unwrap(), "OK");
-                shop.publish(LiveBill { state: "Locked".into(), ..Default::default() });
-                assert_eq!(phone.next_bill().await.unwrap().state, "Locked");
-                assert!(phone.today(None).await.is_err());
-                assert!(!phone.alerts(Some(registration)).await.unwrap());
+                shop.publish(LiveBill { state: SIGNED_OUT.into(), ..Default::default() });
+                assert_eq!(phone.next_bill().await.unwrap().state, SIGNED_OUT);
+                assert!(phone.today(None).await.is_ok());
+                assert!(phone.alerts(Some(registration)).await.unwrap());
                 phone.close().await;
                 assert!(matches!(events.recv().await, Some(Event::Gone { .. })));
             }

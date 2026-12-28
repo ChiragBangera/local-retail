@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Binding product design specification |
-| Version | 0.41 |
+| Version | 0.42 |
 | Owner | Product manager |
 | Parent PRD | Billing, Inventory, and Accounting Software PRD |
 | Research basis | [Operational UI/UX Design Systems Review, 2026](../research/ui-ux-systems-2026.md) |
@@ -1235,7 +1235,8 @@ items. Keep variant, quantity × price, net and discount visible together. Show
 the cashier and the chosen customer. Keep tax, rounding and credits under a
 single Breakdown control. The connection test retains its separate timing view.
 
-Use short, explicit states for a locked counter, an invalid bill, no items and a
+Locking the PC never closes the phone: the counter says "No one signed in", and Bills,
+Dues and Products stay open. Use short, explicit states for this, an invalid bill, no items and a
 saved sale. Drop the previous draft on every transition. Only a pending check
 shows the matching digits. Keep the invitation out of history.
 

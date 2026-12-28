@@ -1149,7 +1149,16 @@ fn phone_dues(c: &Shared, asha: i64, said: &str, f: &mut Vec<String>) {
     let phone = c.store.borrow().paired_phones().unwrap_or_default().into_iter().next();
     let count = || c.store.borrow().conn().query_row("SELECT COUNT(*) FROM reminders WHERE customer_id = ?1", [asha], |r| r.get::<_, i64>(0)).unwrap_or(-1);
     let before = count();
-    let both = phone.is_some_and(|p| crate::counter::reminded(c, &p, &key) && crate::counter::reminded(c, &p, &key) && !crate::counter::reminded(c, &p, "x"));
+    // The first time with nobody signed in on the PC: the owner may be at home.
+    let ui = c.ui();
+    let app = ui.global::<App>();
+    let (who, page) = (c.user.borrow_mut().take(), app.get_page());
+    app.set_page("signin".into());
+    let alone = phone.as_ref().is_some_and(|p| crate::counter::reminded(c, p, &key));
+    *c.user.borrow_mut() = who;
+    app.set_page(page);
+    check(alone, "the owner's phone needs nobody signed in on the PC", f);
+    let both = phone.is_some_and(|p| crate::counter::reminded(c, &p, &key) && !crate::counter::reminded(c, &p, "x"));
     check(both && count() == before + 1, "a reminder sent from the phone is recorded once", f);
     let _ = c.store.borrow().conn().execute("DELETE FROM reminders WHERE customer_id = ?1", [asha]);
     if paired {
